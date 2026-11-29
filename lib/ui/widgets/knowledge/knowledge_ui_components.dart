@@ -217,7 +217,8 @@ class KnowledgeNoteListCard extends StatelessWidget {
         : (isDark
               ? Colors.white.withValues(alpha: 0.08)
               : const Color(0xFFE2E8F0));
-
+    final cover = NoteCoverConfig.fromPropertiesJson(note.propertiesJson);
+    
     return Semantics(
       container: true,
       selected: isSelected,
@@ -251,7 +252,8 @@ class KnowledgeNoteListCard extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             onTap: onTap,
-            child: IntrinsicHeight(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [if (cover != null && cover.hasCustomCover) ClipRRect(borderRadius: const BorderRadius.vertical(top: Radius.circular(16)), child: NoteCoverHeaderBackground(cover: cover, height: 72)),
+                                                                     IntrinsicHeight(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -282,9 +284,9 @@ class KnowledgeNoteListCard extends StatelessWidget {
                                   borderRadius: BorderRadius.circular(8),
                                 ),
                                 child: Icon(
-                                  note.isPinned
+                                cover?.resolvedIconData ?? (  note.isPinned
                                       ? Icons.push_pin_rounded
-                                      : style.icon,
+                                      : style.icon),
                                   size: 15,
                                   color: accent,
                                 ),
@@ -390,7 +392,7 @@ class KnowledgeNoteListCard extends StatelessWidget {
                   ),
                 ],
               ),
-            ),
+            ), ], ),
           ),
         ),
       ),
