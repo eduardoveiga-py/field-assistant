@@ -1365,23 +1365,7 @@ extension _SettingsIntegrationCards on _SettingsScreenState {
                             iconColor = Colors.purple;
                             break;
                         }
-                        return ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: CircleAvatar(
-                            backgroundColor: iconColor.withValues(alpha: 0.15),
-                            child: Icon(icon, color: iconColor, size: 20),
-                          ),
-                          title: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  acc.name,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                              ),
+                      return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Row(children: [CircleAvatar(backgroundColor: iconColor.withValues(alpha: 0.15), child: Icon(icon, color: iconColor, size: 20)), const SizedBox(width: 12), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(acc.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)), Text('${acc.email} (${acc.providerType.label})', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))]))]), const SizedBox(height: 8), Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
                               if (acc.isOAuth)
                                 FutureBuilder<OAuthTokenBundle?>(
                                   future: const OAuthTokenStore()
@@ -1487,15 +1471,6 @@ extension _SettingsIntegrationCards on _SettingsScreenState {
                                     );
                                   },
                                 ),
-                            ],
-                          ),
-                          subtitle: Text(
-                            '${acc.email} (${acc.providerType.label})',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
                               if (!kIsWeb && !acc.isOAuth)
                                 IconButton(
                                   tooltip: 'Definir / Atualizar Senha neste Aparelho',
@@ -1544,7 +1519,7 @@ extension _SettingsIntegrationCards on _SettingsScreenState {
                                 },
                               ),
                             ],
-                          ),
+                          ), ], ),
                         );
                       }),
                     const SizedBox(height: 12),
