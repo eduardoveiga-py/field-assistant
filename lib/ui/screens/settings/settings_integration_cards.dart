@@ -1365,161 +1365,218 @@ extension _SettingsIntegrationCards on _SettingsScreenState {
                             iconColor = Colors.purple;
                             break;
                         }
-                      return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Row(children: [CircleAvatar(backgroundColor: iconColor.withValues(alpha: 0.15), child: Icon(icon, color: iconColor, size: 20)), const SizedBox(width: 12), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(acc.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)), Text('${acc.email} (${acc.providerType.label})', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))]))]), const SizedBox(height: 8), Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                              if (acc.isOAuth)
-                                FutureBuilder<OAuthTokenBundle?>(
-                                  future: const OAuthTokenStore()
-                                      .readTokenBundle(acc.id),
-                                  builder: (ctx, tokenSnap) {
-                                    if (tokenSnap.connectionState ==
-                                        ConnectionState.waiting) {
-                                      return const SizedBox.shrink();
-                                    }
-                                    final bundle = tokenSnap.data;
-                                    final hasRefresh =
-                                        bundle?.refreshToken != null &&
-                                        bundle!.refreshToken!.isNotEmpty;
-                                    final isExpiredWithoutRefresh =
-                                        bundle == null ||
-                                        (bundle.isExpired && !hasRefresh);
-                                    final badgeColor = isExpiredWithoutRefresh
-                                        ? Colors.amber.shade800
-                                        : Colors.green;
-                                    final badgeLabel = bundle == null
-                                        ? 'Reconectar OAuth'
-                                        : (isExpiredWithoutRefresh
-                                              ? 'Sessão Expirada'
-                                              : 'OAuth 2.0 Conectado');
-                                    return Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: badgeColor.withValues(
-                                          alpha: 0.15,
-                                        ),
-                                        borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(
-                                          color: badgeColor.withValues(
-                                            alpha: 0.5,
-                                          ),
-                                        ),
-                                      ),
-                                      child: Text(
-                                        badgeLabel,
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          color: badgeColor,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                )
-                              else
-                                FutureBuilder<bool>(
-                                  future:
-                                      EmailAccountsManager.hasLocalCredentials(
-                                        acc,
-                                        db,
-                                      ),
-                                  builder: (ctx, credSnap) {
-                                    if (credSnap.connectionState ==
-                                        ConnectionState.waiting) {
-                                      return const SizedBox.shrink();
-                                    }
-                                    final hasLocalCred = credSnap.data ?? false;
-                                    final badgeColor =
-                                        (kIsWeb &&
-                                            !acc.supportsDirectBrowserSync)
-                                        ? Colors.teal
-                                        : (hasLocalCred
-                                              ? Colors.green
-                                              : Colors.amber.shade800);
-                                    final badgeLabel =
-                                        (kIsWeb &&
-                                            !acc.supportsDirectBrowserSync)
-                                        ? 'Leitura via Cofre E2EE'
-                                        : (hasLocalCred
-                                              ? 'Credencial Ativa'
-                                              : 'Senha Local Pendente');
-                                    return Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: badgeColor.withValues(
-                                          alpha: 0.15,
-                                        ),
-                                        borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(
-                                          color: badgeColor.withValues(
-                                            alpha: 0.5,
-                                          ),
-                                        ),
-                                      ),
-                                      child: Text(
-                                        badgeLabel,
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          color: badgeColor,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              if (!kIsWeb && !acc.isOAuth)
-                                IconButton(
-                                  tooltip: 'Definir / Atualizar Senha neste Aparelho',
-                                  icon: const Icon(
-                                    Icons.password_outlined,
-                                    color: Colors.amber,
-                                    size: 20,
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  CircleAvatar(
+                                    backgroundColor: iconColor.withValues(
+                                      alpha: 0.15,
+                                    ),
+                                    child: Icon(
+                                      icon,
+                                      color: iconColor,
+                                      size: 20,
+                                    ),
                                   ),
-                                  onPressed: () =>
-                                      _showSetLocalEmailPasswordDialog(acc),
-                                ),
-                              IconButton(
-                                key: Key('btn_email_signature_${acc.id}'),
-                                tooltip: 'Assinatura do e-mail',
-                                icon: const Icon(
-                                  Icons.draw_outlined,
-                                  color: AppTheme.primaryBlue,
-                                  size: 20,
-                                ),
-                                onPressed: () => _showSignatureDialog(db, acc),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          acc.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                        Text(
+                                          '${acc.email} (${acc.providerType.label})',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 12),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
-                              if (acc.isOAuth)
-                                IconButton(
-                                  tooltip: 'Reconectar conta',
-                                  icon: const Icon(
-                                    Icons.refresh,
-                                    color: AppTheme.primaryBlue,
-                                    size: 20,
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  if (acc.isOAuth)
+                                    FutureBuilder<OAuthTokenBundle?>(
+                                      future: const OAuthTokenStore()
+                                          .readTokenBundle(acc.id),
+                                      builder: (ctx, tokenSnap) {
+                                        if (tokenSnap.connectionState ==
+                                            ConnectionState.waiting) {
+                                          return const SizedBox.shrink();
+                                        }
+                                        final bundle = tokenSnap.data;
+                                        final hasRefresh =
+                                            bundle?.refreshToken != null &&
+                                            bundle!.refreshToken!.isNotEmpty;
+                                        final isExpiredWithoutRefresh =
+                                            bundle == null ||
+                                            (bundle.isExpired && !hasRefresh);
+                                        final badgeColor =
+                                            isExpiredWithoutRefresh
+                                            ? Colors.amber.shade800
+                                            : Colors.green;
+                                        final badgeLabel = bundle == null
+                                            ? 'Reconectar OAuth'
+                                            : (isExpiredWithoutRefresh
+                                                  ? 'Sessão Expirada'
+                                                  : 'OAuth 2.0 Conectado');
+                                        return Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: badgeColor.withValues(
+                                              alpha: 0.15,
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              4,
+                                            ),
+                                            border: Border.all(
+                                              color: badgeColor.withValues(
+                                                alpha: 0.5,
+                                              ),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            badgeLabel,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              color: badgeColor,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    )
+                                  else
+                                    FutureBuilder<bool>(
+                                      future:
+                                          EmailAccountsManager.hasLocalCredentials(
+                                            acc,
+                                            db,
+                                          ),
+                                      builder: (ctx, credSnap) {
+                                        if (credSnap.connectionState ==
+                                            ConnectionState.waiting) {
+                                          return const SizedBox.shrink();
+                                        }
+                                        final hasLocalCred =
+                                            credSnap.data ?? false;
+                                        final badgeColor =
+                                            (kIsWeb &&
+                                                !acc.supportsDirectBrowserSync)
+                                            ? Colors.teal
+                                            : (hasLocalCred
+                                                  ? Colors.green
+                                                  : Colors.amber.shade800);
+                                        final badgeLabel =
+                                            (kIsWeb &&
+                                                !acc.supportsDirectBrowserSync)
+                                            ? 'Leitura via Cofre E2EE'
+                                            : (hasLocalCred
+                                                  ? 'Credencial Ativa'
+                                                  : 'Senha Local Pendente');
+                                        return Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: badgeColor.withValues(
+                                              alpha: 0.15,
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              4,
+                                            ),
+                                            border: Border.all(
+                                              color: badgeColor.withValues(
+                                                alpha: 0.5,
+                                              ),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            badgeLabel,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              color: badgeColor,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  if (!kIsWeb && !acc.isOAuth)
+                                    IconButton(
+                                      tooltip: 'Definir / Atualizar Senha neste Aparelho',
+                                      icon: const Icon(
+                                        Icons.password_outlined,
+                                        color: Colors.amber,
+                                        size: 20,
+                                      ),
+                                      onPressed: () =>
+                                          _showSetLocalEmailPasswordDialog(acc),
+                                    ),
+                                  IconButton(
+                                    key: Key('btn_email_signature_${acc.id}'),
+                                    tooltip: 'Assinatura do e-mail',
+                                    icon: const Icon(
+                                      Icons.draw_outlined,
+                                      color: AppTheme.primaryBlue,
+                                      size: 20,
+                                    ),
+                                    onPressed: () =>
+                                        _showSignatureDialog(db, acc),
                                   ),
-                                  onPressed: () =>
-                                      _reconnectOAuthAccount(db, acc),
-                                ),
-                              IconButton(
-                                tooltip: 'Remover conta',
-                                icon: const Icon(
-                                  Icons.delete_outline,
-                                  color: Colors.redAccent,
-                                  size: 20,
-                                ),
-                                onPressed: () async {
-                                  await EmailAccountsManager.deleteAccount(
-                                    db,
-                                    acc.id,
-                                  );
-                                  if (mounted) _updateState(() {});
-                                },
+                                  if (acc.isOAuth)
+                                    IconButton(
+                                      tooltip: 'Reconectar conta',
+                                      icon: const Icon(
+                                        Icons.refresh,
+                                        color: AppTheme.primaryBlue,
+                                        size: 20,
+                                      ),
+                                      onPressed: () =>
+                                          _reconnectOAuthAccount(db, acc),
+                                    ),
+                                  IconButton(
+                                    tooltip: 'Remover conta',
+                                    icon: const Icon(
+                                      Icons.delete_outline,
+                                      color: Colors.redAccent,
+                                      size: 20,
+                                    ),
+                                    onPressed: () async {
+                                      await EmailAccountsManager.deleteAccount(
+                                        db,
+                                        acc.id,
+                                      );
+                                      if (mounted) _updateState(() {});
+                                    },
+                                  ),
+                                ],
                               ),
                             ],
-                          ), ], ),
+                          ),
                         );
                       }),
                     const SizedBox(height: 12),

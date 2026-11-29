@@ -172,14 +172,14 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
                   child: Text(
-                  'Base de Conhecimento',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.2,
+                    'Base de Conhecimento',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.2,
+                    ),
                   ),
                 ),
-              ), 
               ),
             ],
           ),
