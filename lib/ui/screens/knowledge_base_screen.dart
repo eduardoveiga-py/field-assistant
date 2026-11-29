@@ -168,7 +168,10 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
               ),
               const SizedBox(width: 10),
               const Expanded(
-                child: Text(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
                   'Base de Conhecimento',
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -176,6 +179,7 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                     letterSpacing: -0.2,
                   ),
                 ),
+              ), 
               ),
             ],
           ),
