@@ -217,6 +217,7 @@ class KnowledgeNoteListCard extends StatelessWidget {
         : (isDark
               ? Colors.white.withValues(alpha: 0.08)
               : const Color(0xFFE2E8F0));
+    final cover = NoteCoverConfig.fromPropertiesJson(note.propertiesJson);
 
     return Semantics(
       container: true,
@@ -251,145 +252,159 @@ class KnowledgeNoteListCard extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             onTap: onTap,
-            child: IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Container(
-                    width: 4.5,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [accent, accent.withValues(alpha: 0.45)],
-                      ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (cover != null && cover.hasCustomCover)
+                  ClipRRect(
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(16),
                     ),
+                    child: NoteCoverHeaderBackground(cover: cover, height: 72),
                   ),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(6),
-                                decoration: BoxDecoration(
-                                  color: accent.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Icon(
-                                  note.isPinned
-                                      ? Icons.push_pin_rounded
-                                      : style.icon,
-                                  size: 15,
-                                  color: accent,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  note.title,
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 15,
-                                    letterSpacing: -0.15,
-                                    color: isDark
-                                        ? const Color(0xFFF8FAFC)
-                                        : const Color(0xFF0F172A),
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              trailingMenu,
-                            ],
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Container(
+                        width: 4.5,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [accent, accent.withValues(alpha: 0.45)],
                           ),
-                          const SizedBox(height: 8),
-                          MarkdownPreviewText(
-                            text: SecondBrainBlockParser.toInlinePreviewMarkup(
-                              note.content,
-                            ),
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13.2,
-                              height: 1.45,
-                              color: isDark
-                                  ? const Color(0xFFCBD5E1)
-                                  : const Color(0xFF475569),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
+                        ),
+                      ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(
-                                child: Wrap(
-                                  spacing: 6,
-                                  runSpacing: 4,
-                                  children: [
-                                    KnowledgePillBadge(
-                                      label: style.label,
-                                      color: style.accent,
-                                      isDark: isDark,
-                                    ),
-                                    if (note.isPinned)
-                                      KnowledgePillBadge(
-                                        label: 'Fixada',
-                                        color: const Color(0xFFF59E0B),
-                                        isDark: isDark,
-                                      ),
-                                    if (tags.isNotEmpty)
-                                      KnowledgePillBadge(
-                                        label: '#${tags.first}',
-                                        color: const Color(0xFF14B8A6),
-                                        isDark: isDark,
-                                      ),
-                                    if (note.tags.contains('research:'))
-                                      KnowledgePillBadge(
-                                        icon: Icons.auto_stories,
-                                        label: 'Pesquisa',
-                                        color: const Color(0xFFA855F7),
-                                        isDark: isDark,
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
                               Row(
-                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.center,
                                 children: [
-                                  Icon(
-                                    Icons.schedule_rounded,
-                                    size: 12,
-                                    color: isDark
-                                        ? const Color(0xFF64748B)
-                                        : const Color(0xFF94A3B8),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    formattedDate,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: isDark
-                                          ? const Color(0xFF94A3B8)
-                                          : const Color(0xFF64748B),
+                                  Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: accent.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(8),
                                     ),
+                                    child: Icon(
+                                      cover?.resolvedIconData ??
+                                          (note.isPinned
+                                              ? Icons.push_pin_rounded
+                                              : style.icon),
+                                      size: 15,
+                                      color: accent,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      note.title,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 15,
+                                        letterSpacing: -0.15,
+                                        color: isDark
+                                            ? const Color(0xFFF8FAFC)
+                                            : const Color(0xFF0F172A),
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  trailingMenu,
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              MarkdownPreviewText(
+                                text:
+                                    SecondBrainBlockParser.toInlinePreviewMarkup(
+                                      note.content,
+                                    ),
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.2,
+                                  height: 1.45,
+                                  color: isDark
+                                      ? const Color(0xFFCBD5E1)
+                                      : const Color(0xFF475569),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      children: [
+                                        KnowledgePillBadge(
+                                          label: style.label,
+                                          color: style.accent,
+                                          isDark: isDark,
+                                        ),
+                                        if (note.isPinned)
+                                          KnowledgePillBadge(
+                                            label: 'Fixada',
+                                            color: const Color(0xFFF59E0B),
+                                            isDark: isDark,
+                                          ),
+                                        if (tags.isNotEmpty)
+                                          KnowledgePillBadge(
+                                            label: '#${tags.first}',
+                                            color: const Color(0xFF14B8A6),
+                                            isDark: isDark,
+                                          ),
+                                        if (note.tags.contains('research:'))
+                                          KnowledgePillBadge(
+                                            icon: Icons.auto_stories,
+                                            label: 'Pesquisa',
+                                            color: const Color(0xFFA855F7),
+                                            isDark: isDark,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.schedule_rounded,
+                                        size: 12,
+                                        color: isDark
+                                            ? const Color(0xFF64748B)
+                                            : const Color(0xFF94A3B8),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        formattedDate,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w500,
+                                          color: isDark
+                                              ? const Color(0xFF94A3B8)
+                                              : const Color(0xFF64748B),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
                             ],
                           ),
-                        ],
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
