@@ -228,7 +228,8 @@ class EncryptedRecordSync {
 
   static const int _maxRevision = 9007199254740991;
 
-  Future<Map<String, dynamic>?> read({
+  Future<({EncryptedRemoteRecord record, Map<String, dynamic> data})?>
+  readWithRecord({
     required String entityType,
     required String entityId,
     int minimumRevision = 0,
@@ -270,7 +271,24 @@ class EncryptedRecordSync {
         payload['entityId'] != entityId) {
       throw const FormatException('Identidade do registro não confere.');
     }
-    return {'revision': record.revision, 'data': payload['data']};
+    return (
+      record: record,
+      data: Map<String, dynamic>.from(payload['data'] as Map),
+    );
+  }
+
+  Future<Map<String, dynamic>?> read({
+    required String entityType,
+    required String entityId,
+    int minimumRevision = 0,
+  }) async {
+    final opened = await readWithRecord(
+      entityType: entityType,
+      entityId: entityId,
+      minimumRevision: minimumRevision,
+    );
+    if (opened == null) return null;
+    return {'revision': opened.record.revision, 'data': opened.data};
   }
 
   /// Grava envelope cifrado com Compare-and-Swap. Retorna também o envelope selado

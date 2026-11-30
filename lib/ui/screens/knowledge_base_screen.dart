@@ -1340,8 +1340,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                                     if (val == 'answer') {
                                       _showAnswerQuestionModal(q);
                                     }
-                                    if (val == 'edit')
+                                    if (val == 'edit') {
                                       _showEditQuestionModal(q);
+                                    }
                                     if (val == 'research') {
                                       _transformQuestionToResearch(q);
                                     }
@@ -1838,8 +1839,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                                       _openDocumentExternal(doc);
                                     }
                                     if (val == 'export_pdf') exportDocPdf();
-                                    if (val == 'edit')
+                                    if (val == 'edit') {
                                       _showEditDocumentModal(doc);
+                                    }
                                     if (val == 'delete') {
                                       km.softDeleteDocument(doc.id);
                                     }
@@ -2327,8 +2329,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                                       _openUrl(r.url!);
                                     }
                                     if (val == 'export_pdf') exportResPdf();
-                                    if (val == 'edit')
+                                    if (val == 'edit') {
                                       _showEditResourceModal(r);
+                                    }
                                     if (val == 'delete') {
                                       km.softDeleteResource(r.id);
                                     }

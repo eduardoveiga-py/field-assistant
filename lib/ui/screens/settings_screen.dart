@@ -49,6 +49,7 @@ import '../../core/update_checker_service.dart';
 import '../../core/i18n/app_locale_strings.dart';
 import '../providers.dart';
 import 'activities_screen.dart';
+import 'email_contacts_screen.dart';
 import 'trash_screen.dart';
 import 'customize_features_screen.dart';
 import 'connected_calendars_screen.dart';

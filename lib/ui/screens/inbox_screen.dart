@@ -729,6 +729,16 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
     );
   }
 
+  Future<void> _openEmailContactsManager() async {
+    final selectedEmail = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const EmailContactsScreen()),
+    );
+    if (selectedEmail != null && selectedEmail.trim().isNotEmpty && mounted) {
+      _showNewDraftDialog(initialTo: selectedEmail.trim());
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final inboxMgr = ref.watch(inboxManagerProvider);
@@ -759,26 +769,12 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
           if (isUnlocked) ...[
             IconButton(
               key: const Key('btn_email_contacts'),
-              tooltip: 'Contatos de E-mail',
+              tooltip: 'Gerenciar Contatos de E-mail',
               icon: const Icon(
                 Icons.contacts_outlined,
                 color: AppTheme.primaryBlue,
               ),
-              onPressed: () async {
-                final selectedEmail = await Navigator.push<String>(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => EmailContactsScreen(
-                      onSelectEmail: (email) {
-                        _showNewDraftDialog(initialTo: email);
-                      },
-                    ),
-                  ),
-                );
-                if (selectedEmail != null && mounted) {
-                  _showNewDraftDialog(initialTo: selectedEmail);
-                }
-              },
+              onPressed: _openEmailContactsManager,
             ),
             IconButton(
               tooltip: 'Bloquear Sessão da Inbox',
@@ -2977,7 +2973,19 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
                 ),
               ),
               if (isLargeScreen) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
+                OutlinedButton.icon(
+                  key: const Key('btn_jw_mail_contacts'),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(0, 36),
+                  ),
+                  onPressed: _openEmailContactsManager,
+                  icon: const Icon(Icons.contacts_outlined, size: 16),
+                  label: const Text('Contatos', style: TextStyle(fontSize: 12)),
+                ),
+                const SizedBox(width: 6),
                 FilledButton.icon(
                   key: const Key('btn_new_draft_header'),
                   style: FilledButton.styleFrom(
@@ -4634,9 +4642,9 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Cabeçalho Outlook
+          // Cabeçalho Outlook compacto para maximizar área de leitura
           Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
             decoration: BoxDecoration(
               color: isDark ? const Color(0xFF1E293B) : Colors.white,
               border: Border(
@@ -4652,7 +4660,7 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
               children: [
                 // Assunto + Botão Maximizar Tela Cheia
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Expanded(
                       child: SelectableText(
@@ -4660,7 +4668,7 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
                             ? '(Sem assunto)'
                             : msg.subject,
                         style: TextStyle(
-                          fontSize: 18,
+                          fontSize: 16,
                           fontWeight: FontWeight.bold,
                           color: isDark
                               ? Colors.white
@@ -4672,7 +4680,13 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
                       IconButton(
                         key: const Key('btn_maximize_email'),
                         tooltip: 'Maximizar tela cheia',
-                        icon: const Icon(Icons.open_in_full, size: 20),
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.all(6),
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                        icon: const Icon(Icons.open_in_full, size: 18),
                         onPressed: () {
                           Navigator.push(
                             context,
@@ -4700,21 +4714,21 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
                       ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
 
                 // Linha do remetente com Avatar, Nome/E-mail, Badges e Data
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     CircleAvatar(
-                      radius: 20,
+                      radius: 17,
                       backgroundColor: AppTheme.primaryBlue.withValues(
                         alpha: 0.15,
                       ),
                       child: Text(
                         initials,
                         style: const TextStyle(
-                          fontSize: 13,
+                          fontSize: 12,
                           fontWeight: FontWeight.bold,
                           color: AppTheme.primaryBlue,
                         ),
@@ -4850,7 +4864,7 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
           // Corpo rolável com HTML rico ou texto + Anexos
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -4909,100 +4923,211 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
             ),
           ),
 
-          // Barra inferior de Ações
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1E293B) : Colors.white,
-              border: Border(
-                top: BorderSide(
-                  color: isDark
-                      ? const Color(0xFF334155)
-                      : const Color(0xFFE2E8F0),
-                ),
-              ),
-            ),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.end,
-              children: [
-                if (msg.isDraft)
-                  FilledButton.icon(
-                    icon: const Icon(Icons.send_rounded, size: 16),
-                    label: const Text('Enviar E-mail'),
-                    onPressed: () {
-                      if (isFullScreen) Navigator.pop(context);
-                      _showNewDraftDialog(existingDraft: msg);
-                    },
-                  )
-                else
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.reply_rounded, size: 16),
-                    label: const Text('Responder'),
-                    onPressed: () {
-                      if (isFullScreen) Navigator.pop(context);
-                      final replyTo =
-                          JwSmtpClient.extractValidEmailAddress(msg.from) ??
-                          msg.from;
-                      final replySubj =
-                          msg.subject.toLowerCase().startsWith('re:')
-                          ? msg.subject
-                          : 'Re: ${msg.subject}';
-                      _showNewDraftDialog(
-                        initialTo: replyTo,
-                        initialSubject: replySubj,
-                        initialAccountEmail: msg.accountEmail,
-                      );
-                    },
-                  ),
-                OutlinedButton.icon(
-                  icon: Icon(
-                    msg.isRead
-                        ? Icons.mark_email_unread_outlined
-                        : Icons.mark_email_read_outlined,
-                    size: 16,
-                  ),
-                  label: Text(msg.isRead ? 'Não lida' : 'Lida'),
-                  onPressed: () =>
-                      _markEmailsReadStatus([msg], isRead: !msg.isRead),
-                ),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.drive_file_move_outlined, size: 16),
-                  label: const Text('Mover pasta'),
-                  onPressed: () => _showMoveToFolderDialog([msg]),
-                ),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.redAccent,
-                  ),
-                  icon: const Icon(Icons.delete_outline, size: 16),
-                  label: const Text('Excluir'),
-                  onPressed: () async {
-                    if (isFullScreen) Navigator.pop(context);
-                    await _confirmDeleteEmail(msg);
-                  },
-                ),
-                FilledButton.tonalIcon(
-                  icon: const Icon(Icons.download_rounded, size: 16),
-                  label: const Text('Exportar'),
-                  onPressed: () => _showExportEmailModal(msg),
-                ),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.check_circle_outline, size: 16),
-                  label: const Text('Virar Tarefa'),
-                  onPressed: () => _convertEmailToTask(msg),
-                ),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.menu_book, size: 16),
-                  label: const Text('Virar Pesquisa'),
-                  onPressed: () => _convertEmailToResearch(msg),
-                ),
-              ],
-            ),
+          // Barra inferior compacta de ações em linha única
+          _buildCompactEmailActionBar(
+            msg,
+            isDark: isDark,
+            keyPrefix: isFullScreen ? 'fullscreen_' : '',
+            onDismissParent: isFullScreen ? () => Navigator.pop(context) : null,
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildCompactEmailActionBar(
+    JwEmailMessage msg, {
+    required bool isDark,
+    VoidCallback? onDismissParent,
+    bool closeOnAllActions = false,
+    bool embedInContainer = true,
+    String keyPrefix = '',
+  }) {
+    const compactPadding = EdgeInsets.symmetric(horizontal: 8, vertical: 5);
+    const compactTextStyle = TextStyle(
+      fontSize: 11.5,
+      fontWeight: FontWeight.w600,
+    );
+    const compactMinSize = Size(0, 30);
+
+    final outlinedStyle = OutlinedButton.styleFrom(
+      padding: compactPadding,
+      minimumSize: compactMinSize,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: compactTextStyle,
+      visualDensity: VisualDensity.compact,
+      side: BorderSide(
+        color: isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1),
+      ),
+    );
+    final dangerStyle = OutlinedButton.styleFrom(
+      foregroundColor: Colors.redAccent,
+      padding: compactPadding,
+      minimumSize: compactMinSize,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: compactTextStyle,
+      visualDensity: VisualDensity.compact,
+      side: BorderSide(color: Colors.redAccent.withValues(alpha: 0.45)),
+    );
+    final filledStyle = FilledButton.styleFrom(
+      padding: compactPadding,
+      minimumSize: compactMinSize,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: compactTextStyle,
+      visualDensity: VisualDensity.compact,
+    );
+
+    Widget compactLabel(IconData icon, String text, {Color? iconColor}) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: iconColor),
+          const SizedBox(width: 4),
+          Text(text, style: compactTextStyle),
+        ],
+      );
+    }
+
+    final actions = <Widget>[
+      if (msg.isDraft)
+        FilledButton(
+          key: Key('${keyPrefix}btn_email_send_draft'),
+          style: filledStyle,
+          onPressed: () {
+            onDismissParent?.call();
+            _showNewDraftDialog(existingDraft: msg);
+          },
+          child: compactLabel(Icons.send_rounded, 'Enviar E-mail'),
+        )
+      else
+        OutlinedButton(
+          key: Key('${keyPrefix}btn_email_reply'),
+          style: outlinedStyle,
+          onPressed: () {
+            onDismissParent?.call();
+            final replyTo =
+                JwSmtpClient.extractValidEmailAddress(msg.from) ?? msg.from;
+            final replySubj = msg.subject.toLowerCase().startsWith('re:')
+                ? msg.subject
+                : 'Re: ${msg.subject}';
+            _showNewDraftDialog(
+              initialTo: replyTo,
+              initialSubject: replySubj,
+              initialAccountEmail: msg.accountEmail,
+            );
+          },
+          child: compactLabel(Icons.reply_rounded, 'Responder'),
+        ),
+      const SizedBox(width: 5),
+      OutlinedButton(
+        key: Key('${keyPrefix}btn_email_toggle_read'),
+        style: outlinedStyle,
+        onPressed: () async {
+          if (closeOnAllActions) onDismissParent?.call();
+          await _markEmailsReadStatus([msg], isRead: !msg.isRead);
+        },
+        child: compactLabel(
+          msg.isRead
+              ? Icons.mark_email_unread_outlined
+              : Icons.mark_email_read_outlined,
+          msg.isRead ? 'Não lida' : 'Lida',
+        ),
+      ),
+      const SizedBox(width: 5),
+      Tooltip(
+        message: 'Mover para outra pasta',
+        child: OutlinedButton(
+          key: Key('${keyPrefix}btn_email_move_folder'),
+          style: outlinedStyle,
+          onPressed: () async {
+            if (closeOnAllActions) onDismissParent?.call();
+            await _showMoveToFolderDialog([msg]);
+          },
+          child: compactLabel(Icons.drive_file_move_outlined, 'Mover'),
+        ),
+      ),
+      const SizedBox(width: 5),
+      OutlinedButton(
+        key: Key('${keyPrefix}btn_email_to_task'),
+        style: outlinedStyle,
+        onPressed: () {
+          if (closeOnAllActions) onDismissParent?.call();
+          _convertEmailToTask(msg);
+        },
+        child: compactLabel(Icons.check_circle_outline, 'Virar Tarefa'),
+      ),
+      const SizedBox(width: 5),
+      OutlinedButton(
+        key: Key('${keyPrefix}btn_email_to_research'),
+        style: outlinedStyle,
+        onPressed: () {
+          if (closeOnAllActions) onDismissParent?.call();
+          _convertEmailToResearch(msg);
+        },
+        child: compactLabel(Icons.menu_book, 'Virar Pesquisa'),
+      ),
+      const SizedBox(width: 5),
+      FilledButton.tonal(
+        key: Key('${keyPrefix}btn_email_export'),
+        style: filledStyle,
+        onPressed: () {
+          if (closeOnAllActions) onDismissParent?.call();
+          _showExportEmailModal(msg);
+        },
+        child: compactLabel(Icons.download_rounded, 'Exportar'),
+      ),
+      const SizedBox(width: 5),
+      OutlinedButton(
+        key: Key('${keyPrefix}btn_email_delete'),
+        style: dangerStyle,
+        onPressed: () async {
+          onDismissParent?.call();
+          await _confirmDeleteEmail(msg);
+        },
+        child: compactLabel(
+          Icons.delete_outline,
+          'Excluir',
+          iconColor: Colors.redAccent,
+        ),
+      ),
+    ];
+
+    final rowContent = LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 520 && constraints.maxWidth.isFinite) {
+          return Align(
+            alignment: Alignment.centerRight,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+            ),
+          );
+        }
+        return SingleChildScrollView(
+          key: Key('${keyPrefix}email_detail_action_bar_scroll'),
+          scrollDirection: Axis.horizontal,
+          child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+        );
+      },
+    );
+
+    if (!embedInContainer) {
+      return rowContent;
+    }
+
+    return Container(
+      key: Key('${keyPrefix}email_detail_action_bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        border: Border(
+          top: BorderSide(
+            color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          ),
+        ),
+      ),
+      child: rowContent,
     );
   }
 
@@ -5172,101 +5297,17 @@ class _InboxScreenState extends ConsumerState<InboxScreen>
                   ),
                 ),
 
-                const Divider(),
-                // Ações
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    if (msg.isDraft)
-                      FilledButton.icon(
-                        icon: const Icon(Icons.send_rounded, size: 16),
-                        label: const Text('Enviar E-mail'),
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          _showNewDraftDialog(existingDraft: msg);
-                        },
-                      )
-                    else
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.reply_rounded, size: 16),
-                        label: const Text('Responder'),
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          final replyTo =
-                              JwSmtpClient.extractValidEmailAddress(msg.from) ??
-                              msg.from;
-                          final replySubj =
-                              msg.subject.toLowerCase().startsWith('re:')
-                              ? msg.subject
-                              : 'Re: ${msg.subject}';
-                          _showNewDraftDialog(
-                            initialTo: replyTo,
-                            initialSubject: replySubj,
-                            initialAccountEmail: msg.accountEmail,
-                          );
-                        },
-                      ),
-                    OutlinedButton.icon(
-                      icon: Icon(
-                        msg.isRead
-                            ? Icons.mark_email_unread_outlined
-                            : Icons.mark_email_read_outlined,
-                        size: 16,
-                      ),
-                      label: Text(msg.isRead ? 'Não lida' : 'Lida'),
-                      onPressed: () async {
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        await _markEmailsReadStatus([msg], isRead: !msg.isRead);
-                      },
-                    ),
-                    OutlinedButton.icon(
-                      icon: const Icon(
-                        Icons.drive_file_move_outlined,
-                        size: 16,
-                      ),
-                      label: const Text('Mover pasta'),
-                      onPressed: () async {
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        await _showMoveToFolderDialog([msg]);
-                      },
-                    ),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.redAccent,
-                      ),
-                      icon: const Icon(Icons.delete_outline, size: 16),
-                      label: const Text('Excluir'),
-                      onPressed: () async {
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        await _confirmDeleteEmail(msg);
-                      },
-                    ),
-                    FilledButton.tonalIcon(
-                      icon: const Icon(Icons.download_rounded, size: 16),
-                      label: const Text('Exportar'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _showExportEmailModal(msg);
-                      },
-                    ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.check_circle_outline, size: 16),
-                      label: const Text('Virar Tarefa'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _convertEmailToTask(msg);
-                      },
-                    ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.menu_book, size: 16),
-                      label: const Text('Virar Pesquisa'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _convertEmailToResearch(msg);
-                      },
-                    ),
-                  ],
+                const Divider(height: 12),
+                // Ações compactas em linha única
+                _buildCompactEmailActionBar(
+                  msg,
+                  isDark: isDark,
+                  embedInContainer: false,
+                  closeOnAllActions: true,
+                  keyPrefix: 'sheet_',
+                  onDismissParent: () {
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
                 ),
               ],
             ),

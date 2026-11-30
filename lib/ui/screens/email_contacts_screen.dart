@@ -497,7 +497,9 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
                             ),
                           ],
                         ),
-                        onTap: () => _handleSendEmail(c),
+                        onTap: () => widget.onSelectEmail != null
+                            ? _handleSendEmail(c)
+                            : _showAddOrEditDialog(existing: c),
                       );
                     },
                   ),

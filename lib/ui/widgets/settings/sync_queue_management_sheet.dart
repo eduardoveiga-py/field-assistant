@@ -202,6 +202,91 @@ class _SyncQueueManagementSheetState
     }
   }
 
+  Future<void> _autoReconcileConflicts() async {
+    setState(() => _busy = true);
+    try {
+      final service = ref.read(supabaseSyncServiceProvider);
+      final healed = await service.reconcileResolvableConflicts();
+      if (_canRunSync) {
+        final res = await service.sync();
+        _statusMessage =
+            '$healed conflito(s) mesclado(s)/resolvido(s) automaticamente. ${_formatSyncFeedback(res)}';
+      } else {
+        _statusMessage =
+            '$healed conflito(s) reconciliado(s) localmente com segurança.';
+      }
+      await _loadQueue();
+    } catch (e, st) {
+      AppLogger.error('Erro ao auto-reconciliar conflitos', e, st);
+      if (mounted) {
+        setState(() => _statusMessage = 'Erro ao auto-resolver conflitos: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _batchResolveConflicts({required bool keepLocal}) async {
+    final conflictCount = _items.where((i) => i.status == 'conflict').length;
+    if (conflictCount == 0) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          keepLocal
+              ? 'Manter Versão Local em Todos ($conflictCount)?'
+              : 'Usar Versão da Nuvem em Todos ($conflictCount)?',
+        ),
+        content: Text(
+          keepLocal
+              ? 'Todos os $conflictCount conflitos serão marcados com a versão deste aparelho e reenviados ao Supabase.'
+              : 'Todos os $conflictCount conflitos adotarão a versão mais recente da nuvem com segurança.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Confirmar'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _busy = true);
+    try {
+      final service = ref.read(supabaseSyncServiceProvider);
+      if (keepLocal) {
+        final count = await service.resolveAllConflictsKeepLocal();
+        if (_canRunSync) {
+          final res = await service.sync();
+          _statusMessage =
+              '$count conflito(s) marcado(s) para manter local. ${_formatSyncFeedback(res)}';
+        } else {
+          _statusMessage =
+              '$count conflito(s) preparado(s) com versão local para envio.';
+        }
+      } else {
+        final res = await service.resolveAllConflictsAcceptRemote();
+        _statusMessage =
+            '${res.resolved} conflito(s) resolvido(s) com a nuvem'
+            '${res.failed > 0 ? ' (${res.failed} falha(s))' : ''}.';
+      }
+      await _loadQueue();
+    } catch (e, st) {
+      AppLogger.error('Erro na resolução em lote de conflitos', e, st);
+      if (mounted) {
+        setState(() => _statusMessage = 'Erro na resolução em lote: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   List<Map<String, String>> _extractConflictFields(SyncQueueEntry op) {
     final diffs = <Map<String, String>>[];
     try {
@@ -354,12 +439,46 @@ class _SyncQueueManagementSheetState
                   ),
                 ],
               ),
-              if (failedCount > 0 || _canRunSync) ...[
+              if (failedCount > 0 || conflictCount > 0 || _canRunSync) ...[
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
                   children: [
+                    if (conflictCount > 0) ...[
+                      FilledButton.tonalIcon(
+                        key: const Key('btn_auto_resolve_conflicts'),
+                        onPressed: _busy ? null : _autoReconcileConflicts,
+                        icon: const Icon(Icons.auto_fix_high, size: 16),
+                        label: Text('Auto-Resolver ($conflictCount)'),
+                      ),
+                      PopupMenuButton<String>(
+                        key: const Key('btn_batch_conflict_actions'),
+                        enabled: !_busy,
+                        tooltip: 'Resolver conflitos em lote',
+                        onSelected: (action) {
+                          if (action == 'keep_local') {
+                            _batchResolveConflicts(keepLocal: true);
+                          } else if (action == 'accept_remote') {
+                            _batchResolveConflicts(keepLocal: false);
+                          }
+                        },
+                        itemBuilder: (ctx) => const [
+                          PopupMenuItem<String>(
+                            value: 'keep_local',
+                            child: Text('Manter Locais para Todos'),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'accept_remote',
+                            child: Text('Usar Nuvem para Todos'),
+                          ),
+                        ],
+                        child: Chip(
+                          avatar: const Icon(Icons.layers_outlined, size: 16),
+                          label: const Text('Em Lote'),
+                        ),
+                      ),
+                    ],
                     if (failedCount > 0)
                       ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
