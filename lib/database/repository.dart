@@ -1811,11 +1811,17 @@ class AppRepository {
     final nextRev = (remoteRev >= currentRev ? remoteRev : currentRev) + 1;
     decoded['revision'] = nextRev;
     decoded['updatedAt'] = now.toIso8601String();
-    if (decoded['_remote'] is Map) {
+    final hasRemoteBase = decoded['_remote'] is Map;
+    if (hasRemoteBase) {
       decoded['_base'] = Map<String, dynamic>.from(decoded['_remote'] as Map);
     }
     decoded.remove('_remote');
     decoded.remove('_conflicts');
+
+    final nextOperation =
+        (op.operation.toUpperCase() == 'INSERT' && hasRemoteBase)
+        ? const Value('UPDATE')
+        : const Value<String>.absent();
 
     await db.transaction(() async {
       await _updateLocalEntityRevisionOnResolve(
@@ -1826,6 +1832,7 @@ class AppRepository {
       );
       await (db.update(db.syncQueue)..where((tbl) => tbl.id.equals(id))).write(
         SyncQueueCompanion(
+          operation: nextOperation,
           status: const Value('pending'),
           attempts: const Value(0),
           lastError: const Value(null),

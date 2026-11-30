@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
@@ -115,6 +116,7 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
   double _rotationAtMouseStart = 0.0;
   ({double latitude, double longitude})? _userGpsLocation; // Localização GPS
   bool _isLocatingUser = false;
+  String? _gpsStartupBanner;
   Size? _lastConstraintsSize;
   int? _lastGridHalfSize;
   late MapEngineAdapter _mapEngineAdapter;
@@ -495,6 +497,130 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
     });
 
     _setMatrixWithRebuildPending(Matrix4.translationValues(newDx, newDy, 0.0));
+  }
+
+  /// Aplica zoom por roda do mouse / pinça de trackpad ancorado exatamente na
+  /// coordenada do canvas sob o cursor (`anchorCanvasPos`), evitando desvio lateral
+  /// e perda de foco ao alternar níveis inteiros de tiles.
+  void _handleAnchoredZoomSignal({
+    required double scaleFactor,
+    required Offset anchorCanvasPos,
+    required BoxConstraints constraints,
+    required double originPx,
+    required double originPy,
+    required double viewerW,
+    required double viewerH,
+    required int gridHalfSize,
+    int? forceDiscreteZoom,
+  }) {
+    if (forceDiscreteZoom == null &&
+        (!scaleFactor.isFinite || (scaleFactor - 1.0).abs() < 1e-4)) {
+      return;
+    }
+    final currentMatrix = _applyPendingResizeTo(
+      _transformationController.value,
+    );
+    final rawScale = currentMatrix.getMaxScaleOnAxis();
+    final curScale = rawScale > 0.01 ? rawScale : 1.0;
+    final curDx = currentMatrix.storage[12];
+    final curDy = currentMatrix.storage[13];
+
+    // Posição fixa no espaço do InteractiveViewer onde o cursor está apoiado.
+    final anchorViewerX = anchorCanvasPos.dx * curScale + curDx;
+    final anchorViewerY = anchorCanvasPos.dy * curScale + curDy;
+    final proposedScale = curScale * scaleFactor;
+
+    int targetZoom = _zoom;
+    double targetScale = proposedScale;
+    if (forceDiscreteZoom != null) {
+      targetZoom = forceDiscreteZoom.clamp(6, 19);
+      if (targetZoom == _zoom && (curScale - 1.0).abs() < 1e-3) return;
+      targetScale = 1.0;
+    } else if (proposedScale >= 1.32 && _zoom < 19) {
+      targetZoom = _zoom + 1;
+      targetScale = (proposedScale / 2.0).clamp(0.70, 1.31);
+    } else if (proposedScale <= 0.75 && _zoom > 6) {
+      targetZoom = _zoom - 1;
+      targetScale = (proposedScale * 2.0).clamp(0.76, 1.31);
+    } else {
+      targetScale = proposedScale.clamp(0.65, 1.95);
+    }
+
+    final anchorWorldPx = originPx + anchorCanvasPos.dx;
+    final anchorWorldPy = originPy + anchorCanvasPos.dy;
+    final anchorLng = _pixelX2lon(
+      anchorWorldPx,
+      _zoom,
+    ).clamp(-179.999999, 179.999999);
+    final anchorLat = _pixelY2lat(
+      anchorWorldPy,
+      _zoom,
+    ).clamp(-85.0511, 85.0511);
+
+    if (targetZoom == _zoom) {
+      final newDx = anchorViewerX - anchorCanvasPos.dx * targetScale;
+      final newDy = anchorViewerY - anchorCanvasPos.dy * targetScale;
+      final newCenterCanvasX = ((viewerW / 2.0) - newDx) / targetScale;
+      final newCenterCanvasY = ((viewerH / 2.0) - newDy) / targetScale;
+      final newCenterLng = _pixelX2lon(
+        originPx + newCenterCanvasX,
+        _zoom,
+      ).clamp(-179.999999, 179.999999);
+      final newCenterLat = _pixelY2lat(
+        originPy + newCenterCanvasY,
+        _zoom,
+      ).clamp(-85.0511, 85.0511);
+      _hasAppliedInitialMatrix = true;
+      _cancelPendingResizeSync();
+      setState(() {
+        _activeCenterLng = newCenterLng;
+        _activeCenterLat = newCenterLat;
+      });
+      _setMatrixWithRebuildPending(
+        Matrix4.identity()
+          ..translateByDouble(newDx, newDy, 0, 1)
+          ..scaleByDouble(targetScale, targetScale, 1, 1),
+      );
+      return;
+    }
+
+    final newAnchorWorldPx = _lon2pixelX(anchorLng, targetZoom);
+    final newAnchorWorldPy = _lat2pixelY(anchorLat, targetZoom);
+    final projectedCenterWorldPx =
+        newAnchorWorldPx + ((viewerW / 2.0) - anchorViewerX) / targetScale;
+    final projectedCenterWorldPy =
+        newAnchorWorldPy + ((viewerH / 2.0) - anchorViewerY) / targetScale;
+    final centerLng = _pixelX2lon(
+      projectedCenterWorldPx,
+      targetZoom,
+    ).clamp(-179.999999, 179.999999);
+    final centerLat = _pixelY2lat(
+      projectedCenterWorldPy,
+      targetZoom,
+    ).clamp(-85.0511, 85.0511);
+
+    final newCenterTileX = _lon2tileX(centerLng, targetZoom);
+    final newCenterTileY = _lat2tileY(centerLat, targetZoom);
+    final newOriginPx = (newCenterTileX - gridHalfSize) * _tileSize;
+    final newOriginPy = (newCenterTileY - gridHalfSize) * _tileSize;
+
+    final newAnchorCanvasX = newAnchorWorldPx - newOriginPx;
+    final newAnchorCanvasY = newAnchorWorldPy - newOriginPy;
+    final newDx = anchorViewerX - newAnchorCanvasX * targetScale;
+    final newDy = anchorViewerY - newAnchorCanvasY * targetScale;
+
+    _hasAppliedInitialMatrix = true;
+    _cancelPendingResizeSync();
+    setState(() {
+      _activeCenterLng = centerLng;
+      _activeCenterLat = centerLat;
+      _zoom = targetZoom;
+    });
+    _setMatrixWithRebuildPending(
+      Matrix4.identity()
+        ..translateByDouble(newDx, newDy, 0, 1)
+        ..scaleByDouble(targetScale, targetScale, 1, 1),
+    );
   }
 
   @override
@@ -930,9 +1056,14 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
 
   void _updateCameraToCoordinates(double lat, double lng) {
     if (!mounted) return;
+    final size = _lastConstraintsSize;
+    final hasValidLayout = size != null && size.width > 0 && size.height > 0;
     setState(() {
       _activeCenterLat = lat;
       _activeCenterLng = lng;
+      if (!hasValidLayout) {
+        _hasAppliedInitialMatrix = false;
+      }
     });
     try {
       _mapEngineAdapter.moveCamera(
@@ -945,8 +1076,7 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
       );
     } catch (_) {}
 
-    final size = _lastConstraintsSize;
-    if (size != null && size.width > 0 && size.height > 0) {
+    if (hasValidLayout) {
       _centerOnCoords(
         lat,
         lng,
@@ -964,29 +1094,92 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
           if (cached != null) {
             _updateCameraToCoordinates(cached.latitude, cached.longitude);
           }
-          _fetchCurrentLocationAndUpdateCamera();
+          _fetchCurrentLocationAndUpdateCamera(
+            hasCachedFallback: cached != null,
+          );
         })
         .catchError((Object e, StackTrace st) {
           AppLogger.warning('Falha ao carregar cache de localização', e, st);
           if (mounted && _highlightPersonId == null) {
-            _fetchCurrentLocationAndUpdateCamera();
+            _fetchCurrentLocationAndUpdateCamera(hasCachedFallback: false);
           }
         });
   }
 
-  void _fetchCurrentLocationAndUpdateCamera() {
-    GeolocationHelper.getCurrentLocation()
-        .then((pos) {
-          if (!mounted || _highlightPersonId != null || pos == null) return;
-          _updateState(() {
-            _userGpsLocation = pos;
-          });
-          _updateCameraToCoordinates(pos.latitude, pos.longitude);
-          _saveLastKnownLocation(pos.latitude, pos.longitude);
-        })
-        .catchError((Object e, StackTrace st) {
-          AppLogger.debug('GPS atual indisponível no startup: $e', st);
+  String _friendlyStartupGpsBanner(GeolocationStatus status) {
+    if (status == GeolocationStatus.permissionDenied) {
+      return 'Localização aguardando autorização do navegador.';
+    }
+    return 'Não foi possível centralizar no GPS automaticamente.';
+  }
+
+  Future<void> _fetchCurrentLocationAndUpdateCamera({
+    bool hasCachedFallback = false,
+  }) async {
+    try {
+      final result = await GeolocationHelper.getCurrentLocationWithStatus();
+      if (!mounted || _highlightPersonId != null) return;
+      final pos = result.coordinates;
+      if (result.isSuccess && pos != null) {
+        setState(() {
+          _userGpsLocation = pos;
+          _gpsStartupBanner = null;
         });
+        _updateCameraToCoordinates(pos.latitude, pos.longitude);
+        unawaited(_saveLastKnownLocation(pos.latitude, pos.longitude));
+      } else {
+        AppLogger.warning(
+          'GPS indisponível ao abrir mapa (${result.status}): ${result.userMessage}',
+        );
+        if (!hasCachedFallback && mounted) {
+          setState(() {
+            _gpsStartupBanner = _friendlyStartupGpsBanner(result.status);
+          });
+        }
+      }
+    } catch (e, st) {
+      AppLogger.warning('GPS atual indisponível no startup: $e', e, st);
+    }
+  }
+
+  Future<void> _locateUserWithFeedback(BuildContext ctx) async {
+    if (_isLocatingUser) return;
+    final messenger = ScaffoldMessenger.of(ctx);
+    final warningColor = Colors.orange.shade800;
+    setState(() => _isLocatingUser = true);
+    final result = await GeolocationHelper.getCurrentLocationWithStatus();
+    if (!mounted) return;
+    final loc = result.coordinates;
+    if (result.isSuccess && loc != null) {
+      setState(() {
+        _userGpsLocation = loc;
+        _gpsStartupBanner = null;
+        _isLocatingUser = false;
+      });
+      unawaited(_saveLastKnownLocation(loc.latitude, loc.longitude));
+      _updateCameraToCoordinates(loc.latitude, loc.longitude);
+    } else {
+      setState(() {
+        _isLocatingUser = false;
+        _gpsStartupBanner = _friendlyStartupGpsBanner(result.status);
+      });
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              '${result.userMessage} O mapa permaneceu na posição anterior.',
+            ),
+            backgroundColor: warningColor,
+            duration: const Duration(seconds: 5),
+            action: SnackBarAction(
+              label: 'Ajustes',
+              textColor: Colors.white,
+              onPressed: () => GeolocationHelper.openAppSettings(),
+            ),
+          ),
+        );
+    }
   }
 
   void _centerMapOnCoordinates(double lat, double lng) {

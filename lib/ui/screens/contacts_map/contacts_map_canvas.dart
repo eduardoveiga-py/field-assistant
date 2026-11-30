@@ -383,318 +383,330 @@ extension _ContactsMapCanvas on _ContactsMapScreenState {
             else
               RepaintBoundary(
                 child: ClipRect(
-                  child: Listener(
+                  child: GestureDetector(
                     behavior: HitTestBehavior.translucent,
-                    onPointerSignal: (pointerSignal) {
-                      if (pointerSignal is PointerScrollEvent) {
-                        final now = clock.now();
-                        if (_lastZoomChangeTime == null ||
-                            now
-                                    .difference(_lastZoomChangeTime!)
-                                    .inMilliseconds >=
-                                250) {
-                          if (pointerSignal.scrollDelta.dy < -2 && _zoom < 19) {
-                            _lastZoomChangeTime = now;
-                            _changeZoom(
-                              _zoom + 1,
-                              constraints,
-                              originPx,
-                              originPy,
-                              viewerW: viewerW,
-                              viewerH: viewerH,
-                              gridHalfSize: gridHalfSize,
-                            );
-                          } else if (pointerSignal.scrollDelta.dy > 2 &&
-                              _zoom > 6) {
-                            _lastZoomChangeTime = now;
-                            _changeZoom(
-                              _zoom - 1,
-                              constraints,
-                              originPx,
-                              originPy,
-                              viewerW: viewerW,
-                              viewerH: viewerH,
-                              gridHalfSize: gridHalfSize,
-                            );
-                          }
-                        }
+                    onDoubleTap: () {
+                      if (_zoom < 19) {
+                        _changeZoom(
+                          _zoom + 1,
+                          constraints,
+                          originPx,
+                          originPy,
+                          viewerW: viewerW,
+                          viewerH: viewerH,
+                          gridHalfSize: gridHalfSize,
+                        );
                       }
                     },
-                    child: GestureDetector(
+                    onLongPressStart: (details) {
+                      final m = _applyPendingResizeTo(
+                        _transformationController.value,
+                      );
+                      final currentScale = m.getMaxScaleOnAxis();
+                      final effectiveScale = currentScale > 0.01
+                          ? currentScale
+                          : 1.0;
+                      final dx = m.storage[12];
+                      final dy = m.storage[13];
+                      final offset =
+                          details.localPosition -
+                          Offset(viewportW / 2, viewportH / 2);
+                      final rotation = _rotationNotifier.value;
+                      final c = math.cos(rotation);
+                      final sn = math.sin(rotation);
+                      final localX =
+                          offset.dx * c + offset.dy * sn + viewerW / 2;
+                      final localY =
+                          -offset.dx * sn + offset.dy * c + viewerH / 2;
+                      final touchCanvasX = (localX - dx) / effectiveScale;
+                      final touchCanvasY = (localY - dy) / effectiveScale;
+                      final touchWorldPx = originPx + touchCanvasX;
+                      final touchWorldPy = originPy + touchCanvasY;
+                      final touchLng = _pixelX2lon(touchWorldPx, _zoom);
+                      final touchLat = _pixelY2lat(touchWorldPy, _zoom);
+                      _showAddLandmarkModal(
+                        context,
+                        initialLat: touchLat,
+                        initialLng: touchLng,
+                      );
+                    },
+                    child: Listener(
                       behavior: HitTestBehavior.translucent,
-                      onDoubleTap: () {
-                        if (_zoom < 19) {
-                          _changeZoom(
-                            _zoom + 1,
-                            constraints,
-                            originPx,
-                            originPy,
-                            viewerW: viewerW,
-                            viewerH: viewerH,
-                            gridHalfSize: gridHalfSize,
+                      onPointerDown: (event) {
+                        _touchPointers[event.pointer] = event.position;
+                        if (event.kind == PointerDeviceKind.mouse &&
+                            (event.buttons & kSecondaryMouseButton != 0 ||
+                                HardwareKeyboard.instance.isShiftPressed)) {
+                          _isMouseRotating = true;
+                          _mouseRotateStartAngle = math.atan2(
+                            event.localPosition.dy - viewportH / 2,
+                            event.localPosition.dx - viewportW / 2,
+                          );
+                          _rotationAtMouseStart = _rotationNotifier.value;
+                        } else if (_touchPointers.length >= 2) {
+                          final pts = _touchPointers.values.take(2).toList();
+                          _twoFingerStartAngle = math.atan2(
+                            pts[1].dy - pts[0].dy,
+                            pts[1].dx - pts[0].dx,
+                          );
+                          _rotationAtTouchStart = _rotationNotifier.value;
+                        }
+                      },
+                      onPointerMove: (event) {
+                        if (_touchPointers.containsKey(event.pointer)) {
+                          _touchPointers[event.pointer] = event.position;
+                        }
+                        if (_isMouseRotating) {
+                          final currentAngle = math.atan2(
+                            event.localPosition.dy - viewportH / 2,
+                            event.localPosition.dx - viewportW / 2,
+                          );
+                          var diff = currentAngle - _mouseRotateStartAngle;
+                          while (diff > math.pi) {
+                            diff -= 2 * math.pi;
+                          }
+                          while (diff < -math.pi) {
+                            diff += 2 * math.pi;
+                          }
+                          _rotationAnimController.stop();
+                          _rotationNotifier.value =
+                              _rotationAtMouseStart + diff;
+                        } else if (_touchPointers.length >= 2) {
+                          final pts = _touchPointers.values.take(2).toList();
+                          final currentAngle = math.atan2(
+                            pts[1].dy - pts[0].dy,
+                            pts[1].dx - pts[0].dx,
+                          );
+                          var diff = currentAngle - _twoFingerStartAngle;
+                          while (diff > math.pi) {
+                            diff -= 2 * math.pi;
+                          }
+                          while (diff < -math.pi) {
+                            diff += 2 * math.pi;
+                          }
+                          if (diff.abs() > 0.08) {
+                            _rotationAnimController.stop();
+                            _rotationNotifier.value =
+                                _rotationAtTouchStart + diff;
+                          }
+                        }
+                      },
+                      onPointerUp: (event) {
+                        _touchPointers.remove(event.pointer);
+                        _isMouseRotating = false;
+                        _rotationAtTouchStart = _rotationNotifier.value;
+                        if (_touchPointers.length >= 2) {
+                          final pts = _touchPointers.values.take(2).toList();
+                          _twoFingerStartAngle = math.atan2(
+                            pts[1].dy - pts[0].dy,
+                            pts[1].dx - pts[0].dx,
                           );
                         }
                       },
-                      onLongPressStart: (details) {
-                        final m = _applyPendingResizeTo(
-                          _transformationController.value,
-                        );
-                        final currentScale = m.getMaxScaleOnAxis();
-                        final effectiveScale = currentScale > 0.01
-                            ? currentScale
-                            : 1.0;
-                        final dx = m.storage[12];
-                        final dy = m.storage[13];
-                        final offset =
-                            details.localPosition -
-                            Offset(viewportW / 2, viewportH / 2);
-                        final rotation = _rotationNotifier.value;
-                        final c = math.cos(rotation);
-                        final sn = math.sin(rotation);
-                        final localX =
-                            offset.dx * c + offset.dy * sn + viewerW / 2;
-                        final localY =
-                            -offset.dx * sn + offset.dy * c + viewerH / 2;
-                        final touchCanvasX = (localX - dx) / effectiveScale;
-                        final touchCanvasY = (localY - dy) / effectiveScale;
-                        final touchWorldPx = originPx + touchCanvasX;
-                        final touchWorldPy = originPy + touchCanvasY;
-                        final touchLng = _pixelX2lon(touchWorldPx, _zoom);
-                        final touchLat = _pixelY2lat(touchWorldPy, _zoom);
-                        _showAddLandmarkModal(
-                          context,
-                          initialLat: touchLat,
-                          initialLng: touchLng,
-                        );
+                      onPointerCancel: (event) {
+                        _touchPointers.remove(event.pointer);
+                        _isMouseRotating = false;
+                        _rotationAtTouchStart = _rotationNotifier.value;
+                        if (_touchPointers.length >= 2) {
+                          final pts = _touchPointers.values.take(2).toList();
+                          _twoFingerStartAngle = math.atan2(
+                            pts[1].dy - pts[0].dy,
+                            pts[1].dx - pts[0].dx,
+                          );
+                        }
                       },
-                      child: Listener(
-                        behavior: HitTestBehavior.translucent,
-                        onPointerDown: (event) {
-                          _touchPointers[event.pointer] = event.position;
-                          if (event.kind == PointerDeviceKind.mouse &&
-                              (event.buttons & kSecondaryMouseButton != 0 ||
-                                  HardwareKeyboard.instance.isShiftPressed)) {
-                            _isMouseRotating = true;
-                            _mouseRotateStartAngle = math.atan2(
-                              event.localPosition.dy - viewportH / 2,
-                              event.localPosition.dx - viewportW / 2,
-                            );
-                            _rotationAtMouseStart = _rotationNotifier.value;
-                          } else if (_touchPointers.length >= 2) {
-                            final pts = _touchPointers.values.take(2).toList();
-                            _twoFingerStartAngle = math.atan2(
-                              pts[1].dy - pts[0].dy,
-                              pts[1].dx - pts[0].dx,
-                            );
-                            _rotationAtTouchStart = _rotationNotifier.value;
-                          }
-                        },
-                        onPointerMove: (event) {
-                          if (_touchPointers.containsKey(event.pointer)) {
-                            _touchPointers[event.pointer] = event.position;
-                          }
-                          if (_isMouseRotating) {
-                            final currentAngle = math.atan2(
-                              event.localPosition.dy - viewportH / 2,
-                              event.localPosition.dx - viewportW / 2,
-                            );
-                            var diff = currentAngle - _mouseRotateStartAngle;
-                            while (diff > math.pi) {
-                              diff -= 2 * math.pi;
-                            }
-                            while (diff < -math.pi) {
-                              diff += 2 * math.pi;
-                            }
-                            _rotationAnimController.stop();
-                            _rotationNotifier.value =
-                                _rotationAtMouseStart + diff;
-                          } else if (_touchPointers.length >= 2) {
-                            final pts = _touchPointers.values.take(2).toList();
-                            final currentAngle = math.atan2(
-                              pts[1].dy - pts[0].dy,
-                              pts[1].dx - pts[0].dx,
-                            );
-                            var diff = currentAngle - _twoFingerStartAngle;
-                            while (diff > math.pi) {
-                              diff -= 2 * math.pi;
-                            }
-                            while (diff < -math.pi) {
-                              diff += 2 * math.pi;
-                            }
-                            if (diff.abs() > 0.08) {
-                              _rotationAnimController.stop();
-                              _rotationNotifier.value =
-                                  _rotationAtTouchStart + diff;
-                            }
-                          }
-                        },
-                        onPointerUp: (event) {
-                          _touchPointers.remove(event.pointer);
-                          _isMouseRotating = false;
-                          _rotationAtTouchStart = _rotationNotifier.value;
-                          if (_touchPointers.length >= 2) {
-                            final pts = _touchPointers.values.take(2).toList();
-                            _twoFingerStartAngle = math.atan2(
-                              pts[1].dy - pts[0].dy,
-                              pts[1].dx - pts[0].dx,
-                            );
-                          }
-                        },
-                        onPointerCancel: (event) {
-                          _touchPointers.remove(event.pointer);
-                          _isMouseRotating = false;
-                          _rotationAtTouchStart = _rotationNotifier.value;
-                          if (_touchPointers.length >= 2) {
-                            final pts = _touchPointers.values.take(2).toList();
-                            _twoFingerStartAngle = math.atan2(
-                              pts[1].dy - pts[0].dy,
-                              pts[1].dx - pts[0].dx,
-                            );
-                          }
-                        },
-                        child: SizedBox(
-                          width: viewportW,
-                          height: viewportH,
-                          child: Center(
-                            child: OverflowBox(
-                              minWidth: viewerW,
-                              maxWidth: viewerW,
-                              minHeight: viewerH,
-                              maxHeight: viewerH,
-                              child: ValueListenableBuilder<double>(
-                                valueListenable: _rotationNotifier,
-                                builder: (context, rotation, child) {
-                                  return Transform.rotate(
-                                    angle: rotation,
-                                    child: child,
+                      child: SizedBox(
+                        width: viewportW,
+                        height: viewportH,
+                        child: Center(
+                          child: OverflowBox(
+                            minWidth: viewerW,
+                            maxWidth: viewerW,
+                            minHeight: viewerH,
+                            maxHeight: viewerH,
+                            child: ValueListenableBuilder<double>(
+                              valueListenable: _rotationNotifier,
+                              builder: (context, rotation, child) {
+                                return Transform.rotate(
+                                  angle: rotation,
+                                  child: child,
+                                );
+                              },
+                              child: InteractiveViewer(
+                                transformationController:
+                                    _transformationController,
+                                constrained: false, // Permite que o mapa ocupe 100% da área sem distorção ou cortes pretos
+                                boundaryMargin: EdgeInsets.zero, // O canvas dinâmico já excede a diagonal em todos os zooms, evitando áreas vazias
+                                panEnabled: true,
+                                scaleEnabled: true, // Habilita zoom fluido por gesto de pinça na tela
+                                trackpadScrollCausesScale: false, // Sinais de scroll/trackpad são tratados com ancoragem exata pelo Listener interno
+                                minScale: 0.6,
+                                maxScale: 2.0,
+                                // Quase sem inércia: a origem é realinhada ao fim do gesto.
+                                interactionEndFrictionCoefficient: 1e-100,
+                                onInteractionEnd: (details) {
+                                  if (_touchPointers.length >= 2) return;
+                                  _hasAppliedInitialMatrix = true;
+                                  final m = _applyPendingResizeTo(
+                                    _transformationController.value,
+                                  );
+                                  final currentScale = m.getMaxScaleOnAxis();
+                                  final effectiveScale = currentScale > 0.01
+                                      ? currentScale
+                                      : 1.0;
+                                  final dx = m.storage[12];
+                                  final dy = m.storage[13];
+                                  final canvasCenterX =
+                                      ((viewerW / 2.0) - dx) / effectiveScale;
+                                  final canvasCenterY =
+                                      ((viewerH / 2.0) - dy) / effectiveScale;
+                                  final worldPx = originPx + canvasCenterX;
+                                  final worldPy = originPy + canvasCenterY;
+                                  final focalLng = _pixelX2lon(
+                                    worldPx,
+                                    _zoom,
+                                  ).clamp(-179.999999, 179.999999);
+                                  final focalLat = _pixelY2lat(
+                                    worldPy,
+                                    _zoom,
+                                  ).clamp(-85.0511, 85.0511);
+
+                                  if (currentScale >= 1.35 && _zoom < 19) {
+                                    _lastZoomChangeTime = clock.now();
+                                    _changeZoom(
+                                      _zoom + 1,
+                                      constraints,
+                                      originPx,
+                                      originPy,
+                                      viewerW: viewerW,
+                                      viewerH: viewerH,
+                                      gridHalfSize: gridHalfSize,
+                                    );
+                                    return;
+                                  } else if (currentScale <= 0.75 &&
+                                      _zoom > 6) {
+                                    _lastZoomChangeTime = clock.now();
+                                    _changeZoom(
+                                      _zoom - 1,
+                                      constraints,
+                                      originPx,
+                                      originPy,
+                                      viewerW: viewerW,
+                                      viewerH: viewerH,
+                                      gridHalfSize: gridHalfSize,
+                                    );
+                                    return;
+                                  }
+                                  final newCenterTileX = _lon2tileX(
+                                    focalLng,
+                                    _zoom,
+                                  );
+                                  final newCenterTileY = _lat2tileY(
+                                    focalLat,
+                                    _zoom,
+                                  );
+                                  if (newCenterTileX == centerTileX &&
+                                      newCenterTileY == centerTileY) {
+                                    _activeCenterLng = focalLng;
+                                    _activeCenterLat = focalLat;
+                                    return;
+                                  }
+                                  final newMinTileX =
+                                      newCenterTileX - gridHalfSize;
+                                  final newMinTileY =
+                                      newCenterTileY - gridHalfSize;
+                                  final newOriginX =
+                                      newMinTileX *
+                                      _ContactsMapScreenState._tileSize;
+                                  final newOriginY =
+                                      newMinTileY *
+                                      _ContactsMapScreenState._tileSize;
+                                  final nextDx =
+                                      dx +
+                                      (newOriginX - originPx) * effectiveScale;
+                                  final nextDy =
+                                      dy +
+                                      (newOriginY - originPy) * effectiveScale;
+                                  _cancelPendingResizeSync();
+                                  _updateState(() {
+                                    _activeCenterLng = focalLng;
+                                    _activeCenterLat = focalLat;
+                                  });
+                                  _setMatrixWithRebuildPending(
+                                    Matrix4.identity()
+                                      ..translateByDouble(nextDx, nextDy, 0, 1)
+                                      ..scaleByDouble(
+                                        effectiveScale,
+                                        effectiveScale,
+                                        1,
+                                        1,
+                                      ),
                                   );
                                 },
-                                child: InteractiveViewer(
-                                  transformationController:
-                                      _transformationController,
-                                  constrained: false, // Permite que o mapa ocupe 100% da área sem distorção ou cortes pretos
-                                  boundaryMargin: EdgeInsets.zero, // O canvas dinâmico já excede a diagonal em todos os zooms, evitando áreas vazias
-                                  panEnabled: true,
-                                  scaleEnabled: true, // Habilita zoom fluido por gesto de pinça na tela e trackpad
-                                  trackpadScrollCausesScale: true, // Garante que pinça de trackpad aplique ZOOM em vez de deslizar para os lados
-                                  minScale: 0.6,
-                                  maxScale: 2.0,
-                                  // Quase sem inércia: a origem é realinhada ao fim do gesto.
-                                  interactionEndFrictionCoefficient: 1e-100,
-                                  onInteractionEnd: (details) {
-                                    if (details.pointerCount >= 2) return;
-                                    _hasAppliedInitialMatrix = true;
-                                    final m = _applyPendingResizeTo(
-                                      _transformationController.value,
-                                    );
-                                    final currentScale = m.getMaxScaleOnAxis();
-                                    final effectiveScale = currentScale > 0.01
-                                        ? currentScale
-                                        : 1.0;
-                                    final dx = m.storage[12];
-                                    final dy = m.storage[13];
-                                    final canvasCenterX =
-                                        ((viewerW / 2.0) - dx) / effectiveScale;
-                                    final canvasCenterY =
-                                        ((viewerH / 2.0) - dy) / effectiveScale;
-                                    final worldPx = originPx + canvasCenterX;
-                                    final worldPy = originPy + canvasCenterY;
-                                    final focalLng = _pixelX2lon(
-                                      worldPx,
-                                      _zoom,
-                                    ).clamp(-179.999999, 179.999999);
-                                    final focalLat = _pixelY2lat(
-                                      worldPy,
-                                      _zoom,
-                                    ).clamp(-85.0511, 85.0511);
-
-                                    final now = clock.now();
-                                    if (_lastZoomChangeTime == null ||
-                                        now
-                                                .difference(
-                                                  _lastZoomChangeTime!,
-                                                )
-                                                .inMilliseconds >=
-                                            250) {
-                                      if (currentScale >= 1.35 && _zoom < 19) {
-                                        _lastZoomChangeTime = now;
-                                        _changeZoom(
-                                          _zoom + 1,
-                                          constraints,
-                                          originPx,
-                                          originPy,
-                                          viewerW: viewerW,
-                                          viewerH: viewerH,
-                                          gridHalfSize: gridHalfSize,
-                                        );
-                                        return;
-                                      } else if (currentScale <= 0.75 &&
-                                          _zoom > 6) {
-                                        _lastZoomChangeTime = now;
-                                        _changeZoom(
-                                          _zoom - 1,
-                                          constraints,
-                                          originPx,
-                                          originPy,
-                                          viewerW: viewerW,
-                                          viewerH: viewerH,
-                                          gridHalfSize: gridHalfSize,
-                                        );
-                                        return;
-                                      }
-                                    }
-                                    final newCenterTileX = _lon2tileX(
-                                      focalLng,
-                                      _zoom,
-                                    );
-                                    final newCenterTileY = _lat2tileY(
-                                      focalLat,
-                                      _zoom,
-                                    );
-                                    if (newCenterTileX == centerTileX &&
-                                        newCenterTileY == centerTileY) {
-                                      _activeCenterLng = focalLng;
-                                      _activeCenterLat = focalLat;
+                                child: Listener(
+                                  behavior: HitTestBehavior.translucent,
+                                  onPointerSignal: (pointerSignal) {
+                                    if (pointerSignal is! PointerScrollEvent &&
+                                        pointerSignal is! PointerScaleEvent) {
                                       return;
                                     }
-                                    final newMinTileX =
-                                        newCenterTileX - gridHalfSize;
-                                    final newMinTileY =
-                                        newCenterTileY - gridHalfSize;
-                                    final newOriginX =
-                                        newMinTileX *
-                                        _ContactsMapScreenState._tileSize;
-                                    final newOriginY =
-                                        newMinTileY *
-                                        _ContactsMapScreenState._tileSize;
-                                    final nextDx =
-                                        dx +
-                                        (newOriginX - originPx) *
-                                            effectiveScale;
-                                    final nextDy =
-                                        dy +
-                                        (newOriginY - originPy) *
-                                            effectiveScale;
-                                    _cancelPendingResizeSync();
-                                    _updateState(() {
-                                      _activeCenterLng = focalLng;
-                                      _activeCenterLat = focalLat;
-                                    });
-                                    _setMatrixWithRebuildPending(
-                                      Matrix4.identity()
-                                        ..translateByDouble(
-                                          nextDx,
-                                          nextDy,
-                                          0,
-                                          1,
-                                        )
-                                        ..scaleByDouble(
-                                          effectiveScale,
-                                          effectiveScale,
-                                          1,
-                                          1,
-                                        ),
-                                    );
+                                    // Registra o sinal no resolver filho do InteractiveViewer para
+                                    // impedir pan diagonal indesejado ou dupla transformação na Web PWA.
+                                    GestureBinding
+                                        .instance
+                                        .pointerSignalResolver
+                                        .register(pointerSignal, (resolved) {
+                                          if (!mounted) return;
+                                          if (resolved is PointerScrollEvent) {
+                                            final deltaY =
+                                                resolved.scrollDelta.dy;
+                                            if (deltaY.abs() <= 2) return;
+                                            final now = clock.now();
+                                            if (_lastZoomChangeTime != null &&
+                                                now
+                                                        .difference(
+                                                          _lastZoomChangeTime!,
+                                                        )
+                                                        .inMilliseconds <
+                                                    110) {
+                                              return;
+                                            }
+                                            final nextZoom = deltaY < 0
+                                                ? (_zoom + 1).clamp(6, 19)
+                                                : (_zoom - 1).clamp(6, 19);
+                                            _lastZoomChangeTime = now;
+                                            _handleAnchoredZoomSignal(
+                                              scaleFactor: 1.0,
+                                              forceDiscreteZoom: nextZoom,
+                                              anchorCanvasPos:
+                                                  resolved.localPosition,
+                                              constraints: constraints,
+                                              originPx: originPx,
+                                              originPy: originPy,
+                                              viewerW: viewerW,
+                                              viewerH: viewerH,
+                                              gridHalfSize: gridHalfSize,
+                                            );
+                                          } else if (resolved
+                                              is PointerScaleEvent) {
+                                            final factor = resolved.scale.clamp(
+                                              0.65,
+                                              1.5,
+                                            );
+                                            _lastZoomChangeTime = clock.now();
+                                            _handleAnchoredZoomSignal(
+                                              scaleFactor: factor,
+                                              anchorCanvasPos:
+                                                  resolved.localPosition,
+                                              constraints: constraints,
+                                              originPx: originPx,
+                                              originPy: originPy,
+                                              viewerW: viewerW,
+                                              viewerH: viewerH,
+                                              gridHalfSize: gridHalfSize,
+                                            );
+                                          }
+                                        });
                                   },
                                   child: Container(
                                     width: canvasWidth,
@@ -916,6 +928,82 @@ extension _ContactsMapCanvas on _ContactsMapScreenState {
                 ),
               ),
 
+            if (_highlightPersonId == null &&
+                _gpsStartupBanner != null &&
+                _userGpsLocation == null)
+              Positioned(
+                top: 12,
+                left: 12,
+                right: 76,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: Material(
+                    key: const Key('banner_map_gps_activation'),
+                    elevation: 3,
+                    borderRadius: BorderRadius.circular(12),
+                    color: isDark
+                        ? const Color(0xFF1E293B).withValues(alpha: 0.94)
+                        : Colors.white.withValues(alpha: 0.95),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.gps_not_fixed,
+                            size: 16,
+                            color: Colors.orange.shade700,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              _gpsStartupBanner!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          TextButton(
+                            key: const Key('btn_activate_map_gps_banner'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              minimumSize: const Size(0, 28),
+                            ),
+                            onPressed: _isLocatingUser
+                                ? null
+                                : () => _locateUserWithFeedback(context),
+                            child: Text(
+                              _isLocatingUser ? 'Buscando...' : 'Ativar GPS',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () =>
+                                _updateState(() => _gpsStartupBanner = null),
+                            child: const Padding(
+                              padding: EdgeInsets.all(4),
+                              child: Icon(Icons.close, size: 15),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
             if (_highlightPersonId != null && highlightPerson != null)
               Positioned(
                 top: 12,
@@ -1128,54 +1216,7 @@ extension _ContactsMapCanvas on _ContactsMapScreenState {
                               ? Colors.white
                               : Colors.blue.shade700,
                           tooltip: 'Minha Localização GPS',
-                          onPressed: () async {
-                            if (_isLocatingUser) return;
-                            final messenger = ScaffoldMessenger.of(context);
-                            final warningColor = Colors.orange.shade800;
-                            _updateState(() => _isLocatingUser = true);
-                            final result =
-                                await GeolocationHelper.getCurrentLocationWithStatus();
-                            if (!mounted) return;
-                            final loc = result.coordinates;
-                            if (result.isSuccess && loc != null) {
-                              _updateState(() {
-                                _userGpsLocation = loc;
-                                _isLocatingUser = false;
-                              });
-                              _saveLastKnownLocation(
-                                loc.latitude,
-                                loc.longitude,
-                              );
-                              _centerOnCoords(
-                                loc.latitude,
-                                loc.longitude,
-                                viewportW,
-                                viewportH,
-                                viewerW: viewerW,
-                                viewerH: viewerH,
-                                gridHalfSize: gridHalfSize,
-                              );
-                            } else {
-                              _updateState(() => _isLocatingUser = false);
-                              messenger
-                                ..hideCurrentSnackBar()
-                                ..showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      '${result.userMessage} O mapa permaneceu na posição anterior.',
-                                    ),
-                                    backgroundColor: warningColor,
-                                    duration: const Duration(seconds: 5),
-                                    action: SnackBarAction(
-                                      label: 'Ajustes',
-                                      textColor: Colors.white,
-                                      onPressed: () =>
-                                          GeolocationHelper.openAppSettings(),
-                                    ),
-                                  ),
-                                );
-                            }
-                          },
+                          onPressed: () => _locateUserWithFeedback(context),
                           child: _isLocatingUser
                               ? const SizedBox(
                                   width: 16,

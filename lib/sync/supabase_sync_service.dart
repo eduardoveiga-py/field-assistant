@@ -16,6 +16,7 @@ import '../ui/providers.dart';
 import 'domain_conflict_detector.dart';
 import 'media_bytes.dart';
 import 'native_auth_callback.dart';
+import 'sync_conflict_resolver.dart';
 import 'sync_engine.dart';
 import 'sync_owner_guard.dart';
 import 'sync_privacy_policy.dart';
@@ -3099,6 +3100,91 @@ class SupabaseSyncService {
                 .toList()
               ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
+        // Tenta auto-reconciliar conflito isolado antes de abortar a aplicação remota.
+        if (unresolved.length == 1 && unresolved.first.status == 'conflict') {
+          final existingConflict = unresolved.first;
+          final conflictOpName = existingConflict.operation.toUpperCase();
+          final isRemoteTombstone =
+              remoteRecord['_tombstone'] == true ||
+              normalized['deletedAt'] != null ||
+              normalized['deleted_at'] != null;
+          if (isRemoteTombstone &&
+              (conflictOpName == 'DELETE' || conflictOpName == 'HARD_DELETE')) {
+            await _softDeleteLocalEntry(
+              table,
+              id,
+              normalized['deletedAt'] ?? normalized['deleted_at'],
+            );
+            await (db.update(
+              db.syncQueue,
+            )..where((t) => t.id.equals(existingConflict.id))).write(
+              const SyncQueueCompanion(
+                status: drift.Value('synced'),
+                lastError: drift.Value(null),
+              ),
+            );
+            return true;
+          }
+          if (!isRemoteTombstone &&
+              localMap != null &&
+              conflictOpName != 'DELETE' &&
+              conflictOpName != 'HARD_DELETE') {
+            Map<String, dynamic>? conflictBase;
+            try {
+              final decodedConflict = jsonDecode(existingConflict.payload);
+              if (decodedConflict is Map<String, dynamic> &&
+                  decodedConflict['_base'] is Map) {
+                conflictBase = normalizeRemotePayload(
+                  Map<String, dynamic>.from(decodedConflict['_base'] as Map),
+                );
+              }
+            } catch (_) {}
+            final healed = SyncEngine.tryAutoMergeCollision(
+              table: table,
+              entityId: id,
+              localData: localMap,
+              remoteData: normalized,
+              baseData: conflictBase,
+            );
+            if (!healed.hasConflict) {
+              if (healed.mergedMatchesRemote) {
+                await (db.update(
+                  db.syncQueue,
+                )..where((t) => t.id.equals(existingConflict.id))).write(
+                  const SyncQueueCompanion(
+                    status: drift.Value('synced'),
+                    lastError: drift.Value(null),
+                  ),
+                );
+                return true;
+              } else {
+                final remoteRev =
+                    (normalized['revision'] as num?)?.toInt() ?? 1;
+                final localRev = (localMap['revision'] as num?)?.toInt() ?? 1;
+                final merged = Map<String, dynamic>.from(healed.mergedData);
+                merged['revision'] = max(remoteRev, localRev) + 1;
+                merged['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+                await _updateLocalEntry(table, merged);
+                final queued = Map<String, dynamic>.from(merged)
+                  ..['_base'] = normalized;
+                await (db.update(
+                  db.syncQueue,
+                )..where((t) => t.id.equals(existingConflict.id))).write(
+                  SyncQueueCompanion(
+                    operation: const drift.Value('UPDATE'),
+                    status: const drift.Value('pending'),
+                    attempts: const drift.Value(0),
+                    lastError: const drift.Value(null),
+                    lastAttemptAt: const drift.Value(null),
+                    payload: drift.Value(jsonEncode(queued)),
+                  ),
+                );
+                return true;
+              }
+            }
+          }
+        }
+
         // Não sobrescreva edições enquanto há divergências não resolvidas.
         if (unresolved.any(
           (op) => op.status == 'conflict' || op.status == 'failed',
@@ -3160,62 +3246,76 @@ class SupabaseSyncService {
             _setStatus(SyncStatus.conflict);
             return false;
           }
-          if (pendingOpName == 'INSERT') {
-            if (_recordsDifferNonAudit(localMap, normalized)) {
-              final message =
-                  'Inserção local coincide com registro remoto diferente em $table ($id).';
-              errors.add(message);
-              await repository.markSyncOperationConflict(
-                pendingOp.id,
-                message,
-                remoteData: normalized,
-              );
-              _setStatus(SyncStatus.conflict);
-              return false;
-            }
-            return true;
-          }
           final rawPayload =
               jsonDecode(pendingOp.payload) as Map<String, dynamic>;
-          final Map<String, dynamic> baseData;
-          final Map<String, dynamic> localData;
+          Map<String, dynamic>? baseData;
+          var localData = localMap;
 
           if (rawPayload.containsKey('_base') && rawPayload['_base'] is Map) {
             baseData = normalizeRemotePayload(
-              rawPayload['_base'] as Map<String, dynamic>,
+              Map<String, dynamic>.from(rawPayload['_base'] as Map),
             );
-            localData = localMap;
           } else if (rawPayload.containsKey('baseData') &&
               rawPayload['baseData'] is Map) {
             baseData = normalizeRemotePayload(
-              rawPayload['baseData'] as Map<String, dynamic>,
+              Map<String, dynamic>.from(rawPayload['baseData'] as Map),
             );
-            localData = localMap;
-          } else {
-            localData = normalizeRemotePayload(rawPayload);
+          } else if (pendingOpName == 'UPDATE') {
+            final normalizedPayload = normalizeRemotePayload(rawPayload);
+            localData = {...localMap, ...normalizedPayload};
             baseData = Map<String, dynamic>.from(localMap);
           }
 
-          final mergeResult = SyncEngine.mergeEntities(
-            entityType: table,
-            entityId: id,
-            localData: localData,
-            remoteData: normalized,
-            baseData: baseData,
-          );
-
-          if (mergeResult.hasConflict) {
-            final conflictFields = mergeResult.conflicts
-                .map((c) => c.fieldName)
-                .join(', ');
-            final errMsg =
-                'Conflito detectado em $table ($id) nos campos: $conflictFields';
-            errors.add(errMsg);
+          if (pendingOpName == 'INSERT') {
+            final autoMerge = SyncEngine.tryAutoMergeCollision(
+              table: table,
+              entityId: id,
+              localData: localData,
+              remoteData: normalized,
+              baseData: baseData,
+            );
+            if (!autoMerge.hasConflict) {
+              if (autoMerge.mergedMatchesRemote) {
+                await (db.update(
+                  db.syncQueue,
+                )..where((t) => t.id.equals(pendingOp.id))).write(
+                  const SyncQueueCompanion(
+                    status: drift.Value('synced'),
+                    lastError: drift.Value(null),
+                  ),
+                );
+                return true;
+              }
+              final remoteRev = (normalized['revision'] as num?)?.toInt() ?? 1;
+              final localRev = (localMap['revision'] as num?)?.toInt() ?? 1;
+              final merged = Map<String, dynamic>.from(autoMerge.mergedData);
+              merged['revision'] = max(remoteRev, localRev) + 1;
+              merged['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+              await _updateLocalEntry(table, merged);
+              final queued = Map<String, dynamic>.from(merged)
+                ..['_base'] = normalized;
+              await (db.update(
+                db.syncQueue,
+              )..where((t) => t.id.equals(pendingOp.id))).write(
+                SyncQueueCompanion(
+                  operation: const drift.Value('UPDATE'),
+                  status: const drift.Value('pending'),
+                  attempts: const drift.Value(0),
+                  lastError: const drift.Value(null),
+                  lastAttemptAt: const drift.Value(null),
+                  payload: drift.Value(jsonEncode(queued)),
+                ),
+              );
+              return true;
+            }
+            final message =
+                'Inserção local coincide com registro remoto diferente em $table ($id).';
+            errors.add(message);
             await repository.markSyncOperationConflict(
               pendingOp.id,
-              errMsg,
+              message,
               remoteData: normalized,
-              conflicts: mergeResult.conflicts
+              conflicts: autoMerge.conflicts
                   .map(
                     (c) => {
                       'field': c.fieldName,
@@ -3227,26 +3327,68 @@ class SupabaseSyncService {
             );
             _setStatus(SyncStatus.conflict);
             return false;
+          }
+
+          final autoMerge = SyncEngine.tryAutoMergeCollision(
+            table: table,
+            entityId: id,
+            localData: localData,
+            remoteData: normalized,
+            baseData: baseData ?? const <String, dynamic>{},
+          );
+
+          if (autoMerge.hasConflict) {
+            final conflictFields = autoMerge.conflicts
+                .map((c) => c.fieldName)
+                .join(', ');
+            final errMsg =
+                'Conflito detectado em $table ($id) nos campos: $conflictFields';
+            errors.add(errMsg);
+            await repository.markSyncOperationConflict(
+              pendingOp.id,
+              errMsg,
+              remoteData: normalized,
+              conflicts: autoMerge.conflicts
+                  .map(
+                    (c) => {
+                      'field': c.fieldName,
+                      'local': c.localValue,
+                      'remote': c.remoteValue,
+                    },
+                  )
+                  .toList(),
+            );
+            _setStatus(SyncStatus.conflict);
+            return false;
+          } else if (autoMerge.mergedMatchesRemote) {
+            await _updateLocalEntry(table, normalized);
+            await (db.update(
+              db.syncQueue,
+            )..where((t) => t.id.equals(pendingOp.id))).write(
+              const SyncQueueCompanion(
+                status: drift.Value('synced'),
+                lastError: drift.Value(null),
+              ),
+            );
+            return true;
           } else {
-            final merged = Map<String, dynamic>.from(mergeResult.mergedData);
-            if (rawPayload['_base'] is Map || rawPayload['baseData'] is Map) {
+            final merged = Map<String, dynamic>.from(autoMerge.mergedData);
+            if (baseData != null) {
               final remoteRev = (normalized['revision'] as num?)?.toInt() ?? 1;
               final localRev = (localMap['revision'] as num?)?.toInt() ?? 1;
               merged['revision'] = max(remoteRev, localRev) + 1;
               merged['updatedAt'] = DateTime.now().toUtc().toIso8601String();
             }
-            await db.transaction(() async {
-              await _updateLocalEntry(table, merged);
-              final queued = Map<String, dynamic>.from(merged);
-              if (rawPayload['_base'] is Map || rawPayload['baseData'] is Map) {
-                queued['_base'] = normalized;
-              }
-              await (db.update(
-                db.syncQueue,
-              )..where((t) => t.id.equals(pendingOp.id))).write(
-                SyncQueueCompanion(payload: drift.Value(jsonEncode(queued))),
-              );
-            });
+            await _updateLocalEntry(table, merged);
+            final queued = Map<String, dynamic>.from(merged);
+            if (baseData != null) {
+              queued['_base'] = normalized;
+            }
+            await (db.update(
+              db.syncQueue,
+            )..where((t) => t.id.equals(pendingOp.id))).write(
+              SyncQueueCompanion(payload: drift.Value(jsonEncode(queued))),
+            );
             return true;
           }
         } else {
@@ -3386,6 +3528,7 @@ class SupabaseSyncService {
   Future<({int consolidatedCount, SyncProcessResult syncResult})>
   unblockAndResyncPendingQueue({bool includeLocalBackfill = false}) async {
     await _serializeSyncOperation(() async {
+      await _reconcileResolvableConflictsInternal();
       await _coalescePendingChanges(forceResetPendingAttempts: true);
     });
     if (includeLocalBackfill && !_legacyTestMode) {
@@ -3401,14 +3544,23 @@ class SupabaseSyncService {
   }
 
   Future<SyncProcessResult> _runSync() async {
+    try {
+      await _serializeSyncOperation(_reconcileResolvableConflictsInternal);
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha não-bloqueante ao reconciliar conflitos automáticos antes do sync',
+        e,
+        st,
+      );
+    }
     // C2: Pull-before-push: busca alterações remotas antes de enviar mutações locais
     final pullResult = await fetchRemoteChanges();
-    // Uma falha no pull impede o push: sem a versão remota não é seguro
-    // decidir se uma edição local pode ser enviada.
-    if (!isConfigured ||
+    // Somente falhas de transporte/pull impedem o push; conflitos isolados de uma
+    // entidade não devem travar o envio das demais entidades saudáveis na fila.
+    final hasNonConflictPullFailure =
         pullResult.failureCount > 0 ||
-        pullResult.conflictCount > 0 ||
-        pullResult.errors.isNotEmpty) {
+        (pullResult.errors.isNotEmpty && pullResult.conflictCount == 0);
+    if (!isConfigured || hasNonConflictPullFailure) {
       return pullResult;
     }
     if (!_legacyTestMode) {
@@ -3426,12 +3578,12 @@ class SupabaseSyncService {
     if (!_legacyTestMode && pushResult.successCount > 0) {
       unawaited(_realtimeNotifier.notifyRemoteDevices());
     }
+    final totalConflicts = pullResult.conflictCount + pushResult.conflictCount;
     final allErrors = [...pullResult.errors, ...pushResult.errors];
     final issueParts = <String>[
       if (pushResult.failureCount > 0)
         '${pushResult.failureCount} bloqueado(s)/falha(s)',
-      if (pushResult.conflictCount > 0)
-        '${pushResult.conflictCount} conflito(s)',
+      if (totalConflicts > 0) '$totalConflicts conflito(s)',
     ];
     final message = issueParts.isNotEmpty
         ? 'Sincronização bidirecional: ${pullResult.successCount} recebidos, ${pushResult.successCount} enviados (${issueParts.join(', ')}).'
@@ -3440,7 +3592,7 @@ class SupabaseSyncService {
       totalProcessed: pullResult.totalProcessed + pushResult.totalProcessed,
       successCount: pullResult.successCount + pushResult.successCount,
       failureCount: pullResult.failureCount + pushResult.failureCount,
-      conflictCount: pullResult.conflictCount + pushResult.conflictCount,
+      conflictCount: totalConflicts,
       errors: allErrors,
       message: message,
     );
@@ -4050,14 +4202,14 @@ class SupabaseSyncService {
               localData: cleanPayload,
               remoteData: normalizedRemote,
             )) {
-              final mergeResult = SyncEngine.mergeEntities(
-                entityType: op.entityType,
+              final autoMerge = SyncEngine.tryAutoMergeCollision(
+                table: tableName,
                 entityId: op.entityId,
                 localData: cleanPayload,
                 remoteData: normalizedRemote,
                 baseData: baseData,
               );
-              if (mergeResult.hasConflict) {
+              if (autoMerge.hasConflict) {
                 conflicts++;
                 _setStatus(SyncStatus.conflict);
                 final err =
@@ -4067,7 +4219,7 @@ class SupabaseSyncService {
                   op.id,
                   err,
                   remoteData: normalizedRemote,
-                  conflicts: mergeResult.conflicts
+                  conflicts: autoMerge.conflicts
                       .map(
                         (c) => {
                           'field': c.fieldName,
@@ -4079,7 +4231,7 @@ class SupabaseSyncService {
                 );
                 continue;
               } else {
-                cleanPayload.addAll(mergeResult.mergedData);
+                cleanPayload.addAll(autoMerge.mergedData);
                 cleanPayload['revision'] = remoteRev + 1;
                 cleanPayload['updatedAt'] = DateTime.now()
                     .toUtc()
@@ -4422,46 +4574,10 @@ class SupabaseSyncService {
   bool _recordsDifferNonAudit(
     Map<String, dynamic> localData,
     Map<String, dynamic> remoteData,
-  ) {
-    const ignoredKeys = {
-      'ownerId',
-      'owner_id',
-      'revision',
-      'updatedAt',
-      'updated_at',
-      'createdAt',
-      'created_at',
-    };
-    final keys = {...localData.keys, ...remoteData.keys};
-    for (final k in keys) {
-      if (ignoredKeys.contains(k)) continue;
-      final a = localData[k];
-      final b = remoteData[k];
-      if (a == null && b == null) continue;
-      if (!_valuesEqualNormalized(a, b)) {
-        return true;
-      }
-    }
-    return false;
-  }
+  ) => SyncConflictResolver.recordsDifferNonAudit(localData, remoteData);
 
-  bool _valuesEqualNormalized(dynamic a, dynamic b) {
-    if (a == b) return true;
-    if (a == null || b == null) return false;
-    if ((a is bool && b is int) || (a is int && b is bool)) {
-      final aInt = a is bool ? (a ? 1 : 0) : a as int;
-      final bInt = b is bool ? (b ? 1 : 0) : b as int;
-      return aInt == bInt;
-    }
-    if (a is String && b is String) {
-      final aDt = SyncTimestamp.parse(a);
-      final bDt = SyncTimestamp.parse(b);
-      if (aDt != null && bDt != null) {
-        return aDt.difference(bDt).abs() <= const Duration(milliseconds: 1);
-      }
-    }
-    return false;
-  }
+  bool _valuesEqualNormalized(dynamic a, dynamic b, {String? fieldKey}) =>
+      SyncConflictResolver.valuesEqualNormalized(a, b, fieldKey: fieldKey);
 
   // =========================================================================
   // MOTOR E2EE FAIL-CLOSED DE PRODUÇÃO (FA-SEC-01, FA-SEC-02, FA-SEC-03)
@@ -5443,59 +5559,208 @@ class SupabaseSyncService {
             entityType: tableName,
             entityId: op.entityId,
           );
-          final sealedWrite = await recordSync.writeSealed(
+          var sealedWrite = await recordSync.writeSealed(
             entityType: tableName,
             entityId: op.entityId,
             expectedRevision: expectedRevision,
             data: cleanPayload,
           );
+          Map<String, dynamic>? mergedLocalToApply;
+          var convergedWithRemote = false;
 
           if (!sealedWrite.result.success) {
-            // Em caso de conflito CAS no banco, descarta os blocos da nova versão
-            // rejeitada sem afetar a versão previamente ativa (rollback seguro).
-            if (mediaResult.newVersionId != null &&
-                mediaResult.bucket != null &&
-                mediaResult.mediaId != null) {
-              try {
-                await mediaTransfer.rollbackToVersion(
-                  bucket: mediaResult.bucket!,
-                  mediaId: mediaResult.mediaId!,
-                  rejectedVersionId: mediaResult.newVersionId!,
-                  previousVersionId: mediaResult.previousVersionId,
-                );
-              } catch (e, st) {
-                AppLogger.warning(
-                  'Falha ao efetuar rollback de mídia rejeitada por CAS (${mediaResult.bucket}/${mediaResult.mediaId}): $e',
-                  e,
-                  st,
-                );
-              }
-            }
-
-            conflicts++;
-            _setStatus(SyncStatus.conflict);
-            Map<String, dynamic>? remoteData;
+            ({EncryptedRemoteRecord record, Map<String, dynamic> data})?
+            remoteOpened;
             try {
-              final remoteRead = await recordSync.read(
+              remoteOpened = await recordSync.readWithRecord(
                 entityType: tableName,
                 entityId: op.entityId,
                 minimumRevision: expectedRevision,
               );
-              if (remoteRead != null && remoteRead['data'] is Map) {
-                remoteData = Map<String, dynamic>.from(
-                  remoteRead['data'] as Map,
+            } catch (e, st) {
+              AppLogger.warning(
+                'Falha ao ler registro remoto E2EE após colisão CAS ($tableName/${op.entityId}): $e',
+                e,
+                st,
+              );
+            }
+
+            if (remoteOpened != null) {
+              final remoteNormalized = SyncTimestamp.normalizeMapDates(
+                normalizeRemotePayload(remoteOpened.data),
+              );
+              remoteNormalized['id'] ??= op.entityId;
+              remoteNormalized['revision'] = remoteOpened.record.revision;
+
+              final isRemoteTombstone =
+                  remoteNormalized['_tombstone'] == true ||
+                  remoteNormalized['deletedAt'] != null ||
+                  remoteNormalized['deleted_at'] != null;
+
+              if (!isRemoteTombstone) {
+                Map<String, dynamic>? baseData;
+                if (rawPayload.containsKey('_base') &&
+                    rawPayload['_base'] is Map) {
+                  baseData = SyncTimestamp.normalizeMapDates(
+                    normalizeRemotePayload(
+                      Map<String, dynamic>.from(rawPayload['_base'] as Map),
+                    ),
+                  );
+                } else if (rawPayload.containsKey('baseData') &&
+                    rawPayload['baseData'] is Map) {
+                  baseData = SyncTimestamp.normalizeMapDates(
+                    normalizeRemotePayload(
+                      Map<String, dynamic>.from(rawPayload['baseData'] as Map),
+                    ),
+                  );
+                }
+                final autoMerge = SyncEngine.tryAutoMergeCollision(
+                  table: tableName,
+                  entityId: op.entityId,
+                  localData: cleanPayload,
+                  remoteData: remoteNormalized,
+                  baseData: baseData,
                 );
+                if (!autoMerge.hasConflict) {
+                  if (autoMerge.mergedMatchesRemote) {
+                    if (mediaResult.newVersionId != null &&
+                        mediaResult.bucket != null &&
+                        mediaResult.mediaId != null) {
+                      try {
+                        await mediaTransfer.rollbackToVersion(
+                          bucket: mediaResult.bucket!,
+                          mediaId: mediaResult.mediaId!,
+                          rejectedVersionId: mediaResult.newVersionId!,
+                          previousVersionId: mediaResult.previousVersionId,
+                        );
+                      } catch (e, st) {
+                        AppLogger.warning(
+                          'Falha no rollback de mídia após convergência ($tableName/${op.entityId}): $e',
+                          e,
+                          st,
+                        );
+                      }
+                    }
+                    await db.transaction(() async {
+                      await checkpoint.recordPushedEnvelope(
+                        route: remoteOpened!.record.route,
+                        revision: remoteOpened.record.revision,
+                        envelope: remoteOpened.record.envelope,
+                      );
+                      final ack =
+                          await (db.update(db.syncQueue)..where(
+                                (t) =>
+                                    t.id.equals(op.id) &
+                                    t.payload.equals(op.payload) &
+                                    t.status.isIn(['pending', 'in_progress']),
+                              ))
+                              .write(
+                                const SyncQueueCompanion(
+                                  status: drift.Value('synced'),
+                                  lastError: drift.Value(null),
+                                ),
+                              );
+                      if (ack == 0) {
+                        throw StateError(
+                          'A operação ${op.id} mudou durante convergência E2EE.',
+                        );
+                      }
+                    });
+                    convergedWithRemote = true;
+                  } else {
+                    final mergedPayload = SyncTimestamp.normalizeMapDates(
+                      sanitizePayload(op.entityType, {
+                        ...autoMerge.mergedData,
+                        'revision': remoteOpened.record.revision + 1,
+                        'updatedAt': DateTime.now().toUtc().toIso8601String(),
+                      }),
+                    );
+                    final retryWrite = await recordSync.writeSealed(
+                      entityType: tableName,
+                      entityId: op.entityId,
+                      expectedRevision: remoteOpened.record.revision,
+                      data: mergedPayload,
+                    );
+                    if (retryWrite.result.success) {
+                      sealedWrite = retryWrite;
+                      mergedLocalToApply = mergedPayload;
+                    }
+                  }
+                }
               }
-            } catch (_) {}
-            final err =
-                'Conflito CAS E2EE detectado em $tableName (${op.entityId}); revisão remota ${sealedWrite.result.revision}.';
-            errors.add(err);
-            await repository.markSyncOperationConflict(
-              op.id,
-              err,
-              remoteData: remoteData,
-            );
-            continue;
+            }
+
+            if (convergedWithRemote) {
+              success++;
+              continue;
+            }
+
+            if (!sealedWrite.result.success) {
+              // Em caso de conflito CAS irrecuperável no banco, descarta os blocos da nova versão
+              // rejeitada sem afetar a versão previamente ativa (rollback seguro).
+              if (mediaResult.newVersionId != null &&
+                  mediaResult.bucket != null &&
+                  mediaResult.mediaId != null) {
+                try {
+                  await mediaTransfer.rollbackToVersion(
+                    bucket: mediaResult.bucket!,
+                    mediaId: mediaResult.mediaId!,
+                    rejectedVersionId: mediaResult.newVersionId!,
+                    previousVersionId: mediaResult.previousVersionId,
+                  );
+                } catch (e, st) {
+                  AppLogger.warning(
+                    'Falha ao efetuar rollback de mídia rejeitada por CAS (${mediaResult.bucket}/${mediaResult.mediaId}): $e',
+                    e,
+                    st,
+                  );
+                }
+              }
+
+              conflicts++;
+              _setStatus(SyncStatus.conflict);
+              Map<String, dynamic>? remoteData;
+              List<Map<String, dynamic>>? conflictDetails;
+              if (remoteOpened != null) {
+                remoteData = SyncTimestamp.normalizeMapDates(
+                  normalizeRemotePayload(remoteOpened.data),
+                );
+                remoteData['id'] ??= op.entityId;
+                remoteData['revision'] = remoteOpened.record.revision;
+                final diff = SyncEngine.tryAutoMergeCollision(
+                  table: tableName,
+                  entityId: op.entityId,
+                  localData: cleanPayload,
+                  remoteData: remoteData,
+                  baseData: rawPayload['_base'] is Map
+                      ? normalizeRemotePayload(
+                          Map<String, dynamic>.from(rawPayload['_base'] as Map),
+                        )
+                      : null,
+                );
+                if (diff.conflicts.isNotEmpty) {
+                  conflictDetails = diff.conflicts
+                      .map(
+                        (c) => {
+                          'field': c.fieldName,
+                          'local': c.localValue,
+                          'remote': c.remoteValue,
+                        },
+                      )
+                      .toList();
+                }
+              }
+              final err =
+                  'Conflito CAS E2EE detectado em $tableName (${op.entityId}); revisão remota ${sealedWrite.result.revision ?? remoteOpened?.record.revision}.';
+              errors.add(err);
+              await repository.markSyncOperationConflict(
+                op.id,
+                err,
+                remoteData: remoteData,
+                conflicts: conflictDetails,
+              );
+              continue;
+            }
           }
 
           // Commit CAS concluído no banco de dados com sucesso!
@@ -5529,6 +5794,9 @@ class SupabaseSyncService {
           }
 
           await db.transaction(() async {
+            if (mergedLocalToApply != null) {
+              await _updateLocalEntry(tableName, mergedLocalToApply);
+            }
             await checkpoint.recordPushedEnvelope(
               route: sealedWrite.route,
               revision: sealedWrite.result.revision!,
@@ -5571,28 +5839,68 @@ class SupabaseSyncService {
             data: tombstonePayload,
           );
           if (!sealedWrite.result.success) {
-            conflicts++;
-            _setStatus(SyncStatus.conflict);
-            Map<String, dynamic>? remoteData;
+            ({EncryptedRemoteRecord record, Map<String, dynamic> data})?
+            remoteOpened;
             try {
-              final remoteRead = await recordSync.read(
+              remoteOpened = await recordSync.readWithRecord(
                 entityType: tableName,
                 entityId: op.entityId,
                 minimumRevision: expectedRevision,
               );
-              if (remoteRead != null && remoteRead['data'] is Map) {
-                remoteData = Map<String, dynamic>.from(
-                  remoteRead['data'] as Map,
-                );
-              }
-            } catch (_) {}
+            } catch (e, st) {
+              AppLogger.warning(
+                'Falha ao ler registro remoto E2EE em exclusão CAS ($tableName/${op.entityId}): $e',
+                e,
+                st,
+              );
+            }
+
+            final remoteAlreadyDeleted =
+                remoteOpened == null ||
+                remoteOpened.data['_tombstone'] == true ||
+                remoteOpened.data['deletedAt'] != null ||
+                remoteOpened.data['deleted_at'] != null;
+            if (remoteAlreadyDeleted) {
+              await db.transaction(() async {
+                if (remoteOpened != null) {
+                  await checkpoint.recordPushedEnvelope(
+                    route: remoteOpened.record.route,
+                    revision: remoteOpened.record.revision,
+                    envelope: remoteOpened.record.envelope,
+                  );
+                }
+                final ack =
+                    await (db.update(db.syncQueue)..where(
+                          (t) =>
+                              t.id.equals(op.id) &
+                              t.payload.equals(op.payload) &
+                              t.status.isIn(['pending', 'in_progress']),
+                        ))
+                        .write(
+                          const SyncQueueCompanion(
+                            status: drift.Value('synced'),
+                            lastError: drift.Value(null),
+                          ),
+                        );
+                if (ack == 0) {
+                  throw StateError(
+                    'A operação DELETE ${op.id} mudou durante convergência.',
+                  );
+                }
+              });
+              success++;
+              continue;
+            }
+
+            conflicts++;
+            _setStatus(SyncStatus.conflict);
             final err =
                 'Conflito CAS E2EE ao sincronizar exclusão de $tableName (${op.entityId}).';
             errors.add(err);
             await repository.markSyncOperationConflict(
               op.id,
               err,
-              remoteData: remoteData,
+              remoteData: Map<String, dynamic>.from(remoteOpened.data),
             );
             continue;
           }
@@ -5682,6 +5990,215 @@ class SupabaseSyncService {
       message:
           'Sincronização E2EE: $success enviados, $failure falhas, $conflicts conflitos, ${remaining.length} pendentes.',
     );
+  }
+
+  /// Reconcilia automaticamente conflitos falsos positivos ou mescláveis sem perda
+  /// (ex: colisões de `INSERT` em `inbox_entries` por carimbos `retentionDate`
+  /// ou exclusões já convergidas), inclusive filas presas de versões anteriores.
+  Future<int> reconcileResolvableConflicts() =>
+      _serializeSyncOperation(_reconcileResolvableConflictsInternal);
+
+  Future<int> _reconcileResolvableConflictsInternal() async {
+    final conflictOps =
+        await (db.select(db.syncQueue)
+              ..where((t) => t.status.equals('conflict'))
+              ..orderBy([(t) => drift.OrderingTerm.asc(t.createdAt)]))
+            .get();
+    if (conflictOps.isEmpty) return 0;
+
+    EncryptedRecordSync? recordSync;
+    EncryptedRecordCheckpoint? checkpoint;
+    if (!_legacyTestMode && isConfigured) {
+      try {
+        final client = clientOverride ?? Supabase.instance.client;
+        final gate = await _evaluateSyncGate(client);
+        if (gate.blockedResult == null && gate.ownerId != null) {
+          recordSync = await e2eeService.getRecordSync(gate.ownerId!);
+          checkpoint = await e2eeService.getCheckpoint(gate.ownerId!);
+        }
+      } catch (e, st) {
+        AppLogger.debug(
+          'Reconciliação automática operando somente com snapshot local _remote: $e',
+          st,
+        );
+      }
+    }
+
+    var resolved = 0;
+    for (final op in conflictOps) {
+      try {
+        final tableName = mapEntityToRemoteTable(op.entityType);
+        final decodedRaw = jsonDecode(op.payload);
+        if (decodedRaw is! Map<String, dynamic>) continue;
+        final decoded = Map<String, dynamic>.from(decodedRaw);
+
+        Map<String, dynamic>? remoteMap;
+        ({EncryptedRemoteRecord record, Map<String, dynamic> data})?
+        liveRemoteOpened;
+
+        if (decoded['_remote'] is Map) {
+          remoteMap = SyncTimestamp.normalizeMapDates(
+            normalizeRemotePayload(
+              Map<String, dynamic>.from(decoded['_remote'] as Map),
+            ),
+          );
+          remoteMap['id'] ??= op.entityId;
+        } else if (recordSync != null) {
+          try {
+            liveRemoteOpened = await recordSync.readWithRecord(
+              entityType: tableName,
+              entityId: op.entityId,
+            );
+            if (liveRemoteOpened != null) {
+              remoteMap = SyncTimestamp.normalizeMapDates(
+                normalizeRemotePayload(liveRemoteOpened.data),
+              );
+              remoteMap['id'] ??= op.entityId;
+              remoteMap['revision'] = liveRemoteOpened.record.revision;
+            }
+          } catch (e, st) {
+            AppLogger.debug(
+              'Falha não-bloqueante ao buscar remoto na reconciliação de ${op.entityId}: $e',
+              st,
+            );
+          }
+        }
+
+        if (remoteMap == null) continue;
+
+        final opName = op.operation.toUpperCase();
+        final isRemoteDeleted =
+            remoteMap['_tombstone'] == true ||
+            remoteMap['deletedAt'] != null ||
+            remoteMap['deleted_at'] != null;
+
+        if (opName == 'DELETE') {
+          if (isRemoteDeleted) {
+            await db.transaction(() async {
+              if (liveRemoteOpened != null && checkpoint != null) {
+                await checkpoint.recordPushedEnvelope(
+                  route: liveRemoteOpened.record.route,
+                  revision: liveRemoteOpened.record.revision,
+                  envelope: liveRemoteOpened.record.envelope,
+                );
+              }
+              await repository.markSyncOperationSuccess(op.id);
+            });
+            resolved++;
+          }
+          continue;
+        }
+
+        if (isRemoteDeleted || opName == 'HARD_DELETE') continue;
+
+        final localMap = await _getLocalMap(tableName, op.entityId);
+        if (localMap == null) continue;
+
+        Map<String, dynamic>? baseData;
+        if (decoded['_base'] is Map) {
+          baseData = SyncTimestamp.normalizeMapDates(
+            normalizeRemotePayload(
+              Map<String, dynamic>.from(decoded['_base'] as Map),
+            ),
+          );
+        }
+
+        final autoMerge = SyncEngine.tryAutoMergeCollision(
+          table: tableName,
+          entityId: op.entityId,
+          localData: localMap,
+          remoteData: remoteMap,
+          baseData: baseData,
+        );
+        if (autoMerge.hasConflict) continue;
+
+        await db.transaction(() async {
+          if (liveRemoteOpened != null && checkpoint != null) {
+            await checkpoint.recordPushedEnvelope(
+              route: liveRemoteOpened.record.route,
+              revision: liveRemoteOpened.record.revision,
+              envelope: liveRemoteOpened.record.envelope,
+            );
+          }
+          if (autoMerge.mergedMatchesRemote) {
+            await repository.markSyncOperationSuccess(op.id);
+          } else {
+            final remoteRev = (remoteMap!['revision'] as num?)?.toInt() ?? 1;
+            final localRev = (localMap['revision'] as num?)?.toInt() ?? 1;
+            final merged = Map<String, dynamic>.from(autoMerge.mergedData);
+            merged['revision'] = max(remoteRev, localRev) + 1;
+            merged['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+            await _updateLocalEntry(tableName, merged);
+            final queued = Map<String, dynamic>.from(merged)
+              ..['_base'] = remoteMap;
+            await (db.update(
+              db.syncQueue,
+            )..where((t) => t.id.equals(op.id))).write(
+              SyncQueueCompanion(
+                operation: opName == 'INSERT'
+                    ? const drift.Value('UPDATE')
+                    : const drift.Value<String>.absent(),
+                status: const drift.Value('pending'),
+                attempts: const drift.Value(0),
+                lastError: const drift.Value(null),
+                lastAttemptAt: const drift.Value(null),
+                payload: drift.Value(jsonEncode(queued)),
+              ),
+            );
+          }
+        });
+        resolved++;
+      } catch (e, st) {
+        AppLogger.warning(
+          'Erro ao tentar reconciliar conflito ${op.id}: $e',
+          e,
+          st,
+        );
+      }
+    }
+
+    if (resolved > 0) {
+      final remainingConflicts = await (db.select(
+        db.syncQueue,
+      )..where((t) => t.status.equals('conflict'))).get();
+      if (remainingConflicts.isEmpty) {
+        _setStatus(SyncStatus.savedLocally);
+      }
+    }
+    return resolved;
+  }
+
+  /// Resolve em lote todos os conflitos aceitando a versão da nuvem (Supabase).
+  Future<({int resolved, int failed})> resolveAllConflictsAcceptRemote() async {
+    final conflictOps =
+        await (db.select(db.syncQueue)
+              ..where((t) => t.status.equals('conflict'))
+              ..orderBy([(t) => drift.OrderingTerm.asc(t.createdAt)]))
+            .get();
+    var resolved = 0;
+    var failed = 0;
+    for (final op in conflictOps) {
+      final ok = await resolveConflictAcceptRemote(op.id);
+      if (ok) {
+        resolved++;
+      } else {
+        failed++;
+      }
+    }
+    return (resolved: resolved, failed: failed);
+  }
+
+  /// Prepara em lote todos os conflitos mantendo a versão local e sincroniza em seguida.
+  Future<int> resolveAllConflictsKeepLocal() async {
+    final conflictOps =
+        await (db.select(db.syncQueue)
+              ..where((t) => t.status.equals('conflict'))
+              ..orderBy([(t) => drift.OrderingTerm.asc(t.createdAt)]))
+            .get();
+    for (final op in conflictOps) {
+      await repository.resolveSyncConflictKeepLocal(op.id);
+    }
+    return conflictOps.length;
   }
 
   void dispose() {
