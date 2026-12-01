@@ -65,6 +65,11 @@ export '../widgets/settings/sync_queue_management_sheet.dart'
     show SyncQueueManagementSheet;
 
 part 'settings/settings_integration_cards.dart';
+part 'settings/settings_supabase_card.dart';
+part 'settings/settings_email_accounts_card.dart';
+part 'settings/settings_email_signature_dialog.dart';
+part 'settings/settings_email_contacts_card.dart';
+part 'settings/settings_email_legacy_cards.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
