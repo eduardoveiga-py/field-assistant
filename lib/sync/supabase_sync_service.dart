@@ -523,7 +523,7 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
       if (await e2eeService.isWebPinLocked(ownerDecision.activeUserId!)) {
         _setStatus(SyncStatus.savedLocally);
         const pinLockedMsg =
-            'Sincronização E2EE bloqueada por PIN neste navegador. Digite seu PIN de desbloqueio rápido nas Configurações ou na barra superior.';
+            'Cofre protegido por PIN legado neste navegador. Desbloqueie uma última vez nas Configurações ou toque no ícone de nuvem para manter acesso automático via Supabase.';
         return (
           ownerId: null,
           blockedResult: const SyncProcessResult(

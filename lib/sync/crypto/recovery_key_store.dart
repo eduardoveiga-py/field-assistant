@@ -155,9 +155,13 @@ class RecoveryKeyStore {
   });
 
   /// Desbloqueia uma chave protegida por PIN PBKDF2-HMAC-SHA256 no navegador.
+  /// Quando [convertToPersistent] é `true`, migra o armazenamento do navegador
+  /// para persistência automática segura (`WebCrypto`), dispensando o PIN nos
+  /// próximos carregamentos.
   Future<SecretKey> unlockWithPin({
     required String owner,
     required String pin,
+    bool convertToPersistent = false,
   }) => _serialized(() async {
     final storageKey = _storageKey(owner);
     if (!_useWebStore) {
@@ -171,9 +175,29 @@ class RecoveryKeyStore {
     if (keyBytes.length != 32) {
       throw const FormatException('Chave restaurada com tamanho inválido.');
     }
+    if (convertToPersistent) {
+      await _webAdapter.writePersistentKey(storageKey, owner, keyBytes);
+    }
     _webMemoryKeys[storageKey] = 'v1:${base64Encode(keyBytes)}';
     return SecretKey(keyBytes);
   });
+
+  /// Converte uma chave Web já desbloqueada nesta sessão para persistência
+  /// automática (`WebCrypto`), removendo a exigência de PIN nos próximos acessos.
+  Future<bool> convertSessionToPersistent(String owner) =>
+      _serialized(() async {
+        if (!_useWebStore) return false;
+        final storageKey = _storageKey(owner);
+        final isPin = await _webAdapter.isPinLocked(storageKey);
+        if (!isPin) return false;
+        final memVal = _webMemoryKeys[storageKey];
+        if (memVal == null) {
+          throw const WebPinLockedException();
+        }
+        final rawBytes = Uint8List.fromList(_decode(memVal));
+        await _webAdapter.writePersistentKey(storageKey, owner, rawBytes);
+        return true;
+      });
 
   /// Bloqueia apenas a sessão em RAM na Web, preservando o cofre protegido no IndexedDB.
   Future<void> lockWebSession(String owner) => _serialized(() async {
@@ -244,6 +268,7 @@ class RecoveryKeyStore {
       phrase: phrase,
       confirmation: confirmation,
       webUnlockPin: webUnlockPin,
+      replaceLockedWebPin: webUnlockPin == null,
     );
   }
 
@@ -255,6 +280,7 @@ class RecoveryKeyStore {
     required String phrase,
     required String confirmation,
     String? webUnlockPin,
+    bool replaceLockedWebPin = false,
   }) => _serialized(() async {
     final storageKey = _storageKey(owner);
     final proposed = await (await RecoveryCrypto.keyFromPhrase(phrase))
@@ -298,7 +324,7 @@ class RecoveryKeyStore {
                 'Já existe outra chave local protegida por PIN para esta conta.',
               );
             }
-          } else {
+          } else if (!replaceLockedWebPin) {
             throw const WebPinLockedException();
           }
         }

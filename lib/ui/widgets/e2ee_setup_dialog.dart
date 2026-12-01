@@ -7,15 +7,20 @@ import '../../core/app_logger.dart';
 import '../../core/biometric_auth_service.dart';
 import '../../sync/crypto/recovery_crypto.dart';
 import '../../sync/crypto/recovery_vault_verifier.dart';
-import '../../sync/crypto/web_key_persistence.dart';
 import '../../sync/supabase_sync_service.dart';
 
 /// Diálogo completo para configuração e restauração do cofre E2EE.
 class E2eeSetupDialog extends ConsumerStatefulWidget {
   final String userId;
   final VoidCallback? onCompleted;
+  final bool? showWebPersistenceInfoOverride;
 
-  const E2eeSetupDialog({super.key, required this.userId, this.onCompleted});
+  const E2eeSetupDialog({
+    super.key,
+    required this.userId,
+    this.onCompleted,
+    @visibleForTesting this.showWebPersistenceInfoOverride,
+  });
 
   static Future<bool?> show(BuildContext context, {String? userId}) {
     final effectiveId = (userId != null && userId.trim().isNotEmpty)
@@ -47,11 +52,8 @@ class _E2eeSetupDialogState extends ConsumerState<E2eeSetupDialog>
       TextEditingController();
   int _wordCount = 0;
 
-  // Opções de persistência no navegador (Web PWA)
-  bool _webRequirePinOnReload = false;
-  final TextEditingController _webPinController = TextEditingController();
-  final TextEditingController _webPinConfirmController =
-      TextEditingController();
+  bool get _showWebPersistenceInfo =>
+      widget.showWebPersistenceInfoOverride ?? kIsWeb;
 
   @override
   void initState() {
@@ -65,24 +67,7 @@ class _E2eeSetupDialogState extends ConsumerState<E2eeSetupDialog>
   void dispose() {
     _tabController.dispose();
     _restorePhraseController.dispose();
-    _webPinController.dispose();
-    _webPinConfirmController.dispose();
     super.dispose();
-  }
-
-  String? _resolveValidatedWebPin() {
-    if (!kIsWeb || !_webRequirePinOnReload) return null;
-    final pin = _webPinController.text.trim();
-    final confirm = _webPinConfirmController.text.trim();
-    if (pin.length < WebPinKeyWrapper.minPinLength) {
-      throw FormatException(
-        'O PIN de bloqueio rápido na Web precisa ter ao menos ${WebPinKeyWrapper.minPinLength} caracteres.',
-      );
-    }
-    if (pin != confirm) {
-      throw const FormatException('A confirmação do PIN na Web não confere.');
-    }
-    return pin;
   }
 
   void _updateWordCount() {
@@ -112,14 +97,12 @@ class _E2eeSetupDialogState extends ConsumerState<E2eeSetupDialog>
     });
 
     try {
-      final webPin = _resolveValidatedWebPin();
       final e2ee = ref.read(e2eeServiceProvider);
-      // Salva e confirma no servidor Supabase
+      // Salva e confirma no servidor Supabase sem exigir PIN na PWA
       await e2ee.keyStore.install(
         owner: widget.userId,
         phrase: _generatedPhrase!,
         confirmation: _generatedPhrase!,
-        webUnlockPin: webPin,
       );
       if (widget.userId != 'local_user') {
         await e2ee.keyStore.copyOwnerKey(
@@ -190,9 +173,8 @@ class _E2eeSetupDialogState extends ConsumerState<E2eeSetupDialog>
     });
 
     try {
-      final webPin = _resolveValidatedWebPin();
       final e2ee = ref.read(e2eeServiceProvider);
-      await e2ee.restoreVault(widget.userId, phrase, webUnlockPin: webPin);
+      await e2ee.restoreVault(widget.userId, phrase);
       if (widget.userId != 'local_user') {
         await e2ee.keyStore.copyOwnerKey(
           fromOwner: widget.userId,
@@ -328,7 +310,7 @@ class _E2eeSetupDialogState extends ConsumerState<E2eeSetupDialog>
                   ],
                 ),
               ),
-              if (kIsWeb) ...[
+              if (_showWebPersistenceInfo) ...[
                 const SizedBox(height: 12),
                 _buildWebPersistenceSelector(theme, isDark),
               ],
@@ -370,7 +352,7 @@ class _E2eeSetupDialogState extends ConsumerState<E2eeSetupDialog>
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Persistência neste Navegador (PWA)',
+                  'Persistência Automática neste Navegador (PWA)',
                   style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
                 ),
               ),
@@ -378,61 +360,12 @@ class _E2eeSetupDialogState extends ConsumerState<E2eeSetupDialog>
           ),
           const SizedBox(height: 4),
           Text(
-            'As 24 palavras nunca são salvas no navegador. A chave derivada é protegida no IndexedDB via WebCrypto (menos isolada que o Keychain nativo em celulares/PCs compartilhados).',
+            'As 24 palavras nunca são salvas em texto claro. A chave derivada é protegida no navegador via WebCrypto (não-extraível) no IndexedDB — após configurar aqui, apenas sua sessão do Supabase já sincroniza automaticamente sem pedir PIN ao recarregar.',
             style: TextStyle(
               fontSize: 11,
               color: isDark ? Colors.grey.shade300 : Colors.grey.shade700,
             ),
           ),
-          const SizedBox(height: 6),
-          SwitchListTile.adaptive(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: const Text(
-              'Proteger navegador com PIN rápido ao recarregar',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              _webRequirePinOnReload
-                  ? 'Ideal para computadores compartilhados: exige PIN curto após recarregar a página.'
-                  : 'Desbloqueio persistente automático (ideal para celular, tablet ou PC pessoal).',
-              style: const TextStyle(fontSize: 11),
-            ),
-            value: _webRequirePinOnReload,
-            onChanged: _isLoading
-                ? null
-                : (v) => setState(() => _webRequirePinOnReload = v),
-          ),
-          if (_webRequirePinOnReload) ...[
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _webPinController,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      labelText: 'PIN (mín. 6)',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _webPinConfirmController,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      labelText: 'Confirmar PIN',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
         ],
       ),
     );
@@ -821,6 +754,7 @@ class WebPinUnlockDialog extends ConsumerStatefulWidget {
 
 class _WebPinUnlockDialogState extends ConsumerState<WebPinUnlockDialog> {
   final TextEditingController _pinController = TextEditingController();
+  bool _keepUnlockedAutomatically = true;
   bool _isLoading = false;
   String? _error;
 
@@ -843,13 +777,21 @@ class _WebPinUnlockDialogState extends ConsumerState<WebPinUnlockDialog> {
     try {
       await ref
           .read(e2eeServiceProvider)
-          .unlockWithWebPin(ownerId: widget.userId, pin: pin);
+          .unlockWithWebPin(
+            ownerId: widget.userId,
+            pin: pin,
+            persistInBrowser: _keepUnlockedAutomatically,
+          );
       if (mounted) {
         ref.read(supabaseSyncServiceProvider).sync();
         Navigator.of(context).pop(true);
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Cofre E2EE desbloqueado! Sincronização iniciada.'),
+          SnackBar(
+            content: Text(
+              _keepUnlockedAutomatically
+                  ? 'Cofre E2EE desbloqueado! Sincronização automática sem PIN ativada neste navegador.'
+                  : 'Cofre E2EE desbloqueado! Sincronização iniciada.',
+            ),
             backgroundColor: Colors.green,
           ),
         );
@@ -887,7 +829,7 @@ class _WebPinUnlockDialogState extends ConsumerState<WebPinUnlockDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const Text(
-              'Este navegador possui seu cofre E2EE salvo e protegido por PIN rápido.',
+              'Este navegador possui um cofre E2EE protegido por PIN legado. Digite seu PIN uma última vez para liberar e ativar a sincronização automática com o Supabase.',
               style: TextStyle(fontSize: 13),
             ),
             const SizedBox(height: 12),
@@ -901,6 +843,25 @@ class _WebPinUnlockDialogState extends ConsumerState<WebPinUnlockDialog> {
                 prefixIcon: Icon(Icons.pin_outlined),
                 border: OutlineInputBorder(),
               ),
+            ),
+            const SizedBox(height: 8),
+            CheckboxListTile.adaptive(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text(
+                'Manter desbloqueado automaticamente (remover PIN)',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Salva a chave protegida por WebCrypto no IndexedDB para que o acesso ao Supabase baste ao recarregar.',
+                style: TextStyle(fontSize: 11),
+              ),
+              value: _keepUnlockedAutomatically,
+              onChanged: _isLoading
+                  ? null
+                  : (v) =>
+                        setState(() => _keepUnlockedAutomatically = v ?? true),
             ),
             if (_error != null) ...[
               const SizedBox(height: 10),
