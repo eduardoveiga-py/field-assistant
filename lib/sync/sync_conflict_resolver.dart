@@ -492,6 +492,7 @@ class SyncConflictResolver {
       }
       final lEmpty = isEmptyOrDefaultValue(l);
       final rEmpty = isEmptyOrDefaultValue(r);
+      if (lEmpty && rEmpty) continue;
       if (!lEmpty && rEmpty) {
         merged[k] = l;
       } else if (lEmpty && !rEmpty) {

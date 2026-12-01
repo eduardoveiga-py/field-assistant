@@ -718,6 +718,16 @@ class SupabaseSyncService {
     return SyncTimestamp.toIso8601String(val);
   }
 
+  static bool _coerceBool(dynamic val, {bool defaultValue = false}) {
+    if (val == null) return defaultValue;
+    if (val is bool) return val;
+    if (val is num) return val != 0;
+    final text = val.toString().trim().toLowerCase();
+    if (text == 'true' || text == '1') return true;
+    if (text == 'false' || text == '0') return false;
+    return defaultValue;
+  }
+
   Map<String, dynamic> _prepareEntryMap(
     String table,
     Map<String, dynamic> input,
@@ -1023,8 +1033,20 @@ class SupabaseSyncService {
           map['metadata'] = jsonEncode(map['metadata']);
         }
         map['metadata'] ??= '{}';
+        map['isRecurring'] = _coerceBool(
+          map['isRecurring'] ?? map['is_recurring'],
+        );
+        map['startDate'] =
+            _isoString(map['startDate']) ?? _isoString(map['start_date']);
+        map['dueDate'] =
+            _isoString(map['dueDate']) ?? _isoString(map['due_date']);
+        map['scheduledAt'] =
+            _isoString(map['scheduledAt']) ?? _isoString(map['scheduled_at']);
+        map['completedAt'] =
+            _isoString(map['completedAt']) ?? _isoString(map['completed_at']);
         break;
       case 'knowledge_notes':
+        map['isPinned'] = _coerceBool(map['isPinned'] ?? map['is_pinned']);
         if (map['tags'] is List) map['tags'] = jsonEncode(map['tags']);
         map['tags'] ??= '[]';
         if (map['attachments'] is List) {
