@@ -314,7 +314,7 @@ jobs:
 
       - name: Install Playwright & Chromium
         run: |
-          npm install --no-save --no-package-lock playwright@1.51.1
+          npm install --no-save --no-package-lock playwright@1.65.1
           npx playwright install chromium --with-deps
 
       - name: Run Real Headless Browser Web E2E
