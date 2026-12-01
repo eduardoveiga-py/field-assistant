@@ -154,387 +154,398 @@ void main() {
     drift.driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   });
 
-  group('Extreme Concurrency, Clock-Skew & Recovery Durability (FAES Phase 3)', () {
-    const owner = '33333333-3333-4333-8333-333333333333';
+  group(
+    'Extreme Concurrency, Clock-Skew & Recovery Durability (FAES Phase 3)',
+    () {
+      const owner = '33333333-3333-4333-8333-333333333333';
 
-    setUp(() {
-      FlutterSecureStorage.setMockInitialValues({});
-      RecoveryKeyStore.resetForTesting();
-    });
-
-    Future<
-      ({
-        AppDatabase db,
-        AppRepository repo,
-        E2eeService e2ee,
-        SupabaseSyncService sync,
-        String phrase,
-      })
-    >
-    createDevice(
-      _DurabilityCloud cloud,
-      SupabaseClient client, {
-      required Directory docsDir,
-      String? existingPhrase,
-    }) async {
-      final db = AppDatabase.forTesting(NativeDatabase.memory());
-      final repo = AppRepository(db);
-      final e2ee = E2eeService(
-        db: db,
-        keyStore: RecoveryKeyStore(),
-        vaultTransportOverride: _VaultStub(cloud, owner),
-        recordTransportOverride: _RecordStub(cloud),
-      );
-      late final String resolvedPhrase;
-      if (existingPhrase == null) {
-        resolvedPhrase = await e2ee.setupNewVault(owner);
-      } else {
-        resolvedPhrase = existingPhrase;
-        final ok = await e2ee.restoreVault(owner, resolvedPhrase);
-        expect(ok, isTrue);
-      }
-      final sync = SupabaseSyncService(
-        db: db,
-        repository: repo,
-        clientOverride: client,
-        e2eeServiceOverride: e2ee,
-        allowEncryptedSyncForTesting: true,
-        authenticatedOwnerOverrideForTesting: owner,
-        documentsDirectoryProvider: () async => docsDir.path,
-      );
-      return (
-        db: db,
-        repo: repo,
-        e2ee: e2ee,
-        sync: sync,
-        phrase: resolvedPhrase,
-      );
-    }
-
-    test('TC-DUR-01: Concurrent disjoint vs same-field edits across two E2EE devices', () async {
-      final cloud = _DurabilityCloud();
-      final client = _mockClient(cloud);
-      final dir = await Directory.systemTemp.createTemp('fa_dur_01_');
-      final devA = await createDevice(cloud, client, docsDir: dir);
-      RecoveryKeyStore.resetForTesting();
-      final devB = await createDevice(
-        cloud,
-        client,
-        docsDir: dir,
-        existingPhrase: devA.phrase,
-      );
-
-      addTearDown(() async {
-        devA.sync.dispose();
-        devB.sync.dispose();
-        await devA.db.close();
-        await devB.db.close();
-        client.dispose();
-        if (await dir.exists()) await dir.delete(recursive: true);
+      setUp(() {
+        FlutterSecureStorage.setMockInitialValues({});
+        RecoveryKeyStore.resetForTesting();
       });
 
-      final created = await devA.repo.createPerson(
-        name: 'Carlos Mendes',
-        phone: '92-1111-1111',
-        generalNotes: 'Base inicial',
-      );
-      RecoveryKeyStore.resetForTesting();
-      await devA.e2ee.restoreVault(owner, devA.phrase);
-      expect((await devA.sync.sync()).success, isTrue);
-
-      // Device B pulls base record
-      RecoveryKeyStore.resetForTesting();
-      await devB.e2ee.restoreVault(owner, devA.phrase);
-      expect((await devB.sync.sync()).success, isTrue);
-
-      // Concurrent DISJOINT edits: B changes generalNotes and pushes first, while A changes phone locally
-      final baseB = (await devB.repo.getPersonById(created.id))!;
-      await devB.repo.updatePerson(
-        baseB.copyWith(generalNotes: const drift.Value('Nota remota B')),
-      );
-      expect((await devB.sync.sync()).success, isTrue);
-
-      final baseA = (await devA.repo.getPersonById(created.id))!;
-      await devA.repo.updatePerson(
-        baseA.copyWith(phone: const drift.Value('92-9999-8888')),
-      );
-
-      RecoveryKeyStore.resetForTesting();
-      await devA.e2ee.restoreVault(owner, devA.phrase);
-      final mergeRes = await devA.sync.sync();
-      expect(mergeRes.conflictCount, 0);
-
-      final mergedOnA = (await devA.repo.getPersonById(created.id))!;
-      expect(mergedOnA.generalNotes, equals('Nota remota B'));
-      expect(mergedOnA.phone, equals('92-9999-8888'));
-
-      // Concurrent SAME-FIELD edits: B pushes name B while A pushes name A -> explicit conflict
-      RecoveryKeyStore.resetForTesting();
-      await devB.e2ee.restoreVault(owner, devA.phrase);
-      await devB.sync.sync();
-      final syncedB = (await devB.repo.getPersonById(created.id))!;
-      await devB.repo.updatePerson(syncedB.copyWith(name: 'Carlos Remoto B'));
-      expect((await devB.sync.sync()).success, isTrue);
-
-      final currentA = (await devA.repo.getPersonById(created.id))!;
-      await devA.repo.updatePerson(currentA.copyWith(name: 'Carlos Local A'));
-
-      RecoveryKeyStore.resetForTesting();
-      await devA.e2ee.restoreVault(owner, devA.phrase);
-      final conflictRes = await devA.sync.sync();
-      expect(conflictRes.conflictCount, greaterThanOrEqualTo(1));
-
-      final conflicts = await devA.repo.getConflictSyncOperations();
-      expect(conflicts, isNotEmpty);
-
-      // Resolve accepting remote -> converges cleanly without hanging queue
-      final resolved = await devA.sync.resolveAllConflictsAcceptRemote();
-      expect(resolved.resolved, greaterThanOrEqualTo(1));
-      expect(await devA.repo.getConflictSyncOperations(), isEmpty);
-      expect(
-        (await devA.repo.getPersonById(created.id))!.name,
-        equals('Carlos Remoto B'),
-      );
-    });
-
-    test('TC-DUR-02: Extreme +/-25h device clock skew still enforces monotonic serverSeq and CAS', () async {
-      final cloud = _DurabilityCloud();
-      final client = _mockClient(cloud);
-      final dir = await Directory.systemTemp.createTemp('fa_dur_02_');
-      final devA = await createDevice(cloud, client, docsDir: dir);
-      RecoveryKeyStore.resetForTesting();
-      final devB = await createDevice(
-        cloud,
-        client,
-        docsDir: dir,
-        existingPhrase: devA.phrase,
-      );
-
-      addTearDown(() async {
-        devA.sync.dispose();
-        devB.sync.dispose();
-        await devA.db.close();
-        await devB.db.close();
-        client.dispose();
-        if (await dir.exists()) await dir.delete(recursive: true);
-      });
-
-      final basePerson = await devA.repo.createPerson(
-        name: 'Jonas Skew',
-        generalNotes: 'v1',
-      );
-      RecoveryKeyStore.resetForTesting();
-      await devA.e2ee.restoreVault(owner, devA.phrase);
-      expect((await devA.sync.sync()).success, isTrue);
-
-      // Device B pulls v1, edits with clock skewed -25h into the past, and pushes v2
-      RecoveryKeyStore.resetForTesting();
-      await devB.e2ee.restoreVault(owner, devA.phrase);
-      expect((await devB.sync.sync()).success, isTrue);
-
-      final pastTime = DateTime.now().toUtc().subtract(
-        const Duration(hours: 25),
-      );
-      final bPerson = (await devB.repo.getPersonById(basePerson.id))!;
-      await devB.repo.updatePerson(
-        bPerson.copyWith(
-          generalNotes: const drift.Value('v2-clock-past'),
-          updatedAt: pastTime,
-        ),
-      );
-      expect((await devB.sync.sync()).success, isTrue);
-
-      // Device A has clock +25h in the future and pulls from serverSeq cursor
-      RecoveryKeyStore.resetForTesting();
-      await devA.e2ee.restoreVault(owner, devA.phrase);
-      final pullRes = await devA.sync.fetchRemoteChanges();
-      expect(pullRes.failureCount, 0);
-
-      final aAfterPull = (await devA.repo.getPersonById(basePerson.id))!;
-      expect(aAfterPull.generalNotes, equals('v2-clock-past'));
-
-      // Now Device A edits disjoint field with +25h future timestamp and pushes cleanly
-      final futureTime = DateTime.now().toUtc().add(const Duration(hours: 25));
-      await devA.repo.updatePerson(
-        aAfterPull.copyWith(
-          phone: const drift.Value('92-7777-0000'),
-          updatedAt: futureTime,
-        ),
-      );
-      expect((await devA.sync.sync()).success, isTrue);
-
-      RecoveryKeyStore.resetForTesting();
-      await devB.e2ee.restoreVault(owner, devA.phrase);
-      await devB.sync.sync();
-      final bConverged = (await devB.repo.getPersonById(basePerson.id))!;
-      expect(bConverged.generalNotes, equals('v2-clock-past'));
-      expect(bConverged.phone, equals('92-7777-0000'));
-    });
-
-    test('TC-DUR-03: Interrupted E2EE media transfer defers cleanly and recovers via retryPendingMediaDownloads', () async {
-      final cloud = _DurabilityCloud();
-      final client = _mockClient(cloud);
-      final dirA = await Directory.systemTemp.createTemp('fa_dur_03_a_');
-      final dirB = await Directory.systemTemp.createTemp('fa_dur_03_b_');
-      final devA = await createDevice(cloud, client, docsDir: dirA);
-      RecoveryKeyStore.resetForTesting();
-      final devB = await createDevice(
-        cloud,
-        client,
-        docsDir: dirB,
-        existingPhrase: devA.phrase,
-      );
-
-      addTearDown(() async {
-        devA.sync.dispose();
-        devB.sync.dispose();
-        await devA.db.close();
-        await devB.db.close();
-        client.dispose();
-        if (await dirA.exists()) await dirA.delete(recursive: true);
-        if (await dirB.exists()) await dirB.delete(recursive: true);
-      });
-
-      final person = await devA.repo.createPerson(name: 'Foto Test');
-      final srcImg = File(p.join(dirA.path, 'orig.jpg'))
-        ..writeAsBytesSync(utf8.encode('FAKE_JPEG_BINARY_BYTES_DURABILITY'));
-
-      final now = DateTime.now().toUtc();
-      await devA.db
-          .into(devA.db.personPhotos)
-          .insert(
-            PersonPhotosCompanion.insert(
-              id: 'pp_dur_1',
-              personId: person.id,
-              photoType: 'casa',
-              filePath: drift.Value(srcImg.path),
-              createdAt: now,
-              updatedAt: drift.Value(now),
-            ),
-          );
-      await devA.repo.recordSyncOperation(
-        entityType: 'person_photos',
-        entityId: 'pp_dur_1',
-        operation: 'INSERT',
-        payload: {
-          'id': 'pp_dur_1',
-          'personId': person.id,
-          'photoType': 'casa',
-          'filePath': srcImg.path,
-          'createdAt': now.toIso8601String(),
-          'updatedAt': now.toIso8601String(),
-        },
-      );
-
-      // 1. Storage upload fails 500 -> metadata does not falsely complete upload
-      RecoveryKeyStore.resetForTesting();
-      await devA.e2ee.restoreVault(owner, devA.phrase);
-      cloud.storageUploadStatus = 500;
-      final failedUpload = await devA.sync.sync();
-      expect(failedUpload.failureCount, greaterThan(0));
-      expect(cloud.storage, isEmpty);
-
-      // 2. Storage recovers -> reset attempts/sync completes cleanly
-      cloud.storageUploadStatus = 200;
-      await devA.repo.retryAllFailedOperations();
-      await devA.sync.unblockAndResyncPendingQueue();
-      expect(cloud.storage.isNotEmpty, isTrue);
-
-      // 3. Simulate missing chunk during initial pull on Device B (partial storage propagation)
-      final savedStorage = Map<String, Uint8List>.from(cloud.storage);
-      cloud.storage.removeWhere((k, _) => k.contains('pp_dur_1'));
-
-      RecoveryKeyStore.resetForTesting();
-      await devB.e2ee.restoreVault(owner, devA.phrase);
-      await devB.sync.fetchRemoteChanges();
-
-      final pendingRow =
-          await (devB.db.select(devB.db.appKvStore)
-                ..where((t) => t.key.equals('pending_photo_download_pp_dur_1')))
-              .getSingleOrNull();
-      expect(pendingRow, isNotNull);
-
-      // 4. Storage chunk becomes available -> retryPendingMediaDownloads heals cleanly
-      cloud.storage.addAll(savedStorage);
-      final recovered = await devB.sync.retryPendingMediaDownloads();
-      expect(recovered, greaterThanOrEqualTo(1));
-
-      final clearedRow =
-          await (devB.db.select(devB.db.appKvStore)
-                ..where((t) => t.key.equals('pending_photo_download_pp_dur_1')))
-              .getSingleOrNull();
-      expect(clearedRow, isNull);
-    });
-
-    test('TC-DUR-04: Corrupted backup restore rolls back cleanly without wiping existing user data', () async {
-      final dir = await Directory.systemTemp.createTemp('fa_dur_04_');
-      final db = AppDatabase.forTesting(NativeDatabase.memory());
-      final repo = AppRepository(db);
-      final backup = BackupService(
-        repo,
-        documentsDirectoryProvider: () async => dir,
-      );
-      addTearDown(() async {
-        await db.close();
-        if (await dir.exists()) await dir.delete(recursive: true);
-      });
-
-      final preserved = await repo.createPerson(
-        name: 'Dados Originais Intactos',
-        generalNotes: 'Nao deve ser perdido em restore falho',
-      );
-      final validArchive = await backup.exportEncryptedBackup(
-        'BackupSenha#2026',
-        iterations: 1000,
-      );
-
-      // Corrupt ciphertext character inside encrypted envelope
-      final corrupted =
-          '${validArchive.substring(0, validArchive.length ~/ 2)}X${validArchive.substring((validArchive.length ~/ 2) + 1)}';
-
-      await expectLater(
-        () => backup.previewBackup(
-          encryptedDataString: corrupted,
-          password: 'BackupSenha#2026',
-        ),
-        throwsFormatException,
-      );
-
-      final afterFail = await repo.getAllPeople();
-      expect(afterFail.map((p) => p.id), contains(preserved.id));
-      expect(
-        afterFail.first.generalNotes,
-        equals('Nao deve ser perdido em restore falho'),
-      );
-    });
-
-    test('TC-DUR-05: Concurrent sync() invocations serialize cleanly without duplicate mutations', () async {
-      final cloud = _DurabilityCloud();
-      final client = _mockClient(cloud);
-      final dir = await Directory.systemTemp.createTemp('fa_dur_05_');
-      final dev = await createDevice(cloud, client, docsDir: dir);
-
-      addTearDown(() async {
-        dev.sync.dispose();
-        await dev.db.close();
-        client.dispose();
-        if (await dir.exists()) await dir.delete(recursive: true);
-      });
-
-      for (var i = 0; i < 15; i++) {
-        await dev.repo.createPerson(name: 'Concorrente $i');
+      Future<
+        ({
+          AppDatabase db,
+          AppRepository repo,
+          E2eeService e2ee,
+          SupabaseSyncService sync,
+          String phrase,
+        })
+      >
+      createDevice(
+        _DurabilityCloud cloud,
+        SupabaseClient client, {
+        required Directory docsDir,
+        String? existingPhrase,
+      }) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        final repo = AppRepository(db);
+        final e2ee = E2eeService(
+          db: db,
+          keyStore: RecoveryKeyStore(),
+          vaultTransportOverride: _VaultStub(cloud, owner),
+          recordTransportOverride: _RecordStub(cloud),
+        );
+        late final String resolvedPhrase;
+        if (existingPhrase == null) {
+          resolvedPhrase = await e2ee.setupNewVault(owner);
+        } else {
+          resolvedPhrase = existingPhrase;
+          final ok = await e2ee.restoreVault(owner, resolvedPhrase);
+          expect(ok, isTrue);
+        }
+        final sync = SupabaseSyncService(
+          db: db,
+          repository: repo,
+          clientOverride: client,
+          e2eeServiceOverride: e2ee,
+          allowEncryptedSyncForTesting: true,
+          authenticatedOwnerOverrideForTesting: owner,
+          documentsDirectoryProvider: () async => docsDir.path,
+        );
+        return (
+          db: db,
+          repo: repo,
+          e2ee: e2ee,
+          sync: sync,
+          phrase: resolvedPhrase,
+        );
       }
 
-      final results = await Future.wait([
-        dev.sync.sync(),
-        dev.sync.sync(),
-        dev.sync.sync(),
-        dev.sync.sync(),
-      ]);
+      test('TC-DUR-01: Concurrent disjoint vs same-field edits across two E2EE devices', () async {
+        final cloud = _DurabilityCloud();
+        final client = _mockClient(cloud);
+        final dir = await Directory.systemTemp.createTemp('fa_dur_01_');
+        final devA = await createDevice(cloud, client, docsDir: dir);
+        RecoveryKeyStore.resetForTesting();
+        final devB = await createDevice(
+          cloud,
+          client,
+          docsDir: dir,
+          existingPhrase: devA.phrase,
+        );
 
-      expect(results.every((r) => r.failureCount == 0), isTrue);
-      expect(await dev.repo.getPendingSyncOperations(), isEmpty);
-      expect(cloud.records.length, 15);
-    });
-  });
+        addTearDown(() async {
+          devA.sync.dispose();
+          devB.sync.dispose();
+          await devA.db.close();
+          await devB.db.close();
+          client.dispose();
+          if (await dir.exists()) await dir.delete(recursive: true);
+        });
+
+        final created = await devA.repo.createPerson(
+          name: 'Carlos Mendes',
+          phone: '92-1111-1111',
+          generalNotes: 'Base inicial',
+        );
+        RecoveryKeyStore.resetForTesting();
+        await devA.e2ee.restoreVault(owner, devA.phrase);
+        expect((await devA.sync.sync()).success, isTrue);
+
+        // Device B pulls base record
+        RecoveryKeyStore.resetForTesting();
+        await devB.e2ee.restoreVault(owner, devA.phrase);
+        expect((await devB.sync.sync()).success, isTrue);
+
+        // Concurrent DISJOINT edits: B changes generalNotes and pushes first, while A changes phone locally
+        final baseB = (await devB.repo.getPersonById(created.id))!;
+        await devB.repo.updatePerson(
+          baseB.copyWith(generalNotes: const drift.Value('Nota remota B')),
+        );
+        expect((await devB.sync.sync()).success, isTrue);
+
+        final baseA = (await devA.repo.getPersonById(created.id))!;
+        await devA.repo.updatePerson(
+          baseA.copyWith(phone: const drift.Value('92-9999-8888')),
+        );
+
+        RecoveryKeyStore.resetForTesting();
+        await devA.e2ee.restoreVault(owner, devA.phrase);
+        final mergeRes = await devA.sync.sync();
+        expect(mergeRes.conflictCount, 0);
+
+        final mergedOnA = (await devA.repo.getPersonById(created.id))!;
+        expect(mergedOnA.generalNotes, equals('Nota remota B'));
+        expect(mergedOnA.phone, equals('92-9999-8888'));
+
+        // Concurrent SAME-FIELD edits: B pushes name B while A pushes name A -> explicit conflict
+        RecoveryKeyStore.resetForTesting();
+        await devB.e2ee.restoreVault(owner, devA.phrase);
+        await devB.sync.sync();
+        final syncedB = (await devB.repo.getPersonById(created.id))!;
+        await devB.repo.updatePerson(syncedB.copyWith(name: 'Carlos Remoto B'));
+        expect((await devB.sync.sync()).success, isTrue);
+
+        final currentA = (await devA.repo.getPersonById(created.id))!;
+        await devA.repo.updatePerson(currentA.copyWith(name: 'Carlos Local A'));
+
+        RecoveryKeyStore.resetForTesting();
+        await devA.e2ee.restoreVault(owner, devA.phrase);
+        final conflictRes = await devA.sync.sync();
+        expect(conflictRes.conflictCount, greaterThanOrEqualTo(1));
+
+        final conflicts = await devA.repo.getConflictSyncOperations();
+        expect(conflicts, isNotEmpty);
+
+        // Resolve accepting remote -> converges cleanly without hanging queue
+        final resolved = await devA.sync.resolveAllConflictsAcceptRemote();
+        expect(resolved.resolved, greaterThanOrEqualTo(1));
+        expect(await devA.repo.getConflictSyncOperations(), isEmpty);
+        expect(
+          (await devA.repo.getPersonById(created.id))!.name,
+          equals('Carlos Remoto B'),
+        );
+      });
+
+      test('TC-DUR-02: Extreme +/-25h device clock skew still enforces monotonic serverSeq and CAS', () async {
+        final cloud = _DurabilityCloud();
+        final client = _mockClient(cloud);
+        final dir = await Directory.systemTemp.createTemp('fa_dur_02_');
+        final devA = await createDevice(cloud, client, docsDir: dir);
+        RecoveryKeyStore.resetForTesting();
+        final devB = await createDevice(
+          cloud,
+          client,
+          docsDir: dir,
+          existingPhrase: devA.phrase,
+        );
+
+        addTearDown(() async {
+          devA.sync.dispose();
+          devB.sync.dispose();
+          await devA.db.close();
+          await devB.db.close();
+          client.dispose();
+          if (await dir.exists()) await dir.delete(recursive: true);
+        });
+
+        final basePerson = await devA.repo.createPerson(
+          name: 'Jonas Skew',
+          generalNotes: 'v1',
+        );
+        RecoveryKeyStore.resetForTesting();
+        await devA.e2ee.restoreVault(owner, devA.phrase);
+        expect((await devA.sync.sync()).success, isTrue);
+
+        // Device B pulls v1, edits with clock skewed -25h into the past, and pushes v2
+        RecoveryKeyStore.resetForTesting();
+        await devB.e2ee.restoreVault(owner, devA.phrase);
+        expect((await devB.sync.sync()).success, isTrue);
+
+        final pastTime = DateTime.now().toUtc().subtract(
+          const Duration(hours: 25),
+        );
+        final bPerson = (await devB.repo.getPersonById(basePerson.id))!;
+        await devB.repo.updatePerson(
+          bPerson.copyWith(
+            generalNotes: const drift.Value('v2-clock-past'),
+            updatedAt: pastTime,
+          ),
+        );
+        expect((await devB.sync.sync()).success, isTrue);
+
+        // Device A has clock +25h in the future and pulls from serverSeq cursor
+        RecoveryKeyStore.resetForTesting();
+        await devA.e2ee.restoreVault(owner, devA.phrase);
+        final pullRes = await devA.sync.fetchRemoteChanges();
+        expect(pullRes.failureCount, 0);
+
+        final aAfterPull = (await devA.repo.getPersonById(basePerson.id))!;
+        expect(aAfterPull.generalNotes, equals('v2-clock-past'));
+
+        // Now Device A edits disjoint field with +25h future timestamp and pushes cleanly
+        final futureTime = DateTime.now().toUtc().add(
+          const Duration(hours: 25),
+        );
+        await devA.repo.updatePerson(
+          aAfterPull.copyWith(
+            phone: const drift.Value('92-7777-0000'),
+            updatedAt: futureTime,
+          ),
+        );
+        expect((await devA.sync.sync()).success, isTrue);
+
+        RecoveryKeyStore.resetForTesting();
+        await devB.e2ee.restoreVault(owner, devA.phrase);
+        await devB.sync.sync();
+        final bConverged = (await devB.repo.getPersonById(basePerson.id))!;
+        expect(bConverged.generalNotes, equals('v2-clock-past'));
+        expect(bConverged.phone, equals('92-7777-0000'));
+      });
+
+      test('TC-DUR-03: Interrupted E2EE media transfer defers cleanly and recovers via retryPendingMediaDownloads', () async {
+        final cloud = _DurabilityCloud();
+        final client = _mockClient(cloud);
+        final dirA = await Directory.systemTemp.createTemp('fa_dur_03_a_');
+        final dirB = await Directory.systemTemp.createTemp('fa_dur_03_b_');
+        final devA = await createDevice(cloud, client, docsDir: dirA);
+        RecoveryKeyStore.resetForTesting();
+        final devB = await createDevice(
+          cloud,
+          client,
+          docsDir: dirB,
+          existingPhrase: devA.phrase,
+        );
+
+        addTearDown(() async {
+          devA.sync.dispose();
+          devB.sync.dispose();
+          await devA.db.close();
+          await devB.db.close();
+          client.dispose();
+          if (await dirA.exists()) await dirA.delete(recursive: true);
+          if (await dirB.exists()) await dirB.delete(recursive: true);
+        });
+
+        final person = await devA.repo.createPerson(name: 'Foto Test');
+        final srcImg = File(p.join(dirA.path, 'orig.jpg'))
+          ..writeAsBytesSync(utf8.encode('FAKE_JPEG_BINARY_BYTES_DURABILITY'));
+
+        final now = DateTime.now().toUtc();
+        await devA.db
+            .into(devA.db.personPhotos)
+            .insert(
+              PersonPhotosCompanion.insert(
+                id: 'pp_dur_1',
+                personId: person.id,
+                photoType: 'casa',
+                filePath: drift.Value(srcImg.path),
+                createdAt: now,
+                updatedAt: drift.Value(now),
+              ),
+            );
+        await devA.repo.recordSyncOperation(
+          entityType: 'person_photos',
+          entityId: 'pp_dur_1',
+          operation: 'INSERT',
+          payload: {
+            'id': 'pp_dur_1',
+            'personId': person.id,
+            'photoType': 'casa',
+            'filePath': srcImg.path,
+            'createdAt': now.toIso8601String(),
+            'updatedAt': now.toIso8601String(),
+          },
+        );
+
+        // 1. Storage upload fails 500 -> metadata does not falsely complete upload
+        RecoveryKeyStore.resetForTesting();
+        await devA.e2ee.restoreVault(owner, devA.phrase);
+        cloud.storageUploadStatus = 500;
+        final failedUpload = await devA.sync.sync();
+        expect(failedUpload.failureCount, greaterThan(0));
+        expect(cloud.storage, isEmpty);
+
+        // 2. Storage recovers -> reset attempts/sync completes cleanly
+        cloud.storageUploadStatus = 200;
+        await devA.repo.retryAllFailedOperations();
+        await devA.sync.unblockAndResyncPendingQueue();
+        expect(cloud.storage.isNotEmpty, isTrue);
+
+        // 3. Simulate missing chunk during initial pull on Device B (partial storage propagation)
+        final savedStorage = Map<String, Uint8List>.from(cloud.storage);
+        cloud.storage.removeWhere((k, _) => k.contains('pp_dur_1'));
+
+        RecoveryKeyStore.resetForTesting();
+        await devB.e2ee.restoreVault(owner, devA.phrase);
+        await devB.sync.fetchRemoteChanges();
+
+        final pendingRow =
+            await (devB.db.select(devB.db.appKvStore)..where(
+                  (t) => t.key.equals('pending_photo_download_pp_dur_1'),
+                ))
+                .getSingleOrNull();
+        expect(pendingRow, isNotNull);
+
+        // 4. Storage chunk becomes available -> retryPendingMediaDownloads heals cleanly
+        cloud.storage.addAll(savedStorage);
+        final recovered = await devB.sync.retryPendingMediaDownloads();
+        expect(recovered, greaterThanOrEqualTo(1));
+
+        final clearedRow =
+            await (devB.db.select(devB.db.appKvStore)..where(
+                  (t) => t.key.equals('pending_photo_download_pp_dur_1'),
+                ))
+                .getSingleOrNull();
+        expect(clearedRow, isNull);
+      });
+
+      test('TC-DUR-04: Corrupted backup restore rolls back cleanly without wiping existing user data', () async {
+        final dir = await Directory.systemTemp.createTemp('fa_dur_04_');
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        final repo = AppRepository(db);
+        final backup = BackupService(
+          repo,
+          documentsDirectoryProvider: () async => dir,
+        );
+        addTearDown(() async {
+          await db.close();
+          if (await dir.exists()) await dir.delete(recursive: true);
+        });
+
+        final preserved = await repo.createPerson(
+          name: 'Dados Originais Intactos',
+          generalNotes: 'Nao deve ser perdido em restore falho',
+        );
+        final validArchive = await backup.exportEncryptedBackup(
+          'BackupSenha#2026',
+          iterations: 1000,
+        );
+
+        // Corrupt ciphertext deterministically by flipping a byte inside the Base64 payload
+        final envelope = jsonDecode(validArchive) as Map<String, dynamic>;
+        final cipherBytes = base64Decode(envelope['ciphertext'] as String);
+        cipherBytes[cipherBytes.length ~/ 2] ^= 0xFF;
+        envelope['ciphertext'] = base64Encode(cipherBytes);
+        final corrupted = jsonEncode(envelope);
+        expect(corrupted, isNot(equals(validArchive)));
+
+        await expectLater(
+          () => backup.previewBackup(
+            encryptedDataString: corrupted,
+            password: 'BackupSenha#2026',
+          ),
+          throwsFormatException,
+        );
+
+        final afterFail = await repo.getAllPeople();
+        expect(afterFail.map((p) => p.id), contains(preserved.id));
+        expect(
+          afterFail.first.generalNotes,
+          equals('Nao deve ser perdido em restore falho'),
+        );
+      });
+
+      test('TC-DUR-05: Concurrent sync() invocations serialize cleanly without duplicate mutations', () async {
+        final cloud = _DurabilityCloud();
+        final client = _mockClient(cloud);
+        final dir = await Directory.systemTemp.createTemp('fa_dur_05_');
+        final dev = await createDevice(cloud, client, docsDir: dir);
+
+        addTearDown(() async {
+          dev.sync.dispose();
+          await dev.db.close();
+          client.dispose();
+          if (await dir.exists()) await dir.delete(recursive: true);
+        });
+
+        for (var i = 0; i < 15; i++) {
+          await dev.repo.createPerson(name: 'Concorrente $i');
+        }
+
+        final results = await Future.wait([
+          dev.sync.sync(),
+          dev.sync.sync(),
+          dev.sync.sync(),
+          dev.sync.sync(),
+        ]);
+
+        expect(results.every((r) => r.failureCount == 0), isTrue);
+        expect(await dev.repo.getPendingSyncOperations(), isEmpty);
+        expect(cloud.records.length, 15);
+      });
+    },
+  );
 }
