@@ -1,0 +1,582 @@
+part of 'supabase_sync_service.dart';
+
+String _e2eeCursorKey(String ownerId) => 'e2ee_last_server_seq_$ownerId';
+
+String? _pendingMediaKvKey(String tableName, String entityId) {
+  switch (tableName) {
+    case 'voice_notes':
+      return 'pending_audio_download_$entityId';
+    case 'ticuna_words':
+    case 'ticuna_phrases':
+      return 'pending_ticuna_audio_download_${tableName}_$entityId';
+    case 'knowledge_documents':
+      return 'pending_doc_download_$entityId';
+    case 'person_photos':
+      return 'pending_photo_download_$entityId';
+    case 'inbox_entries':
+      return 'pending_inbox_meta_download_$entityId';
+    default:
+      return null;
+  }
+}
+
+mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
+  @override
+  Future<EncryptedMediaTransfer?> _getEncryptedMediaTransfer(
+    SupabaseClient client,
+    String ownerId,
+  ) async {
+    final key = await e2eeService.getKey(ownerId);
+    if (key == null) return null;
+    return EncryptedMediaTransfer(client: client, owner: ownerId, key: key);
+  }
+
+  Future<String?> _getActiveMediaVersion(
+    String tableName,
+    String entityId,
+  ) async {
+    final row =
+        await (db.select(db.appKvStore)..where(
+              (t) =>
+                  t.key.equals('active_media_version_${tableName}_$entityId'),
+            ))
+            .getSingleOrNull();
+    return row?.value;
+  }
+
+  @override
+  Future<void> _setActiveMediaVersion(
+    String tableName,
+    String entityId,
+    String versionId,
+  ) async {
+    await db
+        .into(db.appKvStore)
+        .insertOnConflictUpdate(
+          AppKvStoreCompanion.insert(
+            key: 'active_media_version_${tableName}_$entityId',
+            value: versionId,
+            updatedAt: drift.Value(DateTime.now().toUtc()),
+          ),
+        );
+  }
+
+  @override
+  Future<EncryptedMediaUploadResult> _uploadEncryptedMediaIfApplicable({
+    required String tableName,
+    required String entityId,
+    required Map<String, dynamic> cleanPayload,
+    required EncryptedMediaTransfer transfer,
+    required List<String> errors,
+  }) async {
+    try {
+      if (tableName == 'voice_notes') {
+        final vn = await (db.select(
+          db.voiceNotes,
+        )..where((t) => t.id.equals(entityId))).getSingleOrNull();
+        if (vn == null) {
+          errors.add(
+            'Nota de voz local ausente ($entityId); upload E2EE abortado.',
+          );
+          return EncryptedMediaUploadResult.failure;
+        }
+        if (vn.audioFilePath != null && vn.audioFilePath!.isNotEmpty) {
+          final bytes = await readMediaBytes(vn.audioFilePath!);
+          if (bytes == null || bytes.isEmpty) {
+            errors.add('Arquivo de áudio local ausente ou vazio ($entityId).');
+            return EncryptedMediaUploadResult.failure;
+          }
+          final newVersionId = DateTime.now()
+              .toUtc()
+              .microsecondsSinceEpoch
+              .toString();
+          final prevVersionId =
+              cleanPayload['e2ee_media_version']?.toString() ??
+              await _getActiveMediaVersion(tableName, entityId);
+
+          await transfer.uploadEncrypted(
+            bucket: 'voice_notes',
+            mediaId: entityId,
+            plaintextBytes: bytes,
+            versionId: newVersionId,
+          );
+          cleanPayload['e2ee_media_bucket'] = 'voice_notes';
+          cleanPayload['e2ee_media_id'] = entityId;
+          cleanPayload['e2ee_media_version'] = newVersionId;
+          return EncryptedMediaUploadResult(
+            success: true,
+            bucket: 'voice_notes',
+            mediaId: entityId,
+            newVersionId: newVersionId,
+            previousVersionId: prevVersionId,
+          );
+        }
+        return EncryptedMediaUploadResult.none;
+      }
+
+      if (tableName == 'ticuna_words' || tableName == 'ticuna_phrases') {
+        final audioPath =
+            cleanPayload['audio_path']?.toString() ??
+            cleanPayload['audioPath']?.toString();
+        if (audioPath != null &&
+            audioPath.isNotEmpty &&
+            !audioPath.startsWith('http') &&
+            !audioPath.startsWith('e2ee://')) {
+          final bytes = await readMediaBytes(audioPath);
+          if (bytes == null || bytes.isEmpty) {
+            errors.add(
+              'Arquivo de áudio Ticuna local ausente ou vazio ($entityId).',
+            );
+            return EncryptedMediaUploadResult.failure;
+          }
+          final mediaId = '${tableName}_$entityId';
+          final newVersionId = DateTime.now()
+              .toUtc()
+              .microsecondsSinceEpoch
+              .toString();
+          final prevVersionId =
+              cleanPayload['e2ee_media_version']?.toString() ??
+              await _getActiveMediaVersion(tableName, entityId);
+
+          await transfer.uploadEncrypted(
+            bucket: 'ticuna_audio',
+            mediaId: mediaId,
+            plaintextBytes: bytes,
+            versionId: newVersionId,
+          );
+          cleanPayload['audio_path'] = 'e2ee://ticuna_audio/$mediaId';
+          cleanPayload['audioPath'] = 'e2ee://ticuna_audio/$mediaId';
+          cleanPayload['e2ee_media_version'] = newVersionId;
+          return EncryptedMediaUploadResult(
+            success: true,
+            bucket: 'ticuna_audio',
+            mediaId: mediaId,
+            newVersionId: newVersionId,
+            previousVersionId: prevVersionId,
+          );
+        }
+        return EncryptedMediaUploadResult.none;
+      }
+
+      if (tableName == 'knowledge_documents') {
+        final doc = await (db.select(
+          db.knowledgeDocuments,
+        )..where((t) => t.id.equals(entityId))).getSingleOrNull();
+        if (doc == null) {
+          errors.add(
+            'Documento local ausente ($entityId); upload E2EE abortado.',
+          );
+          return EncryptedMediaUploadResult.failure;
+        }
+        Uint8List? bytes;
+        if (doc.filePath.isNotEmpty && !doc.filePath.startsWith('e2ee://')) {
+          bytes = await readMediaBytes(doc.filePath);
+        }
+        if (bytes == null || bytes.isEmpty) {
+          final kv =
+              await (db.select(db.appKvStore)
+                    ..where((t) => t.key.equals('doc_bytes_$entityId')))
+                  .getSingleOrNull();
+          if (kv != null && kv.value.isNotEmpty) {
+            bytes = base64Decode(kv.value);
+          }
+        }
+        if (bytes == null || bytes.isEmpty) {
+          errors.add(
+            'Binário do documento ausente ou vazio ($entityId); upload E2EE abortado.',
+          );
+          return EncryptedMediaUploadResult.failure;
+        }
+        final newVersionId = DateTime.now()
+            .toUtc()
+            .microsecondsSinceEpoch
+            .toString();
+        final prevVersionId =
+            cleanPayload['e2ee_media_version']?.toString() ??
+            await _getActiveMediaVersion(tableName, entityId);
+
+        await transfer.uploadEncrypted(
+          bucket: 'knowledge_vault',
+          mediaId: entityId,
+          plaintextBytes: bytes,
+          versionId: newVersionId,
+        );
+        cleanPayload['filePath'] = 'e2ee://knowledge_vault/$entityId';
+        cleanPayload['e2ee_media_version'] = newVersionId;
+        return EncryptedMediaUploadResult(
+          success: true,
+          bucket: 'knowledge_vault',
+          mediaId: entityId,
+          newVersionId: newVersionId,
+          previousVersionId: prevVersionId,
+        );
+      }
+
+      if (tableName == 'person_photos') {
+        final photo = await (db.select(
+          db.personPhotos,
+        )..where((t) => t.id.equals(entityId))).getSingleOrNull();
+        if (photo == null) {
+          errors.add('Foto local ausente ($entityId); upload E2EE abortado.');
+          return EncryptedMediaUploadResult.failure;
+        }
+        Uint8List? bytes;
+        final fp = photo.filePath;
+        if (fp != null &&
+            fp.isNotEmpty &&
+            !fp.startsWith('http') &&
+            !fp.startsWith('e2ee://')) {
+          bytes = await readMediaBytes(fp);
+        }
+        if ((bytes == null || bytes.isEmpty) &&
+            photo.imageData.startsWith('data:image/')) {
+          final commaIdx = photo.imageData.indexOf(',');
+          if (commaIdx != -1) {
+            bytes = Uint8List.fromList(
+              base64Decode(photo.imageData.substring(commaIdx + 1)),
+            );
+          }
+        }
+        if (bytes != null && bytes.isNotEmpty) {
+          final newVersionId = DateTime.now()
+              .toUtc()
+              .microsecondsSinceEpoch
+              .toString();
+          final prevVersionId =
+              cleanPayload['e2ee_media_version']?.toString() ??
+              await _getActiveMediaVersion(tableName, entityId);
+
+          await transfer.uploadEncrypted(
+            bucket: 'person_photos',
+            mediaId: entityId,
+            plaintextBytes: bytes,
+            versionId: newVersionId,
+          );
+          cleanPayload['filePath'] = 'e2ee://person_photos/$entityId';
+          cleanPayload['imageData'] = '';
+          cleanPayload['e2ee_media_version'] = newVersionId;
+          return EncryptedMediaUploadResult(
+            success: true,
+            bucket: 'person_photos',
+            mediaId: entityId,
+            newVersionId: newVersionId,
+            previousVersionId: prevVersionId,
+          );
+        }
+        return EncryptedMediaUploadResult.none;
+      }
+
+      if (tableName == 'inbox_entries') {
+        final serializedLen = utf8.encode(jsonEncode(cleanPayload)).length;
+        // Mantém ampla margem abaixo do teto de 1 MiB de encrypted_records (~700 KiB plaintext).
+        if (serializedLen > 700 * 1024) {
+          final rawMeta = cleanPayload['metadata'];
+          final rawAtts = cleanPayload['attachments'];
+          final offloadBytes = Uint8List.fromList(
+            utf8.encode(
+              jsonEncode({'metadata': rawMeta, 'attachments': rawAtts}),
+            ),
+          );
+          final mediaId = 'inbox_meta_$entityId';
+          final newVersionId = DateTime.now()
+              .toUtc()
+              .microsecondsSinceEpoch
+              .toString();
+          final prevVersionId =
+              cleanPayload['e2ee_media_version']?.toString() ??
+              await _getActiveMediaVersion(tableName, entityId);
+
+          await transfer.uploadEncrypted(
+            bucket: 'knowledge_vault',
+            mediaId: mediaId,
+            plaintextBytes: offloadBytes,
+            versionId: newVersionId,
+          );
+
+          // Preserva metadados essenciais leves para renderização e filtros imediatos offline.
+          try {
+            final decodedMeta = rawMeta is String
+                ? Map<String, dynamic>.from(jsonDecode(rawMeta) as Map)
+                : (rawMeta is Map
+                      ? Map<String, dynamic>.from(rawMeta)
+                      : <String, dynamic>{});
+            final emailRaw = decodedMeta['email'];
+            if (emailRaw is Map) {
+              final eMap = Map<String, dynamic>.from(emailRaw);
+              eMap.remove('rawEmlBase64');
+              final bodyHtml = eMap['bodyHtml']?.toString();
+              if (bodyHtml != null && bodyHtml.length > 16384) {
+                eMap.remove('bodyHtml');
+                decodedMeta['bodyHydratedFromVaultPending'] = true;
+              }
+              final bodyTxt = eMap['bodyText']?.toString();
+              if (bodyTxt != null && bodyTxt.length > 16384) {
+                eMap['bodyText'] = bodyTxt.substring(0, 16384);
+              }
+              if (eMap['attachments'] is List) {
+                eMap['attachments'] = (eMap['attachments'] as List).map((a) {
+                  if (a is Map) {
+                    final copy = Map<String, dynamic>.from(a);
+                    copy.remove('rawBytes');
+                    copy.remove('base64');
+                    return copy;
+                  }
+                  return a;
+                }).toList();
+              }
+              decodedMeta['email'] = eMap;
+            }
+            cleanPayload['metadata'] = jsonEncode(decodedMeta);
+          } catch (_) {}
+
+          final contentStr = cleanPayload['content']?.toString() ?? '';
+          if (contentStr.length > 16384) {
+            cleanPayload['content'] = contentStr.substring(0, 16384);
+          }
+          cleanPayload['attachments'] = '[]';
+          cleanPayload['e2ee_media_bucket'] = 'knowledge_vault';
+          cleanPayload['e2ee_media_id'] = mediaId;
+          cleanPayload['e2ee_media_version'] = newVersionId;
+
+          return EncryptedMediaUploadResult(
+            success: true,
+            bucket: 'knowledge_vault',
+            mediaId: mediaId,
+            newVersionId: newVersionId,
+            previousVersionId: prevVersionId,
+          );
+        }
+        return EncryptedMediaUploadResult.none;
+      }
+
+      return EncryptedMediaUploadResult.none;
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha na criptografia/upload de mídia E2EE ($tableName/$entityId)',
+        e,
+        st,
+      );
+      errors.add('Falha no upload cifrado de mídia ($tableName/$entityId): $e');
+      return EncryptedMediaUploadResult.failure;
+    }
+  }
+
+  /// Ponte exclusiva de teste automatizado para validar offload cifrado (>700 KiB)
+  /// de metadados extensos (`inbox_entries` / mídias) para `knowledge_vault`.
+  @visibleForTesting
+  Future<EncryptedMediaUploadResult> uploadEncryptedMediaForTesting({
+    required String tableName,
+    required String entityId,
+    required Map<String, dynamic> cleanPayload,
+    required EncryptedMediaTransfer transfer,
+    required List<String> errors,
+  }) => _uploadEncryptedMediaIfApplicable(
+    tableName: tableName,
+    entityId: entityId,
+    cleanPayload: cleanPayload,
+    transfer: transfer,
+    errors: errors,
+  );
+
+  /// Ponte exclusiva de teste automatizado para validar reidratação E2EE do payload extenso.
+  @visibleForTesting
+  Future<bool> downloadEncryptedMediaForTesting({
+    required String tableName,
+    required String entityId,
+    required EncryptedMediaTransfer transfer,
+  }) => _downloadEncryptedMediaForTable(
+    tableName: tableName,
+    entityId: entityId,
+    transfer: transfer,
+  );
+
+  Future<void> _markPendingMediaDownload(
+    String tableName,
+    String entityId,
+  ) async {
+    final key = _pendingMediaKvKey(tableName, entityId);
+    if (key == null) return;
+    await db
+        .into(db.appKvStore)
+        .insertOnConflictUpdate(
+          AppKvStoreCompanion.insert(
+            key: key,
+            value: DateTime.now().toUtc().toIso8601String(),
+            updatedAt: drift.Value(DateTime.now()),
+          ),
+        );
+  }
+
+  Future<void> _clearPendingMediaDownload(
+    String tableName,
+    String entityId,
+  ) async {
+    final key = _pendingMediaKvKey(tableName, entityId);
+    if (key == null) return;
+    await (db.delete(db.appKvStore)..where((t) => t.key.equals(key))).go();
+  }
+
+  @override
+  Future<bool> _downloadEncryptedMediaForTable({
+    required String tableName,
+    required String entityId,
+    required EncryptedMediaTransfer transfer,
+  }) async {
+    try {
+      if (tableName == 'voice_notes') {
+        final bytes = await transfer.downloadDecrypted(
+          bucket: 'voice_notes',
+          mediaId: entityId,
+        );
+        final baseDir = await _resolveBaseDocsDir();
+        final fileName = entityId.endsWith('.m4a') ? entityId : '$entityId.m4a';
+        final localPath = await saveMediaBytes(
+          baseDir: baseDir,
+          subDir: 'voice_notes',
+          fileName: fileName,
+          bytes: bytes,
+          mimeType: 'audio/m4a',
+        );
+        if (localPath != null && localPath.isNotEmpty) {
+          await (db.update(
+            db.voiceNotes,
+          )..where((t) => t.id.equals(entityId))).write(
+            VoiceNotesCompanion(audioFilePath: drift.Value(localPath)),
+          );
+        }
+        await _clearPendingMediaDownload(tableName, entityId);
+        return true;
+      }
+
+      if (tableName == 'ticuna_words' || tableName == 'ticuna_phrases') {
+        final mediaId = '${tableName}_$entityId';
+        final bytes = await transfer.downloadDecrypted(
+          bucket: 'ticuna_audio',
+          mediaId: mediaId,
+        );
+        final baseDir = await _resolveBaseDocsDir();
+        final localPath = await saveMediaBytes(
+          baseDir: baseDir,
+          subDir: 'ticuna_audio',
+          fileName: '${entityId}_pronunciation.m4a',
+          bytes: bytes,
+          mimeType: 'audio/m4a',
+        );
+        if (localPath != null && localPath.isNotEmpty) {
+          await db.customUpdate(
+            'UPDATE $tableName SET audio_path = ? WHERE id = ?',
+            variables: [
+              drift.Variable.withString(localPath),
+              drift.Variable.withString(entityId),
+            ],
+          );
+        }
+        await _clearPendingMediaDownload(tableName, entityId);
+        return true;
+      }
+
+      if (tableName == 'knowledge_documents') {
+        final doc = await (db.select(
+          db.knowledgeDocuments,
+        )..where((t) => t.id.equals(entityId))).getSingleOrNull();
+        if (doc == null) return false;
+        final bytes = await transfer.downloadDecrypted(
+          bucket: 'knowledge_vault',
+          mediaId: entityId,
+        );
+        final baseDir = await _resolveBaseDocsDir();
+        final safeName = doc.fileName.isNotEmpty
+            ? doc.fileName
+            : '$entityId.pdf';
+        if (!kIsWeb && baseDir.isNotEmpty) {
+          final localPath = await saveMediaBytes(
+            baseDir: baseDir,
+            subDir: 'documents',
+            fileName: safeName,
+            bytes: bytes,
+          );
+          if (localPath != null && localPath.isNotEmpty) {
+            await (db.update(
+              db.knowledgeDocuments,
+            )..where((t) => t.id.equals(entityId))).write(
+              KnowledgeDocumentsCompanion(filePath: drift.Value(localPath)),
+            );
+          }
+        }
+        await _clearPendingMediaDownload(tableName, entityId);
+        return true;
+      }
+
+      if (tableName == 'person_photos') {
+        final bytes = await transfer.downloadDecrypted(
+          bucket: 'person_photos',
+          mediaId: entityId,
+        );
+        final baseDir = await _resolveBaseDocsDir();
+        if (!kIsWeb && baseDir.isNotEmpty) {
+          final localPath = await saveMediaBytes(
+            baseDir: baseDir,
+            subDir: 'person_photos',
+            fileName: '$entityId.jpg',
+            bytes: bytes,
+          );
+          if (localPath != null && localPath.isNotEmpty) {
+            await (db.update(
+              db.personPhotos,
+            )..where((t) => t.id.equals(entityId))).write(
+              PersonPhotosCompanion(
+                filePath: drift.Value(localPath),
+                imageData: const drift.Value(''),
+              ),
+            );
+          }
+        }
+        await _clearPendingMediaDownload(tableName, entityId);
+        return true;
+      }
+
+      if (tableName == 'inbox_entries') {
+        final mediaId = 'inbox_meta_$entityId';
+        final bytes = await transfer.downloadDecrypted(
+          bucket: 'knowledge_vault',
+          mediaId: mediaId,
+        );
+        final decoded = jsonDecode(utf8.decode(bytes));
+        if (decoded is Map) {
+          final metaVal = decoded['metadata'];
+          final attsVal = decoded['attachments'];
+          await (db.update(
+            db.inboxEntries,
+          )..where((t) => t.id.equals(entityId))).write(
+            InboxEntriesCompanion(
+              metadata: metaVal != null
+                  ? drift.Value(
+                      metaVal is String ? metaVal : jsonEncode(metaVal),
+                    )
+                  : const drift.Value.absent(),
+              attachments: attsVal != null
+                  ? drift.Value(
+                      attsVal is String ? attsVal : jsonEncode(attsVal),
+                    )
+                  : const drift.Value.absent(),
+            ),
+          );
+        }
+        await _clearPendingMediaDownload(tableName, entityId);
+        return true;
+      }
+
+      return true;
+    } catch (e, st) {
+      AppLogger.warning(
+        'Download de mídia E2EE adiado ($tableName/$entityId); marcado para retentativa',
+        e,
+        st,
+      );
+      try {
+        await _markPendingMediaDownload(tableName, entityId);
+      } catch (_) {}
+      return false;
+    }
+  }
+}
