@@ -16,9 +16,12 @@ import 'calendar_provider.dart';
 
 class _AuthenticatedClient extends http.BaseClient {
   final Map<String, String> _headers;
-  final http.Client _client = http.Client();
+  final http.Client _client;
+  final bool _ownsClient;
 
-  _AuthenticatedClient(this._headers);
+  _AuthenticatedClient(this._headers, {http.Client? client})
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) {
@@ -28,7 +31,9 @@ class _AuthenticatedClient extends http.BaseClient {
 
   @override
   void close() {
-    _client.close();
+    if (_ownsClient) {
+      _client.close();
+    }
     super.close();
   }
 }
@@ -37,6 +42,7 @@ class GoogleCalendarProvider implements CalendarProvider {
   final GoogleSignIn _googleSignIn;
   final FlutterSecureStorage _secureStorage;
   final OAuthTokenStore _tokenStore;
+  final http.Client? _httpClientOverride;
   final Uuid _uuid = const Uuid();
   static const String defaultWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_CLIENT_ID',
@@ -102,8 +108,10 @@ class GoogleCalendarProvider implements CalendarProvider {
     GoogleSignIn? googleSignIn,
     FlutterSecureStorage? secureStorage,
     OAuthTokenStore? tokenStore,
+    @visibleForTesting http.Client? httpClient,
   }) : _googleSignIn = googleSignIn ?? GoogleSignIn.instance,
        _secureStorage = secureStorage ?? const FlutterSecureStorage(),
+       _httpClientOverride = httpClient,
        _tokenStore =
            tokenStore ??
            OAuthTokenStore(
@@ -449,7 +457,10 @@ class GoogleCalendarProvider implements CalendarProvider {
       return null;
     }
     final headers = {'Authorization': 'Bearer $token'};
-    final authClient = _AuthenticatedClient(headers);
+    final authClient = _AuthenticatedClient(
+      headers,
+      client: _httpClientOverride,
+    );
     return gcal.CalendarApi(authClient);
   }
 

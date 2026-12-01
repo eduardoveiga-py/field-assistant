@@ -33,7 +33,10 @@ def summarize(records, predicate):
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("Usage: ci_coverage_check.py <lcov.info> [--enforce-crypto-min=90]")
+        print(
+            "Usage: ci_coverage_check.py <lcov.info> "
+            "[--enforce-domain-min=80] [--enforce-sync-min=90] [--enforce-crypto-min=95]"
+        )
         return 2
     lcov_path = Path(sys.argv[1])
     if not lcov_path.is_file():
@@ -61,15 +64,29 @@ def main() -> int:
     print(f"Overall coverage:      {overall[0]:5d}/{overall[1]:5d} ({overall[2]:5.2f}%)")
     print(f"Domain coverage:       {domain[0]:5d}/{domain[1]:5d} ({domain[2]:5.2f}%) [FAES target >=80%]")
     print(f"Sync total coverage:   {sync[0]:5d}/{sync[1]:5d} ({sync[2]:5.2f}%) [FAES target >=90%]")
-    print(f"Crypto/Guard coverage: {crypto[0]:5d}/{crypto[1]:5d} ({crypto[2]:5.2f}%) [FAES target >=90%]")
+    print(f"Crypto/Guard coverage: {crypto[0]:5d}/{crypto[1]:5d} ({crypto[2]:5.2f}%) [FAES target >=95%]")
 
+    failed = False
     for arg in sys.argv[2:]:
-        if arg.startswith("--enforce-crypto-min="):
+        if arg.startswith("--enforce-domain-min="):
+            threshold = float(arg.split("=", 1)[1])
+            if domain[2] < threshold:
+                print(f"::error::Domain coverage {domain[2]:.2f}% < {threshold:.1f}%")
+                failed = True
+        elif arg.startswith("--enforce-sync-min="):
+            threshold = float(arg.split("=", 1)[1])
+            if sync[2] < threshold:
+                print(f"::error::Sync total coverage {sync[2]:.2f}% < {threshold:.1f}%")
+                failed = True
+        elif arg.startswith("--enforce-crypto-min="):
             threshold = float(arg.split("=", 1)[1])
             if crypto[2] < threshold:
                 print(f"::error::Crypto/Guard coverage {crypto[2]:.2f}% < {threshold:.1f}%")
-                return 1
-    return 0
+                failed = True
+        else:
+            print(f"::error::Unknown argument: {arg}")
+            return 2
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

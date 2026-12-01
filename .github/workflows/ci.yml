@@ -180,8 +180,8 @@ jobs:
           fi
           exit "$status"
 
-      - name: Enforce Crypto/Guard Coverage Gate (>=90%) & Report Breakdown
-        run: python3 tool/ci_coverage_check.py coverage/lcov.info --enforce-crypto-min=90
+      - name: Enforce Coverage Gates (>=80% Domain, >=90% Sync, >=95% Crypto/Guard)
+        run: python3 tool/ci_coverage_check.py coverage/lcov.info --enforce-domain-min=80 --enforce-sync-min=90 --enforce-crypto-min=95
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7

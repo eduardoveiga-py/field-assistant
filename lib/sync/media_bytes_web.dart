@@ -3,7 +3,10 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
-Future<Uint8List?> readMediaBytes(String pathOrUrl) async {
+Future<Uint8List?> readMediaBytes(
+  String pathOrUrl, {
+  http.Client? httpClient,
+}) async {
   if (pathOrUrl.isEmpty) return null;
   if (pathOrUrl.startsWith('data:')) {
     final commaIdx = pathOrUrl.indexOf(',');
@@ -15,7 +18,9 @@ Future<Uint8List?> readMediaBytes(String pathOrUrl) async {
   if (pathOrUrl.startsWith('blob:') ||
       pathOrUrl.startsWith('http://') ||
       pathOrUrl.startsWith('https://')) {
-    final resp = await http.get(Uri.parse(pathOrUrl));
+    final resp = httpClient != null
+        ? await httpClient.get(Uri.parse(pathOrUrl))
+        : await http.get(Uri.parse(pathOrUrl));
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
       return resp.bodyBytes;
     }
