@@ -18,6 +18,7 @@ import '../widgets/notion/notion_collection_views.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
 import '../widgets/universal_attachment_viewer.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 
 class ExperiencesScreen extends ConsumerStatefulWidget {
   const ExperiencesScreen({super.key});
@@ -604,7 +605,7 @@ class _ExperiencesScreenState extends ConsumerState<ExperiencesScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Experiências no Ministério'),
+        title: const AdaptiveAppBarTitle('Experiências no Ministério'),
         actions: [
           IconButton(
             icon: const Icon(Icons.picture_as_pdf),

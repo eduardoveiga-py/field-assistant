@@ -13,6 +13,7 @@ import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 
 class ActivitiesScreen extends ConsumerStatefulWidget {
   const ActivitiesScreen({super.key});
@@ -381,7 +382,7 @@ class _ActivitiesScreenState extends ConsumerState<ActivitiesScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Atividades do Ministério'),
+        title: const AdaptiveAppBarTitle('Atividades do Ministério'),
         actions: [
           IconButton(
             icon: Icon(
@@ -449,202 +450,246 @@ class _ActivitiesScreenState extends ConsumerState<ActivitiesScreen> {
                   ),
                   child: Padding(
                     padding: const EdgeInsets.all(12),
-                    child: Column(
-                      children: [
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 6,
+                    child: LayoutBuilder(
+                      builder: (context, timerConstraints) {
+                        final dropdownMaxWidth = timerConstraints.maxWidth < 220
+                            ? timerConstraints.maxWidth
+                            : 220.0;
+                        return Column(
                           children: [
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  _timerModality == 'testemunho_publico'
-                                      ? Icons.storefront
-                                      : Icons.timer,
-                                  color: _timerModality == 'testemunho_publico'
-                                      ? const Color(0xFF7C3AED)
-                                      : AppTheme.primaryBlue,
-                                  size: 20,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  _timerModality == 'testemunho_publico'
-                                      ? 'Modo Carrinho / Público'
-                                      : 'Cronômetro de Campo',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13,
-                                    color: isDark
-                                        ? Colors.white
-                                        : AppTheme.textDark,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            DropdownButton<String>(
-                              value: _timerModality,
-                              underline: const SizedBox.shrink(),
-                              dropdownColor: isDark
-                                  ? const Color(0xFF1E293B)
-                                  : Colors.white,
-                              isDense: true,
-                              items: const [
-                                DropdownMenuItem(
-                                  value: 'campo',
-                                  child: Text(
-                                    'De Casa em Casa',
-                                    style: TextStyle(fontSize: 12),
-                                  ),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'testemunho_publico',
-                                  child: Text(
-                                    '🛒 Modo Carrinho',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
+                            SizedBox(
+                              width: double.infinity,
+                              child: Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxWidth: timerConstraints.maxWidth,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          _timerModality == 'testemunho_publico'
+                                              ? Icons.storefront
+                                              : Icons.timer,
+                                          color:
+                                              _timerModality ==
+                                                  'testemunho_publico'
+                                              ? const Color(0xFF7C3AED)
+                                              : AppTheme.primaryBlue,
+                                          size: 20,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            _timerModality ==
+                                                    'testemunho_publico'
+                                                ? 'Modo Carrinho / Público'
+                                                : 'Cronômetro de Campo',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 13,
+                                              color: isDark
+                                                  ? Colors.white
+                                                  : AppTheme.textDark,
+                                            ),
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'informal',
-                                  child: Text(
-                                    'Informal',
-                                    style: TextStyle(fontSize: 12),
-                                  ),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'carta_telefone',
-                                  child: Text(
-                                    'Cartas/Telefone',
-                                    style: TextStyle(fontSize: 12),
-                                  ),
-                                ),
-                              ],
-                              onChanged: (val) {
-                                if (val != null) {
-                                  setState(() => _timerModality = val);
-                                }
-                              },
-                            ),
-                          ],
-                        ),
-                        if (_detectPotentialStop) ...[
-                          const SizedBox(height: 8),
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFFEF3C7),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: const Color(0xFFF59E0B),
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(
-                                  Icons.coffee,
-                                  color: Color(0xFFB45309),
-                                  size: 18,
-                                ),
-                                const SizedBox(width: 8),
-                                const Expanded(
-                                  child: Text(
-                                    'Parada detectada: Você fez um intervalo ou encerrou o campo?',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: Color(0xFF92400E),
-                                      fontWeight: FontWeight.bold,
+                                  ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxWidth: dropdownMaxWidth,
+                                    ),
+                                    child: DropdownButton<String>(
+                                      isExpanded: true,
+                                      value: _timerModality,
+                                      underline: const SizedBox.shrink(),
+                                      dropdownColor: isDark
+                                          ? const Color(0xFF1E293B)
+                                          : Colors.white,
+                                      isDense: true,
+                                      items: const [
+                                        DropdownMenuItem(
+                                          value: 'campo',
+                                          child: Text(
+                                            'De Casa em Casa',
+                                            style: TextStyle(fontSize: 12),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        DropdownMenuItem(
+                                          value: 'testemunho_publico',
+                                          child: Text(
+                                            '🛒 Modo Carrinho',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        DropdownMenuItem(
+                                          value: 'informal',
+                                          child: Text(
+                                            'Informal',
+                                            style: TextStyle(fontSize: 12),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        DropdownMenuItem(
+                                          value: 'carta_telefone',
+                                          child: Text(
+                                            'Cartas/Telefone',
+                                            style: TextStyle(fontSize: 12),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                      onChanged: (val) {
+                                        if (val != null) {
+                                          setState(() => _timerModality = val);
+                                        }
+                                      },
                                     ),
                                   ),
-                                ),
-                                TextButton(
-                                  onPressed: () => setState(
-                                    () => _stoppedNoticeDismissed = true,
-                                  ),
-                                  child: const Text(
-                                    'Dispensar',
-                                    style: TextStyle(fontSize: 11),
-                                  ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
-                        const SizedBox(height: 8),
-                        Text(
-                          AppDateUtils.formatDuration(_timerSeconds),
-                          style: TextStyle(
-                            fontSize: 30,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 1.5,
-                            color: _isTimerRunning
-                                ? AppTheme.primaryBlue
-                                : (isDark ? Colors.white : AppTheme.textDark),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: _isTimerRunning
-                                    ? Colors.orange
-                                    : AppTheme.primaryBlue,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 6,
-                                ),
-                              ),
-                              icon: Icon(
-                                _isTimerRunning
-                                    ? Icons.pause
-                                    : Icons.play_arrow,
-                                size: 18,
-                              ),
-                              label: Text(
-                                _isTimerRunning
-                                    ? 'Pausar'
-                                    : (_timerSeconds > 0
-                                          ? 'Continuar'
-                                          : 'Iniciar Campo'),
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              onPressed: _toggleTimer,
-                            ),
-                            if (_timerSeconds > 0) ...[
-                              const SizedBox(width: 8),
-                              ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: AppTheme.successGreen,
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 6,
+                            if (_detectPotentialStop) ...[
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF3C7),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: const Color(0xFFF59E0B),
                                   ),
                                 ),
-                                icon: const Icon(Icons.check, size: 16),
-                                label: const Text(
-                                  'Salvar',
-                                  style: TextStyle(fontSize: 12),
+                                child: Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.coffee,
+                                      color: Color(0xFFB45309),
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    const Expanded(
+                                      child: Text(
+                                        'Parada detectada: Você fez um intervalo ou encerrou o campo?',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: Color(0xFF92400E),
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                    TextButton(
+                                      onPressed: () => setState(
+                                        () => _stoppedNoticeDismissed = true,
+                                      ),
+                                      child: const Text(
+                                        'Dispensar',
+                                        style: TextStyle(fontSize: 11),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                onPressed: _saveTimerActivity,
-                              ),
-                              const SizedBox(width: 6),
-                              IconButton(
-                                icon: const Icon(Icons.refresh, size: 18),
-                                tooltip: 'Zerar cronômetro',
-                                onPressed: _resetTimer,
                               ),
                             ],
+                            const SizedBox(height: 8),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                AppDateUtils.formatDuration(_timerSeconds),
+                                style: TextStyle(
+                                  fontSize: 30,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 1.5,
+                                  color: _isTimerRunning
+                                      ? AppTheme.primaryBlue
+                                      : (isDark
+                                            ? Colors.white
+                                            : AppTheme.textDark),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: ElevatedButton.icon(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: _isTimerRunning
+                                          ? Colors.orange
+                                          : AppTheme.primaryBlue,
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 6,
+                                      ),
+                                    ),
+                                    icon: Icon(
+                                      _isTimerRunning
+                                          ? Icons.pause
+                                          : Icons.play_arrow,
+                                      size: 18,
+                                    ),
+                                    label: Text(
+                                      _isTimerRunning
+                                          ? 'Pausar'
+                                          : (_timerSeconds > 0
+                                                ? 'Continuar'
+                                                : 'Iniciar Campo'),
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    onPressed: _toggleTimer,
+                                  ),
+                                ),
+                                if (_timerSeconds > 0) ...[
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: AppTheme.successGreen,
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 6,
+                                        ),
+                                      ),
+                                      icon: const Icon(Icons.check, size: 16),
+                                      label: const Text(
+                                        'Salvar',
+                                        style: TextStyle(fontSize: 12),
+                                      ),
+                                      onPressed: _saveTimerActivity,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.refresh, size: 18),
+                                    tooltip: 'Zerar cronômetro',
+                                    onPressed: _resetTimer,
+                                  ),
+                                ],
+                              ],
+                            ),
                           ],
-                        ),
-                      ],
+                        );
+                      },
                     ),
                   ),
                 ),

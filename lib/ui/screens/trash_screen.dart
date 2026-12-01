@@ -5,6 +5,7 @@ import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
 import '../providers.dart';
 import '../widgets/person_deletion_dialog.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 
 class TrashScreen extends ConsumerStatefulWidget {
   const TrashScreen({super.key});
@@ -34,7 +35,9 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Registros Excluídos (Lixeira)')),
+      appBar: AppBar(
+        title: const AdaptiveAppBarTitle('Registros Excluídos (Lixeira)'),
+      ),
       body: FutureBuilder<List<Map<String, dynamic>>>(
         future: _deletedItemsFuture,
         builder: (context, snapshot) {
@@ -45,9 +48,10 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
           final items = snapshot.data!;
           if (items.isEmpty) {
             return Center(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(24),
                 child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(

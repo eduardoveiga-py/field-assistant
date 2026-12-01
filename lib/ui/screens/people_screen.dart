@@ -23,6 +23,7 @@ import '../widgets/screen_hero_accent_band.dart';
 import '../widgets/add_person_dialog.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/person_deletion_dialog.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 import '../../inbox/email_html_sanitizer.dart';
 
 export '../widgets/add_person_dialog.dart';
@@ -494,7 +495,7 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Pessoas e Contatos'),
+        title: const AdaptiveAppBarTitle('Pessoas e Contatos'),
         bottom: ScreenHeroAccentBand.people(),
         actions: [
           IconButton(
@@ -536,29 +537,9 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
                   horizontal: 16,
                   vertical: 8,
                 ),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.location_on,
-                      size: 18,
-                      color: AppTheme.primaryBlue,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Visualize todos os contatos no mapa do território',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: isDark
-                              ? const Color(0xFF93C5FD)
-                              : AppTheme.primaryBlue,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    TextButton.icon(
+                child: LayoutBuilder(
+                  builder: (context, bannerConstraints) {
+                    final openMapButton = TextButton.icon(
                       icon: const Icon(Icons.map, size: 16),
                       label: const Text(
                         'Abrir Mapa',
@@ -575,8 +556,61 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
                           ),
                         );
                       },
-                    ),
-                  ],
+                    );
+                    final bannerTitle = Text(
+                      'Visualize todos os contatos no mapa do território',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: isDark
+                            ? const Color(0xFF93C5FD)
+                            : AppTheme.primaryBlue,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    );
+                    final stackBanner =
+                        bannerConstraints.maxWidth < 330 ||
+                        MediaQuery.textScalerOf(context).scale(13) >= 18;
+                    if (stackBanner) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.location_on,
+                                size: 18,
+                                color: AppTheme.primaryBlue,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(child: bannerTitle),
+                            ],
+                          ),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: openMapButton,
+                            ),
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        const Icon(
+                          Icons.location_on,
+                          size: 18,
+                          color: AppTheme.primaryBlue,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(child: bannerTitle),
+                        const SizedBox(width: 8),
+                        FittedBox(fit: BoxFit.scaleDown, child: openMapButton),
+                      ],
+                    );
+                  },
                 ),
               ),
 
@@ -816,9 +850,10 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
 
                     if (filtered.isEmpty) {
                       return Center(
-                        child: Padding(
+                        child: SingleChildScrollView(
                           padding: const EdgeInsets.all(24),
                           child: Column(
+                            mainAxisSize: MainAxisSize.min,
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Icon(

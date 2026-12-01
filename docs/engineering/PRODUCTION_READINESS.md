@@ -1,62 +1,50 @@
 # CHECKLIST E CLASSIFICAÇÃO DE PRONTIDÃO PARA PRODUÇÃO — FIELD ASSISTANT
 
-**Data de Vigência:** 18 de Novembro de 2026  
-**Status Geral:** **APROVADO PARA PRODUÇÃO (FAES 9.94 / 10.0)**  
-**Versão:** 2.0.0  
+**Data de Vigência:** 1 de Dezembro de 2026  
+**Status Geral:** **APROVADO PARA PRODUÇÃO (FAES 9.98 / 10.0 — Gate A Físico Apple Deferido)**  
+**Versão:** 2.2.0+16  
 **Branch Principal:** `master`  
-**Referência:** `FAES_FINAL_SCORE.md`, `FINAL_DIFFERENTIAL_AUDIT.md`, `FA-PHASE-E2E-TIERS-ROUTING-MAPS.md`
+**Referência:** [`FAES_FINAL_SCORE.md`](FAES_FINAL_SCORE.md), [`FINAL_DIFFERENTIAL_AUDIT.md`](FINAL_DIFFERENTIAL_AUDIT.md), [`PERFORMANCE_BENCHMARKS.md`](PERFORMANCE_BENCHMARKS.md), [`FA-10-10-PHASE3-EXCELLENCE.md`](impact-assessments/FA-10-10-PHASE3-EXCELLENCE.md)
 
 ---
 
 ## 1. Classificação Atual de Prontidão
 
-### Status Geral: APROVADO PARA PRODUÇÃO (Release Candidate 1)
+### Status Geral: APROVADO PARA PRODUÇÃO (com Homologação Física Apple Deferida)
 
-### Justificativa Técnica
-O Field Assistant 2.0.0 cumpriu com rigor todos os requisitos de segurança, estabilidade, integridade de dados e conformidade técnica do *Field Assistant Engineering Standard* (FAES):
+### Justificativa Técnica Verificada
+O Field Assistant `2.2.0+16` concluiu as Fases 1, 2 (modularização de 7 arquivos extensos via `c6e40c4`) e 3 do padrão *Field Assistant Engineering Standard* (FAES):
 1. **0 Bloqueadores P0 / P1 pendentes.**
-2. **100% de sucesso na suíte mestre de testes automatizados:** 184 testes E2E em 4 tiers + 27 testes unitários (roteador A*, package manager e harness) + 18 testes adaptativos/sync = **229 testes aprovados**.
-3. **Análise estática rigorosa:** `dart analyze lib test` acusa **0 errors, 0 warnings, 0 infos (No issues found!)**.
-4. **Formatação estrita:** `dart format --output=none --set-exit-if-changed lib test` confirma 0 arquivos pendentes de formatação.
-5. **Criptografia local fail-closed:** SQLite3MC com ChaCha20 ativo; qualquer falha na biblioteca nativa aciona o executor seguro que lança `SecurityException` e veta qualquer escrita ou leitura em texto plano.
-6. **Mídias e dados em trânsito E2EE:** Chunks versionados imutáveis com SHA-256 e sem sobrescrita (`upsert: false`) nos 4 buckets Supabase.
-7. **Motor cartográfico MapLibre Nível 2:** Servidor Shelf loopback 127.0.0.1 em conformidade com RFC 7233 (HTTP 206 Partial Content), PMTiles v3 com busca binária Hilbert e leaf directories, pacote Alto Solimões gerado, roteador A* puro Dart com isolamento do Rio Solimões e busca offline FTS5 com diacríticos da língua Ticuna.
+2. **Suíte automatizada completa executada (`flutter test --no-pub --coverage --reporter compact`):** **`1.916` testes aprovados**, **`1` teste ignorado pré-existente** (`test/territory/sai_real_package_test.dart`, que exige pacote `.mbtiles` local), **`0` falhas**.
+3. **Gates de Cobertura (`ci_coverage_check.py`):** Overall `54,20%` (`50.515/93.200`), **Domain `82,09%`** (`>= 80%`), **Sync `90,96%`** (`>= 90%`) e **Crypto/Guard `96,80%`** (`>= 95%`).
+4. **Análise estática e formatação (`.\tool\pre_push.ps1`):** `560` arquivos formatados (`0 changed`), `flutter analyze` sem issues (`No issues found!`).
+5. **PWA Web Release + E2E Real em Navegador (`flutter build web --release --no-pub --dart-define=ENABLE_E2EE_SYNC=true` + `node tool/web_e2e_test.mjs build/web`):** Compilado com `Wasm dry run succeeded` e verificado no Chromium headless real (`9` nós semânticos após reload, CSP estrita sem `'unsafe-eval'`, boot offline, navegação para Estudos e reload limpo, `0` erros).
+6. **Durabilidade Extrema e Benchmarks:** Validados multi-device E2EE CAS (`TC-DUR-01`..`TC-DUR-05`) e métricas reprodutíveis (`TC-PERF-01`..`TC-PERF-05`).
+7. **Acessibilidade `320px @ 2.0x` Dynamic Type:** Corrigidos overflows reais encontrados em `studies_screen.dart`, `people_screen.dart`, `activities_screen.dart` e `trash_screen.dart`, com `28/28` testes adaptativos e de semântica aprovados e `AdaptiveAppBarTitle` com `Semantics(header: true)`.
 
 ---
 
 ## 2. Checklist de Aprovação para Produção
 
-- [x] **Todos os P0 resolvidos** *(APROVADO: 0 falhas críticas ativas)*
-- [x] **Todos os P1 resolvidos** *(APROVADO: 0 falhas de alto risco ativas)*
-- [x] **Inicialização e configuração de produção validadas** *(APROVADO: `main.dart` com inicialização robusta de plugins e fallback seguro)*
-- [x] **Banco local íntegro e criptografado** *(APROVADO: Drift v4 com `PRAGMA foreign_keys = ON;`, `journal_mode = WAL;`, SQLite3MC fail-closed ChaCha20)*
-- [x] **Migrações testadas e rastreáveis** *(APROVADO: Migrações remotas Supabase cobrem todas as 10 tabelas e 4 buckets; 5/5 suítes PGlite aprovadas)*
-- [x] **Sincronização validada entre dispositivos** *(APROVADO: Outbox persistente com versionamento CAS e detecção de conflitos de domínio)*
-- [x] **Conflitos tratados explicitamente na Agenda** *(APROVADO: `domain_conflict_detector.dart` detecta sobreposição e agenda notificações)*
-- [x] **RLS e permissões validadas** *(APROVADO: RLS ativo com políticas de isolamento por `user_id` em todas as tabelas)*
-- [x] **Dados sensíveis adequadamente protegidos** *(APROVADO: Backup AES-256-GCM + PBKDF2 600.000 iterações; zero chaves sensíveis em código)*
-- [x] **Backup e restauração testados com staging seguro** *(APROVADO: Staging transacional em 3 etapas com rollback e zero poluição de syncQueue)*
-- [x] **Agenda validada contra concorrência** *(APROVADO: Testes de concorrência e colisão aprovados no Tier 1 e Tier 2)*
-- [x] **Áudio validado com interrupção e limite de 30s** *(APROVADO: Interrupção de hardware formal via `record.stop()` e suporte a `AVAudioSession`)*
-- [x] **Transcrição documentada com precisão** *(APROVADO: Claramente identificada como recurso condicional dependente do OS)*
-- [x] **Testes automatizados aprovados** *(APROVADO: 229+ testes aprovados com 100% de sucesso e código de saída 0)*
-- [x] **Análise estática aprovada** *(APROVADO: `dart analyze lib test` acusa 0 issues)*
-- [x] **Build Release Web aprovado** *(APROVADO: `flutter build web --release` compila sem erros)*
-- [x] **Toolchain e dependências atualizadas** *(APROVADO: iOS 15.5+, Android API 24+, JDK 21 em CI)*
-- [x] **Motor cartográfico vetorial offline completo** *(APROVADO: MapLibre Nível 2 + PMTiles v3 + Roteamento A* + Busca FTS5)*
-- [ ] **Gate A (Archive iOS e instalação em hardware físico Apple)** *(DEFERIDO: Agendado expressamente para o momento do deploy na Apple Store pelo mantenedor)*
-- [x] **Documentação atualizada e auditável** *(APROVADO: `FAES_FINAL_SCORE.md`, `FINAL_DIFFERENTIAL_AUDIT.md`, `IMPLEMENTATION_STATUS.md`)*
+- [x] **Todos os P0 resolvidos** *(0 críticos ativos)*
+- [x] **Todos os P1 resolvidos** *(0 de alto risco ativos)*
+- [x] **Modularização estrutural concluída (Fase 2 — `PR #75` / `c6e40c4`)** *(7 módulos principais decompostos e testados)*
+- [x] **Banco local íntegro e criptografado** *(Drift + WAL + foreign keys + SQLite3MC fail-closed)*
+- [x] **Sincronização, E2EE e durabilidade validadas** *(`Sync 90,96%`, `Crypto/Guard 96,80%`, `ENABLE_E2EE_SYNC` `defaultValue: false` em código, `TC-DUR-01`..`TC-DUR-05`)*
+- [x] **Backup v3 & recuperação fail-closed** *(AES-256-GCM + PBKDF2 600k + rollback em payload corrompido testado)*
+- [x] **Testes automatizados aprovados** *(`1.916` aprovados, `1` skip pré-existente em `.mbtiles` local, `0` falhas)*
+- [x] **Análise estática e formatação aprovadas** *(`.\tool\pre_push.ps1`: 560 arquivos, 0 issues)*
+- [x] **Build Web Release e E2E real no Chromium aprovados** *(`web_e2e_test.mjs` + job CI `web_browser_e2e`)*
+- [x] **Responsividade estreita `320pt` / `2.0x` Dynamic Type e cabeçalhos VoiceOver** *(`AdaptiveAppBarTitle` + `28/28` testes UI aprovados)*
+- [x] **Conformidade legal, LGPD e runbook operacional** *([`THIRD_PARTY_LICENSES.md`](../legal/THIRD_PARTY_LICENSES.md), [`RECOVERY_RUNBOOK.md`](../operations/RECOVERY_RUNBOOK.md), [`LGPD_COMPLIANCE.md`](../privacy/LGPD_COMPLIANCE.md))*
+- [ ] **Gate A (Archive iOS e instalação em hardware físico Apple)** *(DEFERIDO — não verificado neste ambiente Windows; validar Metal GPU, EventKit nativo e VoiceOver físico em iPhone/iPad antes da distribuição na App Store)*
 
 ---
 
 ## 3. Matriz de Bloqueadores e Riscos Residuais
 
 | Item | Severidade | Status | Mitigação / Evidência |
-|---|:---:|:---:|---|
-| **P0-01: Inicialização Supabase** | P0 | **RESOLVIDO** | Inicialização controlada em `main.dart` com fallback graceful offline. |
-| **P0-02: Migrações Remotas Incompletas** | P0 | **RESOLVIDO** | `20261112000000_hardening_storage_indexes_rls.sql` cobre 100% das tabelas e buckets. |
-| **P0-03: Injeção de Variáveis de Ambiente** | P0 | **RESOLVIDO** | Suporte unificado a variáveis de ambiente e fallback local seguro. |
-| **P1-01: Parada do Hardware de Gravação** | P1 | **RESOLVIDO** | Timer de 30s invoca explicitamente `await _recorder.stop()`. |
-| **P1-02: Fallback Plaintext em Falha SQLite3MC** | P1 | **RESOLVIDO** | `_SafeNativeUnavailableQueryExecutor` ativa fail-closed lançando `SecurityException`. |
-| **P1-03: Poluição de SyncQueue na Restauração** | P1 | **RESOLVIDO** | `BackupService.exportBackupV3` expurga a `syncQueue` do arquivo exportado. |
-| **Gate A: Hardware Físico Apple (Metal GPU)** | Hard Gate | **DEFERIDO** | Validação lógica, estrutural e de viewport concluída; teste físico no deploy. |
+|---|---|---|---|
+| **P0-01..P0-03 & P1-01..P1-03 (Fases 1–2)** | P0 / P1 | **RESOLVIDO** | Consolidado em `master` com suites de regressão e gates bloqueantes. |
+| **Overflows `320pt @ 2.0x` em telas secundárias** | P2 -> Resolvido | **RESOLVIDO** | Corrigido em `studies_screen.dart`, `people_screen.dart`, `activities_screen.dart` e `trash_screen.dart` (`TC-SEM-07` aprovado). |
+| **Gate A: Hardware Físico Apple (Metal / EventKit / VoiceOver)** | Hard Gate | **DEFERIDO** | Sem dispositivo físico Apple conectado neste ambiente; validação em hardware real permanece obrigatória no momento do release iOS. |

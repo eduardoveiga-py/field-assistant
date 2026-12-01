@@ -6,6 +6,7 @@ import '../../core/app_theme.dart';
 import '../../inbox/email_contacts_manager.dart';
 import '../../inbox/email_html_sanitizer.dart';
 import '../providers.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 
 /// Tela CRUD completa de Contatos de E-mail para o Field Assistant.
 /// Suporta pesquisa em tempo real, adição, edição, exclusão e seleção rápida para composição.
@@ -227,7 +228,7 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
     final allTags = EmailContactsManager.extractAllTags(_allContacts);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Contatos de E-mail'),
+        title: const AdaptiveAppBarTitle('Contatos de E-mail'),
         actions: [
           IconButton(
             key: const Key('btn_add_contact'),

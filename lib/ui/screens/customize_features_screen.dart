@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/app_theme.dart';
 import '../../core/feature_registry.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 
 class CustomizeFeaturesScreen extends ConsumerWidget {
   const CustomizeFeaturesScreen({super.key});
@@ -10,7 +11,9 @@ class CustomizeFeaturesScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Personalizar Aplicativo')),
+      appBar: AppBar(
+        title: const AdaptiveAppBarTitle('Personalizar Aplicativo'),
+      ),
       body: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         children: [

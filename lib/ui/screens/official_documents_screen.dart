@@ -23,6 +23,7 @@ import '../widgets/official_docs/official_doc_preview_widget.dart';
 import '../widgets/official_docs/official_doc_profiles_dialog.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 
 /// Tela e workspace completo de Documentos Oficiais:
 /// Cartas de Apresentação, Cartas Gerais, Pautas e Atas de Reunião.
@@ -674,7 +675,7 @@ class _OfficialDocumentsScreenState
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Cartas, Pautas & Atas'),
+        title: const AdaptiveAppBarTitle('Cartas, Pautas & Atas'),
         actions: [
           IconButton(
             tooltip: 'Perfis, Timbres, Assinaturas e Drive JSON',

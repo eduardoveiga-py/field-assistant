@@ -11,6 +11,7 @@ import '../../dashboard/counting_rules.dart';
 import '../../reports/report_export_service.dart';
 import '../providers.dart';
 import '../widgets/managed_text_controllers.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 import 'person_detail_screen.dart';
 
 class DashboardScreen extends ConsumerStatefulWidget {
@@ -534,7 +535,7 @@ $header
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Estatísticas do Ministério'),
+        title: const AdaptiveAppBarTitle('Estatísticas do Ministério'),
         actions: [
           IconButton(
             icon: const Icon(Icons.add_task),
