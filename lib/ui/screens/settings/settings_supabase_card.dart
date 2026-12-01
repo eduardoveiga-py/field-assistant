@@ -151,9 +151,10 @@ extension _SettingsSupabaseCard on _SettingsScreenState {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            kIsWeb
+                            (kIsWeb ||
+                                    webMode == WebKeyUnlockMode.unlockedFromPin)
                                 ? (webMode == WebKeyUnlockMode.unlockedFromPin
-                                      ? 'Chave E2EE ativa na sessão e protegida por PIN PBKDF2-SHA256 no IndexedDB.'
+                                      ? 'Chave E2EE ativa na sessão e protegida por PIN legado no IndexedDB.'
                                       : 'Chave E2EE persistida no navegador via WebCrypto não-extraível no IndexedDB (sem gravar suas 24 palavras).')
                                 : 'Seus registros e mídias são cifrados no aparelho com chave BIP-39 e AES-256-GCM antes de trafegar na nuvem.',
                             style: const TextStyle(fontSize: 11),
@@ -209,23 +210,40 @@ extension _SettingsSupabaseCard on _SettingsScreenState {
                                 icon: const Icon(Icons.verified_user, size: 16),
                                 label: const Text('Verificar Status do Cofre'),
                               ),
-                              if (kIsWeb &&
-                                  webMode == WebKeyUnlockMode.unlockedFromPin)
-                                OutlinedButton.icon(
+                              if (webMode == WebKeyUnlockMode.unlockedFromPin)
+                                FilledButton.icon(
                                   onPressed: () async {
-                                    await ref
+                                    final converted = await ref
                                         .read(e2eeServiceProvider)
-                                        .lockWebSession(effectiveUserId);
-                                    if (mounted) {
+                                        .disableWebPinProtection(
+                                          effectiveUserId,
+                                        );
+                                    if (context.mounted) {
                                       _e2eeFuture = null;
                                       _updateState(() {});
+                                      if (converted) {
+                                        ref
+                                            .read(supabaseSyncServiceProvider)
+                                            .sync();
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                              const SnackBar(
+                                                content: Text(
+                                                  'PIN removido neste navegador! Basta o acesso ao Supabase para sincronizar automaticamente.',
+                                                ),
+                                                backgroundColor: Colors.green,
+                                              ),
+                                            );
+                                      }
                                     }
                                   },
                                   icon: const Icon(
-                                    Icons.lock_outline,
+                                    Icons.lock_open_rounded,
                                     size: 16,
                                   ),
-                                  label: const Text('Bloquear Sessão (PIN)'),
+                                  label: const Text(
+                                    'Manter Desbloqueado na PWA (Remover PIN)',
+                                  ),
                                 ),
                               if (kIsWeb)
                                 OutlinedButton.icon(
@@ -311,7 +329,7 @@ extension _SettingsSupabaseCard on _SettingsScreenState {
                           ),
                           const SizedBox(height: 4),
                           const Text(
-                            'Digite seu PIN de desbloqueio rápido para liberar a sincronização E2EE nesta sessão.',
+                            'Digite seu PIN legado uma última vez para liberar e ativar o acesso automático sem PIN usando apenas seu login Supabase.',
                             style: TextStyle(fontSize: 11),
                           ),
                           const SizedBox(height: 8),

@@ -109,13 +109,27 @@ class E2eeService {
   }
 
   /// Desbloqueia o cofre protegido por PIN PBKDF2-SHA256 no navegador.
+  /// Quando [persistInBrowser] é `true`, converte a chave no navegador para
+  /// persistência automática segura (`WebCrypto`) dispensando o PIN nos próximos acessos.
   Future<bool> unlockWithWebPin({
     required String ownerId,
     required String pin,
+    bool persistInBrowser = false,
   }) async {
     final effectiveId = _normalizeOwner(ownerId);
-    await keyStore.unlockWithPin(owner: effectiveId, pin: pin);
+    await keyStore.unlockWithPin(
+      owner: effectiveId,
+      pin: pin,
+      convertToPersistent: persistInBrowser,
+    );
     return true;
+  }
+
+  /// Remove a exigência de PIN de uma sessão Web já desbloqueada, persistindo
+  /// a chave automaticamente no IndexedDB via WebCrypto para os próximos acessos.
+  Future<bool> disableWebPinProtection(String ownerId) async {
+    final effectiveId = _normalizeOwner(ownerId);
+    return keyStore.convertSessionToPersistent(effectiveId);
   }
 
   /// Bloqueia apenas a sessão em RAM na Web preservando o envelope protegido no IndexedDB.

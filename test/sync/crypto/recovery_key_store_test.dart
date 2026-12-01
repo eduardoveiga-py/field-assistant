@@ -352,6 +352,129 @@ void main() {
       },
     );
 
+    test('unlockWithWebPin(persistInBrowser: true) converte cofre protegido por PIN em persistente após reload e falha fechado com PIN errado', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final webAdapter = MemoryWebKeyPersistenceAdapter(
+        pinWrapper: const WebPinKeyWrapper(iterations: 2000),
+      );
+      final keyStore = RecoveryKeyStore(webPersistence: webAdapter);
+      final e2ee = E2eeService(db: db, keyStore: keyStore);
+      final phrase = RecoveryCrypto.createPhrase();
+      final expectedBytes = await (await RecoveryCrypto.keyFromPhrase(phrase))
+          .extractBytes();
+
+      await e2ee.restoreVault('u-upgrade', phrase, webUnlockPin: 'segredo-123');
+      RecoveryKeyStore.resetForTesting();
+      final storeReloaded = RecoveryKeyStore(webPersistence: webAdapter);
+      final e2eeReloaded = E2eeService(db: db, keyStore: storeReloaded);
+      expect(await e2eeReloaded.isWebPinLocked('u-upgrade'), isTrue);
+
+      // PIN incorreto falha fechado e mantém bloqueio por PIN sem sobrescrever chave
+      await expectLater(
+        e2eeReloaded.unlockWithWebPin(
+          ownerId: 'u-upgrade',
+          pin: 'pin-errado',
+          persistInBrowser: true,
+        ),
+        throwsFormatException,
+      );
+      expect(await e2eeReloaded.isWebPinLocked('u-upgrade'), isTrue);
+
+      // PIN correto converte para persistência automática
+      await e2eeReloaded.unlockWithWebPin(
+        ownerId: 'u-upgrade',
+        pin: 'segredo-123',
+        persistInBrowser: true,
+      );
+      expect(
+        await e2eeReloaded.getWebUnlockMode('u-upgrade'),
+        WebKeyUnlockMode.persistentBrowser,
+      );
+
+      // Após novo reload simulado, chave abre automaticamente sem pedir PIN
+      RecoveryKeyStore.resetForTesting();
+      final storeAfterConvert = RecoveryKeyStore(webPersistence: webAdapter);
+      expect(await storeAfterConvert.isWebPinLocked('u-upgrade'), isFalse);
+      final autoLoaded = await storeAfterConvert.load('u-upgrade');
+      expect(autoLoaded, isNotNull);
+      expect(await autoLoaded!.extractBytes(), expectedBytes);
+    });
+
+    test('disableWebPinProtection remove PIN da sessão ativa e sobrevive ao reload', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final webAdapter = MemoryWebKeyPersistenceAdapter(
+        pinWrapper: const WebPinKeyWrapper(iterations: 2000),
+      );
+      final keyStore = RecoveryKeyStore(webPersistence: webAdapter);
+      final e2ee = E2eeService(db: db, keyStore: keyStore);
+      final phrase = RecoveryCrypto.createPhrase();
+      final expectedBytes = await (await RecoveryCrypto.keyFromPhrase(phrase))
+          .extractBytes();
+
+      await keyStore.install(
+        owner: 'u-session',
+        phrase: phrase,
+        confirmation: phrase,
+        webUnlockPin: 'pin777888',
+      );
+      expect(
+        await e2ee.getWebUnlockMode('u-session'),
+        WebKeyUnlockMode.unlockedFromPin,
+      );
+      expect(await e2ee.disableWebPinProtection('u-session'), isTrue);
+      expect(
+        await e2ee.getWebUnlockMode('u-session'),
+        WebKeyUnlockMode.persistentBrowser,
+      );
+
+      RecoveryKeyStore.resetForTesting();
+      final storeAfterReload = RecoveryKeyStore(webPersistence: webAdapter);
+      expect(await storeAfterReload.isWebPinLocked('u-session'), isFalse);
+      final loaded = await storeAfterReload.load('u-session');
+      expect(loaded, isNotNull);
+      expect(await loaded!.extractBytes(), expectedBytes);
+    });
+
+    test('restoreVerified sem webUnlockPin substitui cofre Web bloqueado por PIN após prova criptográfica', () async {
+      final webAdapter = MemoryWebKeyPersistenceAdapter(
+        pinWrapper: const WebPinKeyWrapper(iterations: 2000),
+      );
+      final keyStore = RecoveryKeyStore(webPersistence: webAdapter);
+      final phrase = RecoveryCrypto.createPhrase();
+      final key = await RecoveryCrypto.keyFromPhrase(phrase);
+      final marker = await RecoveryVaultVerifier.create(
+        root: key,
+        owner: 'u-restore-pw',
+      );
+
+      await keyStore.install(
+        owner: 'u-restore-pw',
+        phrase: phrase,
+        confirmation: phrase,
+        webUnlockPin: 'pin-antigo',
+      );
+      await keyStore.lockWebSession('u-restore-pw');
+      expect(await keyStore.isWebPinLocked('u-restore-pw'), isTrue);
+
+      await keyStore.restoreVerified(
+        owner: 'u-restore-pw',
+        phrase: phrase,
+        confirmation: phrase,
+        marker: marker,
+        expectedVaultId: marker['vaultId'] as String,
+      );
+      expect(
+        await keyStore.getWebUnlockState('u-restore-pw'),
+        WebKeyUnlockMode.persistentBrowser,
+      );
+      RecoveryKeyStore.resetForTesting();
+      final afterReload = RecoveryKeyStore(webPersistence: webAdapter);
+      expect(await afterReload.isWebPinLocked('u-restore-pw'), isFalse);
+      expect(await afterReload.load('u-restore-pw'), isNotNull);
+    });
+
     test(
       'WebPinKeyWrapper valida comprimento de chave, PIN e envelopes',
       () async {

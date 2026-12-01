@@ -101,9 +101,9 @@ class SyncStatusSummaryHeader extends ConsumerWidget {
         icon: isPinLocked ? Icons.lock_clock_outlined : Icons.vpn_key_outlined,
         iconColor: Colors.orange.shade700,
         subtitle: isPinLocked
-            ? 'Cofre E2EE bloqueado por PIN rápido neste navegador. Desbloqueie para sincronizar.'
+            ? 'Cofre com PIN legado neste navegador. Desbloqueie uma vez abaixo para sincronizar só com o Supabase.'
             : 'Chave E2EE (24 palavras) pendente neste dispositivo.',
-        chipLabel: isPinLocked ? 'Bloqueado (PIN)' : 'Chave Pendente',
+        chipLabel: isPinLocked ? 'Desbloquear PIN' : 'Chave Pendente',
         chipColor: const Color(0xFFFEF3C7),
       );
     }

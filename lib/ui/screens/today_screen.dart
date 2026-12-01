@@ -113,14 +113,14 @@ class TodayScreen extends ConsumerWidget {
               : (isE2eeReady
                     ? 'Conectado ao Supabase: ${currentUser.email ?? "Usuário autenticado"}'
                     : (isWebPinLocked
-                          ? 'Cofre E2EE bloqueado por PIN neste navegador (${currentUser.email ?? "Usuário"})'
+                          ? 'Desbloqueio único necessário (${currentUser.email ?? "Usuário"})'
                           : 'Chave E2EE pendente neste aparelho (${currentUser.email ?? "Usuário"})')));
     final statusSubtitle = currentUser == null
         ? 'Modo offline-first. Conecte sua conta e configure a chave E2EE para sincronizar na nuvem.'
         : (isE2eeReady
               ? 'Conta conectada com Criptografia de Ponta a Ponta (E2EE) desbloqueada neste dispositivo.'
               : (isWebPinLocked
-                    ? 'Digite seu PIN de desbloqueio rápido para liberar a sincronização multi-dispositivos.'
+                    ? 'Digite seu PIN legado uma última vez para manter a PWA desbloqueada apenas com seu acesso Supabase.'
                     : 'Restaure sua frase de 24 palavras para sincronizar notas, e-mails e registros entre dispositivos.'));
     final isFullyActive =
         currentUser != null && cloudSyncEnabled && isE2eeReady;
