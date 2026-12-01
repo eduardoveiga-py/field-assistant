@@ -308,9 +308,14 @@ async function run() {
     });
     page.on('requestfailed', (req) => {
       if (req.url().startsWith(origin)) {
-        localHttpFailures.push(
-          `FAILED ${req.url()}: ${req.failure()?.errorText || 'unknown'}`,
-        );
+        const reason = req.failure()?.errorText || 'unknown';
+        // Chromium cancels in-flight worker probes (Drift SharedWorker/DedicatedWorker teardown)
+        // and background ServiceWorker precache requests across page.reload() with net::ERR_ABORTED.
+        // We assert explicit HTTP 200 delivery of sqlite3.wasm, drift_worker.js and flutter_bootstrap.js
+        // via observedResponses before reload, while failing here on any real network error.
+        if (reason !== 'net::ERR_ABORTED') {
+          localHttpFailures.push(`FAILED ${req.url()}: ${reason}`);
+        }
       }
     });
 
