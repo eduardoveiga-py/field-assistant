@@ -12,6 +12,7 @@ import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 
 class ResearchScreen extends ConsumerStatefulWidget {
   const ResearchScreen({super.key});
@@ -1038,7 +1039,7 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Anotações & Pesquisas'),
+        title: const AdaptiveAppBarTitle('Anotações & Pesquisas'),
         actions: [
           IconButton(
             icon: const Icon(Icons.label_outlined),

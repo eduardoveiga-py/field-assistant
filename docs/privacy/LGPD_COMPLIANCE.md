@@ -1,10 +1,11 @@
 # Conformidade com a Lei Geral de Proteção de Dados (LGPD — Lei nº 13.709/2018)
 ## Field Assistant — Política de Privacidade, Segurança e Governança de Dados
 
-- **Versão:** 1.0.0
-- **Data:** 2026-11-17
+- **Versão:** 2.2.0+16
+- **Data:** 2026-12-01
 - **Classificação:** Documento Técnico e de Governança
-- **Aplicação:** Aplicativo móvel (iOS / iPadOS / Android / Web / Desktop) e backend Supabase
+- **Aplicação:** Aplicativo móvel (iOS / iPadOS / Android / Web PWA / Desktop) e backend Supabase
+- **Documentos Complementares:** [THIRD_PARTY_LICENSES.md](../legal/THIRD_PARTY_LICENSES.md), [RECOVERY_RUNBOOK.md](../operations/RECOVERY_RUNBOOK.md)
 
 ---
 
@@ -80,10 +81,11 @@ O aplicativo disponibiliza mecanismos nativos para atendimento imediato aos dire
 
 ---
 
-## 7. Licenciamento e Auditoria de Terceiros
+### 7. Licenciamento e Auditoria de Terceiros
 
-- O código-fonte do Field Assistant respeita integralmente as licenças dos componentes de código aberto utilizados, incluindo `enough_mail` (Mozilla Public License 2.0 — MPL-2.0, cujas alterações locais de constraints estão documentadas em `third_party/enough_mail/LOCAL_CHANGES.md`) e os motores cartográficos sob licenças permissivas (BSD-3-Clause / MIT).
+- O código-fonte do Field Assistant respeita integralmente as licenças dos componentes de código aberto utilizados, documentados em detalhes no inventário auditado em [THIRD_PARTY_LICENSES.md](../legal/THIRD_PARTY_LICENSES.md), incluindo `enough_mail` (Mozilla Public License 2.0 — MPL-2.0, `third_party/enough_mail/LOCAL_CHANGES.md`), `eas_client` (`MIT`, `third_party/eas_client/LOCAL_CHANGES.md`) e pacotes MIT/BSD/Apache-2.0.
 - Os pacotes de dados cartográficos do OpenStreetMap são distribuídos em estrita conformidade com a licença **Open Database License (ODbL)**.
+- Para e-mails e metadados extensos (`inbox_entries` > 700 KiB), o payload extenso sofre *offload* cifrado com AES-256-GCM antes do envio em nuvem, preservando proteção de ponta a ponta sem armazenamento em texto claro.
 
 ---
 

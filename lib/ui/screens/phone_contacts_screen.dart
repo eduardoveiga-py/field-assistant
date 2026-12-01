@@ -13,6 +13,7 @@ import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 import 'person_detail_screen.dart';
 
 class PhoneContactsScreen extends ConsumerStatefulWidget {
@@ -782,7 +783,7 @@ class _PhoneContactsScreenState extends ConsumerState<PhoneContactsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Telefones e Contatos'),
+        title: const AdaptiveAppBarTitle('Telefones e Contatos'),
         actions: [
           IconButton(
             icon: const Icon(Icons.picture_as_pdf),

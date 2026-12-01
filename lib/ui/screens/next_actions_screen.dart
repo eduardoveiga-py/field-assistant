@@ -5,6 +5,7 @@ import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
 import '../../database/app_database.dart';
 import '../providers.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 import 'person_detail_screen.dart';
 
 enum NextActionCategory {
@@ -149,7 +150,7 @@ class _NextActionsScreenState extends ConsumerState<NextActionsScreen>
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Próximas Ações & Retornos'),
+            title: const AdaptiveAppBarTitle('Próximas Ações & Retornos'),
             bottom: TabBar(
               controller: _tabController,
               isScrollable: true,
@@ -247,11 +248,15 @@ class _NextActionsScreenState extends ConsumerState<NextActionsScreen>
         );
       },
       loading: () => Scaffold(
-        appBar: AppBar(title: const Text('Próximas Ações & Retornos')),
+        appBar: AppBar(
+          title: const AdaptiveAppBarTitle('Próximas Ações & Retornos'),
+        ),
         body: const Center(child: CircularProgressIndicator()),
       ),
       error: (err, _) => Scaffold(
-        appBar: AppBar(title: const Text('Próximas Ações & Retornos')),
+        appBar: AppBar(
+          title: const AdaptiveAppBarTitle('Próximas Ações & Retornos'),
+        ),
         body: Center(child: Text('Erro: $err')),
       ),
     );

@@ -27,6 +27,7 @@ import '../widgets/rich_markdown_toolbar.dart';
 import '../../publications/lff_book_catalog.dart';
 import '../../dashboard/student_priority_engine.dart';
 import '../widgets/screen_hero_accent_band.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 import 'person_detail_screen.dart';
 import '../../media/person_photos_manager.dart';
 import '../../media/media_picker_helper.dart';
@@ -94,7 +95,7 @@ class _StudiesScreenState extends ConsumerState<StudiesScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Semantics(header: true, child: const Text('Estudos Bíblicos')),
+        title: const AdaptiveAppBarTitle('Estudos Bíblicos'),
         bottom: ScreenHeroAccentBand.studies(),
         actions: [
           Semantics(
@@ -537,9 +538,10 @@ class _StudiesScreenState extends ConsumerState<StudiesScreen> {
                         : (filtered.isEmpty &&
                               _viewMode != NotionViewMode.kanban)
                         ? Center(
-                            child: Padding(
+                            child: SingleChildScrollView(
                               padding: const EdgeInsets.all(24),
                               child: Column(
+                                mainAxisSize: MainAxisSize.min,
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
                                   Icon(

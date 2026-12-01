@@ -6,10 +6,16 @@ import 'package:ministerio_pessoal/database/app_database.dart';
 import 'package:ministerio_pessoal/database/repository.dart';
 import 'package:ministerio_pessoal/ui/main_navigation_shell.dart';
 import 'package:ministerio_pessoal/ui/providers.dart';
+import 'package:ministerio_pessoal/ui/screens/activities_screen.dart';
 import 'package:ministerio_pessoal/ui/screens/appointments_screen.dart';
+import 'package:ministerio_pessoal/ui/screens/connected_calendars_screen.dart';
 import 'package:ministerio_pessoal/ui/screens/contacts_map_screen.dart';
+import 'package:ministerio_pessoal/ui/screens/customize_features_screen.dart';
+import 'package:ministerio_pessoal/ui/screens/people_screen.dart';
 import 'package:ministerio_pessoal/ui/screens/settings_screen.dart';
 import 'package:ministerio_pessoal/ui/screens/studies_screen.dart';
+import 'package:ministerio_pessoal/ui/screens/trash_screen.dart';
+import 'package:ministerio_pessoal/ui/widgets/adaptive_app_bar_title.dart';
 import 'package:ministerio_pessoal/ui/widgets/appointments/appointment_detail_pane.dart';
 import 'package:ministerio_pessoal/ui/widgets/quick_voice_note_dialog.dart';
 import 'package:ministerio_pessoal/ui/widgets/studies/study_detail_pane.dart';
@@ -695,6 +701,92 @@ void main() {
           await tester.pumpWidget(const SizedBox());
           await tester.pump(const Duration(milliseconds: 50));
         } finally {
+          handle.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'TC-SEM-07: Narrow 320pt Dynamic Type (2.0x) screens expose AdaptiveAppBarTitle headers without overflow',
+      (tester) async {
+        final handle = tester.ensureSemantics();
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = AppRepository(db);
+
+        tester.view.physicalSize = const Size(320, 568);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final screens = <({Widget widget, String expectedTitle})>[
+          (widget: const StudiesScreen(), expectedTitle: 'Estudos Bíblicos'),
+          (widget: const PeopleScreen(), expectedTitle: 'Pessoas e Contatos'),
+          (
+            widget: const CustomizeFeaturesScreen(),
+            expectedTitle: 'Personalizar Aplicativo',
+          ),
+          (
+            widget: const ActivitiesScreen(),
+            expectedTitle: 'Atividades do Ministério',
+          ),
+          (
+            widget: const ConnectedCalendarsScreen(),
+            expectedTitle: 'Calendários Conectados',
+          ),
+          (
+            widget: const TrashScreen(),
+            expectedTitle: 'Registros Excluídos (Lixeira)',
+          ),
+        ];
+
+        try {
+          for (final entry in screens) {
+            await tester.pumpWidget(
+              ProviderScope(
+                overrides: [
+                  databaseProvider.overrideWithValue(db),
+                  repositoryProvider.overrideWithValue(repo),
+                ],
+                child: MediaQuery(
+                  data: const MediaQueryData(
+                    size: Size(320, 568),
+                    textScaler: TextScaler.linear(2.0),
+                  ),
+                  child: MaterialApp(home: entry.widget),
+                ),
+              ),
+            );
+            await tester.pump(const Duration(milliseconds: 200));
+
+            expect(
+              find.byType(AdaptiveAppBarTitle),
+              findsWidgets,
+              reason: 'Missing AdaptiveAppBarTitle on ${entry.expectedTitle}',
+            );
+            expect(
+              find.bySemanticsLabel(entry.expectedTitle),
+              findsWidgets,
+              reason: 'Missing semantic header on ${entry.expectedTitle}',
+            );
+            final semanticsNodes = tester.widgetList<Semantics>(
+              find.descendant(
+                of: find.byType(AdaptiveAppBarTitle).first,
+                matching: find.byType(Semantics),
+              ),
+            );
+            expect(
+              semanticsNodes.any((s) => s.properties.header == true),
+              isTrue,
+              reason:
+                  'Expected VoiceOver header: true on ${entry.expectedTitle}',
+            );
+            await tester.pumpWidget(const SizedBox());
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          await tester.pump(const Duration(milliseconds: 50));
           handle.dispose();
         }
       },

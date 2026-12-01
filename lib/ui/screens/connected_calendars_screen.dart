@@ -9,6 +9,7 @@ import '../../core/date_utils.dart';
 import '../../appointments/calendar_provider.dart';
 import '../../appointments/calendar_sync_coordinator.dart';
 import '../providers.dart';
+import '../widgets/adaptive_app_bar_title.dart';
 
 class ConnectedCalendarsScreen extends ConsumerStatefulWidget {
   const ConnectedCalendarsScreen({super.key});
@@ -402,7 +403,7 @@ class _ConnectedCalendarsScreenState
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Calendários Conectados'),
+        title: const AdaptiveAppBarTitle('Calendários Conectados'),
         actions: [
           IconButton(
             icon: _isSyncing
