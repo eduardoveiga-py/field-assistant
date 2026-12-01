@@ -353,15 +353,26 @@ async function run() {
       (label) => label === 'Estudos' || label.startsWith('Estudos\n'),
     );
     assert(clickedStudies, 'Expected Estudos tab in NavigationBar/Rail');
+    // Wait until Drift WebAssembly DB finishes opening & renders real query state
     const studiesLabels = await waitForSemanticsAndLabel(
       page,
-      ['Estudos Bíblicos', 'Iniciar novo estudo'],
-      20000,
+      ['Nenhum estudo bíblico', 'estudo correspondente', 'Novo Estudo'],
+      25000,
     );
     assert(
       !studiesLabels.join(' | ').includes('Erro crítico de armazenamento'),
       'Fatal persistence screen appeared after navigating to Estudos',
     );
+    await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+
+    // Confirm browser actually fetched flutter_bootstrap.js, sqlite3.wasm and drift_worker.js cleanly (HTTP 200)
+    const responseList = Array.from(observedResponses);
+    for (const requiredAsset of ['flutter_bootstrap.js', 'sqlite3.wasm', 'drift_worker.js']) {
+      assert(
+        responseList.some((r) => r.includes('200') && r.includes(requiredAsset)),
+        `Expected ${requiredAsset} HTTP 200 in browser responses before reload; got: ${responseList.join(', ')}`,
+      );
+    }
 
     // Reload page cleanly and confirm rehydration under strict CSP without errors
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -374,15 +385,10 @@ async function run() {
       'Hoje',
       'Estudos',
     ]);
+    await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
     assert(
       reloadedLabels.length > 0,
       'Expected populated semantics tree after reload',
-    );
-
-    // Confirm browser actually fetched sqlite3.wasm and drift worker / bootstrap cleanly
-    assert(
-      Array.from(observedResponses).some((r) => r.includes('200') && r.includes('flutter_bootstrap.js')),
-      `Expected flutter_bootstrap.js HTTP 200 in browser responses; got: ${Array.from(observedResponses).join(', ')}`,
     );
 
     assert.deepEqual(
