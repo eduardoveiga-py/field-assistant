@@ -13,6 +13,7 @@
 | `enough_mail` | `third_party/enough_mail` (v2.1.6 base) | **MPL-2.0** | Alterações locais apenas em constraints de `intl`/`xml` registradas em [LOCAL_CHANGES.md](../../third_party/enough_mail/LOCAL_CHANGES.md). |
 | `eas_client` | `third_party/eas_client` (0.1.0-alpha.3) | **MIT** | Vendored conforme [LOCAL_CHANGES.md](../../third_party/eas_client/LOCAL_CHANGES.md). |
 | `app_links` | pub.dev (`^7.2.2`) | **Apache-2.0** | Deep linking / callback auth |
+| `apple_maps_flutter` | pub.dev (`^1.4.0`) | **BSD-2-Clause** | Renderização nativa Apple Maps (`MapKit`) em iOS |
 | `archive` | pub.dev (`^4.7.1`) | **MIT** | Compactação ZIP/GZip |
 | `audio_session` | pub.dev (`^0.2.4`) | **MIT** | Sessão AVAudio / foco de áudio |
 | `audioplayers` | pub.dev (`^6.8.1`) | **MIT** | Reprodução de áudio local |
@@ -32,6 +33,8 @@
 | `flutter_widget_from_html_core` | pub.dev (`^0.17.4`) | **MIT** | Renderização HTML segura no leitor de e-mail |
 | `geolocator` | pub.dev (`^14.0.1`) | **MIT** | Localização GPS nativa & PWA |
 | `google_fonts` | pub.dev (`^9.0.0`) | **BSD-3-Clause** | Fontes tipográficas auxiliares |
+| `google_maps_flutter` | pub.dev (`^2.20.0`) | **BSD-3-Clause** | Motor Google Maps integrado (Android/iOS) com overlays locais |
+| `google_maps_flutter_web` | pub.dev (`^0.6.5`) | **BSD-3-Clause** | Integração Google Maps JavaScript API para PWA Web |
 | `google_sign_in` | pub.dev (`^7.2.0`) | **BSD-3-Clause** | OAuth Google Workspace / Gmail / Agenda |
 | `googleapis` | pub.dev (`^19.0.0`) | **BSD-3-Clause** | Clientes REST Google Drive/Calendar/Gmail |
 | `http` | pub.dev (`^1.6.0`) | **BSD-3-Clause** | Cliente HTTP multiplataforma |

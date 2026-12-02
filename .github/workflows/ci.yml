@@ -244,6 +244,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
           MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_CLIENT_ID }}
           AUTH_NATIVE_CALLBACK: ${{ vars.AUTH_NATIVE_CALLBACK }}
         run: |
@@ -262,7 +263,7 @@ jobs:
               )
 
           defines = []
-          for key in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "GOOGLE_WEB_CLIENT_ID", "MICROSOFT_CLIENT_ID"):
+          for key in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "GOOGLE_WEB_CLIENT_ID", "GOOGLE_MAPS_API_KEY", "MICROSOFT_CLIENT_ID"):
               val = os.environ.get(key, "").strip()
               if val:
                   defines.append(f"--dart-define={key}={val}")
@@ -349,6 +350,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
           MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_CLIENT_ID }}
           AUTH_NATIVE_CALLBACK: ${{ vars.AUTH_NATIVE_CALLBACK }}
         run: |
@@ -356,7 +358,7 @@ jobs:
           import os
 
           defines = []
-          for key in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "GOOGLE_WEB_CLIENT_ID", "MICROSOFT_CLIENT_ID"):
+          for key in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "GOOGLE_WEB_CLIENT_ID", "GOOGLE_MAPS_API_KEY", "MICROSOFT_CLIENT_ID"):
               val = os.environ.get(key, "").strip()
               if val:
                   defines.append(f"--dart-define={key}={val}")
@@ -382,6 +384,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
         run: |
           if [ "$IS_RELEASE_TAG" = "true" ] && [ -n "$ANDROID_KEYSTORE_PATH" ]; then export ORG_GRADLE_PROJECT_requireReleaseSigning=true; fi
           set -o pipefail
@@ -447,6 +450,7 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
           GOOGLE_IOS_CLIENT_ID: ${{ secrets.GOOGLE_IOS_CLIENT_ID }}
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
           MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_CLIENT_ID }}
           AUTH_NATIVE_CALLBACK: ${{ vars.AUTH_NATIVE_CALLBACK }}
         run: |
@@ -454,18 +458,28 @@ jobs:
           import os
           from pathlib import Path
 
+          plist = Path("ios/Runner/Info.plist")
+          text = plist.read_text(encoding="utf-8")
+          plist_changed = False
+
           ios_client = os.environ.get("GOOGLE_IOS_CLIENT_ID", "").strip()
           if ios_client:
-              plist = Path("ios/Runner/Info.plist")
-              text = plist.read_text(encoding="utf-8")
               prefix = ios_client.removesuffix(".apps.googleusercontent.com")
               full_id = f"{prefix}.apps.googleusercontent.com"
               text = text.replace("YOUR_GOOGLE_IOS_CLIENT_ID.apps.googleusercontent.com", full_id)
               text = text.replace("com.googleusercontent.apps.YOUR_GOOGLE_IOS_CLIENT_ID", f"com.googleusercontent.apps.{prefix}")
+              plist_changed = True
+
+          gmaps_key = os.environ.get("GOOGLE_MAPS_API_KEY", "").strip()
+          if gmaps_key:
+              text = text.replace("YOUR_GOOGLE_MAPS_API_KEY", gmaps_key)
+              plist_changed = True
+
+          if plist_changed:
               plist.write_text(text, encoding="utf-8")
 
           defines = []
-          for key in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "GOOGLE_WEB_CLIENT_ID", "MICROSOFT_CLIENT_ID"):
+          for key in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "GOOGLE_WEB_CLIENT_ID", "GOOGLE_MAPS_API_KEY", "MICROSOFT_CLIENT_ID"):
               val = os.environ.get(key, "").strip()
               if val:
                   defines.append(f"--dart-define={key}={val}")

@@ -26,6 +26,9 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        val gmapsApiKey = System.getenv("GOOGLE_MAPS_API_KEY")
+            ?: (project.findProperty("GOOGLE_MAPS_API_KEY") as String? ?: "")
+        manifestPlaceholders["GOOGLE_MAPS_API_KEY"] = gmapsApiKey
     }
 
     val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH") ?: "release-keystore.jks"

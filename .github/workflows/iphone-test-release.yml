@@ -46,22 +46,31 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
           GOOGLE_IOS_CLIENT_ID: ${{ secrets.GOOGLE_IOS_CLIENT_ID }}
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import os
           from pathlib import Path
+          plist = Path('ios/Runner/Info.plist')
+          text = plist.read_text(encoding='utf-8')
+          changed = False
           ios_client = os.environ.get('GOOGLE_IOS_CLIENT_ID', '').strip()
           if ios_client:
-              plist = Path('ios/Runner/Info.plist')
-              text = plist.read_text(encoding='utf-8')
               prefix = ios_client.removesuffix('.apps.googleusercontent.com')
               text = text.replace('YOUR_GOOGLE_IOS_CLIENT_ID.apps.googleusercontent.com', prefix + '.apps.googleusercontent.com')
               text = text.replace('com.googleusercontent.apps.YOUR_GOOGLE_IOS_CLIENT_ID', 'com.googleusercontent.apps.' + prefix)
+              changed = True
+          gmaps_key = os.environ.get('GOOGLE_MAPS_API_KEY', '').strip()
+          if gmaps_key:
+              text = text.replace('YOUR_GOOGLE_MAPS_API_KEY', gmaps_key)
+              changed = True
+          if changed:
               plist.write_text(text, encoding='utf-8')
           PY
           args=("--dart-define=SUPABASE_URL=$SUPABASE_URL" "--dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY" "--dart-define=AUTH_NATIVE_CALLBACK=false" "--dart-define=ENABLE_E2EE_SYNC=true")
           if [ -n "${GOOGLE_WEB_CLIENT_ID:-}" ]; then args+=("--dart-define=GOOGLE_WEB_CLIENT_ID=$GOOGLE_WEB_CLIENT_ID"); fi
+          if [ -n "${GOOGLE_MAPS_API_KEY:-}" ]; then args+=("--dart-define=GOOGLE_MAPS_API_KEY=$GOOGLE_MAPS_API_KEY"); fi
           flutter build ios --no-codesign --release "${args[@]}"
           mkdir -p dist-ios/Payload
           cp -R build/ios/iphoneos/Runner.app dist-ios/Payload/

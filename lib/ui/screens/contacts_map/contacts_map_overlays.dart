@@ -79,136 +79,294 @@ extension _ContactsMapOverlays on _ContactsMapScreenState {
     required PersonEntry? highlightPerson,
     required double centerLat,
     required double centerLng,
+    int pinOverlayCount = 0,
   }) {
-    return [
-      if (_highlightPersonId == null &&
-          _gpsStartupBanner != null &&
-          _userGpsLocation == null)
-        Positioned(
-          top: 12,
-          left: 12,
-          right: 76,
-          child: Align(
-            alignment: Alignment.topLeft,
-            child: Material(
-              key: const Key('banner_map_gps_activation'),
-              elevation: 3,
-              borderRadius: BorderRadius.circular(12),
-              color: isDark
-                  ? const Color(0xFF1E293B).withValues(alpha: 0.94)
-                  : Colors.white.withValues(alpha: 0.95),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.gps_not_fixed,
-                      size: 16,
-                      color: Colors.orange.shade700,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        _gpsStartupBanner!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    TextButton(
-                      key: const Key('btn_activate_map_gps_banner'),
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        minimumSize: const Size(0, 28),
-                      ),
-                      onPressed: _isLocatingUser
-                          ? null
-                          : () => _locateUserWithFeedback(context),
-                      child: Text(
-                        _isLocatingUser ? 'Buscando...' : 'Ativar GPS',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () => _updateState(() => _gpsStartupBanner = null),
-                      child: const Padding(
-                        padding: EdgeInsets.all(4),
-                        child: Icon(Icons.close, size: 15),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
+    final showGpsBanner =
+        _highlightPersonId == null &&
+        _gpsStartupBanner != null &&
+        _userGpsLocation == null;
+    final showHighlightBanner =
+        _highlightPersonId != null && highlightPerson != null;
+    final showActiveNativePill =
+        _activeNativeProvider != NativeMapProviderKind.none;
+    final showFallbackNotice =
+        _enginePreference.isNativeDeviceMode &&
+        _nativeFallbackReason != null &&
+        !showActiveNativePill;
 
-      if (_highlightPersonId != null && highlightPerson != null)
-        Positioned(
-          top: 12,
-          left: 12,
-          child: Material(
-            elevation: 4,
-            borderRadius: BorderRadius.circular(20),
-            color: isDark ? const Color(0xFF1E293B) : Colors.white,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(20),
-              onTap: () {
-                _updateState(() {
-                  _activeCenterLat ??= centerLat;
-                  _activeCenterLng ??= centerLng;
-                  _highlightPersonId = null;
-                });
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: const Color(0xFFF59E0B),
-                    width: 1.5,
+    if (!showGpsBanner &&
+        !showHighlightBanner &&
+        !showActiveNativePill &&
+        !showFallbackNotice) {
+      return const [];
+    }
+
+    return [
+      Positioned(
+        top: 12,
+        left: 12,
+        right: 76,
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (showGpsBanner)
+                Material(
+                  key: const Key('banner_map_gps_activation'),
+                  elevation: 3,
+                  borderRadius: BorderRadius.circular(12),
+                  color: isDark
+                      ? const Color(0xFF1E293B).withValues(alpha: 0.94)
+                      : Colors.white.withValues(alpha: 0.95),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.gps_not_fixed,
+                          size: 16,
+                          color: Colors.orange.shade700,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            _gpsStartupBanner!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        TextButton(
+                          key: const Key('btn_activate_map_gps_banner'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            minimumSize: const Size(0, 28),
+                          ),
+                          onPressed: _isLocatingUser
+                              ? null
+                              : () => _locateUserWithFeedback(context),
+                          child: Text(
+                            _isLocatingUser ? 'Buscando...' : 'Ativar GPS',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () =>
+                              _updateState(() => _gpsStartupBanner = null),
+                          child: const Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Icon(Icons.close, size: 15),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.star, color: Color(0xFFD97706), size: 16),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Destacado: ${highlightPerson.name.split(' ').first}',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
+              if (showActiveNativePill) ...[
+                if (showGpsBanner) const SizedBox(height: 6),
+                Material(
+                  key: const ValueKey('banner_active_native_map'),
+                  elevation: 3,
+                  borderRadius: BorderRadius.circular(20),
+                  color: isDark
+                      ? const Color(0xFF1E293B).withValues(alpha: 0.94)
+                      : Colors.white.withValues(alpha: 0.95),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.public,
+                          size: 15,
+                          color: AppTheme.primaryBlue,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            '${_activeNativeProvider == NativeMapProviderKind.appleMaps ? "Apple Maps" : "Google Maps"} • $pinOverlayCount marcações',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        InkWell(
+                          key: const ValueKey('btn_banner_switch_offline_map'),
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () {
+                            _updateState(() {
+                              _enginePreference = MapEnginePreference.auto;
+                              _configureMapEngine(disposePrevious: true);
+                            });
+                            unawaited(
+                              _persistEnginePreference(
+                                MapEnginePreference.auto,
+                              ),
+                            );
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.accentTeal.withValues(
+                                alpha: 0.14,
+                              ),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Text(
+                              'Offline',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: AppTheme.accentTeal,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              if (showFallbackNotice) ...[
+                if (showGpsBanner) const SizedBox(height: 6),
+                Material(
+                  key: const ValueKey('banner_native_map_fallback_notice'),
+                  elevation: 3,
+                  borderRadius: BorderRadius.circular(12),
+                  color: Colors.amber.shade50,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.info_outline,
+                          size: 16,
+                          color: Colors.amber.shade900,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            _nativeFallbackReason!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: Colors.amber.shade900,
+                            ),
+                          ),
+                        ),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () {
+                            _updateState(() {
+                              _enginePreference = MapEnginePreference.auto;
+                              _configureMapEngine(disposePrevious: true);
+                            });
+                            unawaited(
+                              _persistEnginePreference(
+                                MapEnginePreference.auto,
+                              ),
+                            );
+                          },
+                          child: const Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Icon(Icons.close, size: 15),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              if (showHighlightBanner) ...[
+                if (showGpsBanner || showActiveNativePill || showFallbackNotice)
+                  const SizedBox(height: 6),
+                Material(
+                  elevation: 4,
+                  borderRadius: BorderRadius.circular(20),
+                  color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () {
+                      _updateState(() {
+                        _activeCenterLat ??= centerLat;
+                        _activeCenterLng ??= centerLng;
+                        _highlightPersonId = null;
+                      });
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: const Color(0xFFF59E0B),
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.star,
+                            color: Color(0xFFD97706),
+                            size: 16,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Destacado: ${highlightPerson.name.split(' ').first}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          const Icon(
+                            Icons.close,
+                            size: 14,
+                            color: AppTheme.textMuted,
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    const Icon(
-                      Icons.close,
-                      size: 14,
-                      color: AppTheme.textMuted,
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
+              ],
+            ],
           ),
         ),
+      ),
     ];
   }
 
@@ -554,9 +712,16 @@ extension _ContactsMapOverlays on _ContactsMapScreenState {
                     color: Colors.white.withValues(alpha: 0.85),
                     borderRadius: BorderRadius.circular(4),
                   ),
-                  child: const Text(
-                    '© OpenStreetMap contributors',
-                    style: TextStyle(fontSize: 10, color: Colors.black87),
+                  child: Text(
+                    switch (_activeNativeProvider) {
+                      NativeMapProviderKind.appleMaps =>
+                        'Apple Maps • Marcações locais',
+                      NativeMapProviderKind.googleMaps =>
+                        'Google Maps • Marcações locais',
+                      NativeMapProviderKind.none =>
+                        '© OpenStreetMap contributors',
+                    },
+                    style: const TextStyle(fontSize: 10, color: Colors.black87),
                   ),
                 ),
                 if (contacts.length > geoContacts.length) ...[

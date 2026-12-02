@@ -32,9 +32,11 @@ import 'download_maps_screen.dart';
 import '../widgets/map/dynamic_tile_layer.dart';
 import '../widgets/map/map_layer_and_engine_sheet.dart';
 import '../widgets/map/maplibre_vector_map_view.dart';
+import '../widgets/map/native_platform_territory_map.dart';
 import '../../territory/map_engine_adapter.dart';
 import '../../territory/map_engine/map_engine_selector.dart';
 import '../../territory/map_engine/maplibre_native_adapter.dart';
+import '../../territory/map_engine/territory_map_overlay_model.dart';
 import '../../territory/geocoding/offline_geocoding_service.dart';
 import '../../territory/routing/offline_routing_engine.dart';
 import '../../territory/routing/external_navigation_launcher.dart';
@@ -126,6 +128,10 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
   late MapEngineAdapter _mapEngineAdapter;
   bool _ownsMapEngineAdapter = false;
   late MapEnginePreference _enginePreference;
+  NativeMapProviderKind _activeNativeProvider = NativeMapProviderKind.none;
+  String? _nativeFallbackReason;
+  final NativePlatformMapController _nativeMapController =
+      NativePlatformMapController();
   String? _activeVectorPackageId;
   OfflineMapFormat _activeVectorPackageFormat = OfflineMapFormat.pmtiles;
   OfflineRoutingEngine? _verifiedRegionalRoutingEngine;
@@ -133,6 +139,12 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
   bool get _hasVerifiedRegionalRoutingGraph =>
       _verifiedRegionalRoutingEngine != null &&
       _verifiedRegionalRoutingEngine!.nodes.isNotEmpty;
+
+  String get _activeDisplayEngineName => switch (_activeNativeProvider) {
+    NativeMapProviderKind.appleMaps => 'Apple Maps (iOS Nativo)',
+    NativeMapProviderKind.googleMaps => 'Google Maps Integrado',
+    NativeMapProviderKind.none => _mapEngineAdapter.engineName,
+  };
 
   void _configureMapEngine({required bool disposePrevious}) {
     final selection = MapEngineSelector.resolve(
@@ -146,19 +158,63 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
     _ownsMapEngineAdapter = selection.ownsAdapter;
     _activeVectorPackageId = selection.activePackageId;
     _activeVectorPackageFormat = selection.activePackageFormat;
+    _activeNativeProvider = selection.nativeProvider;
+    _nativeFallbackReason = selection.nativeFallbackReason;
 
     _mapEngineAdapter.initialize().then((_) {
       if (mounted) {
+        final targetLat = _activeCenterLat ?? GeolocationHelper.defaultLat;
+        final targetLng = _activeCenterLng ?? GeolocationHelper.defaultLng;
+        final targetBearing = _rotationNotifier.value * (180.0 / math.pi);
         _mapEngineAdapter.moveCamera(
           MapViewportState(
-            latitude: _activeCenterLat ?? GeolocationHelper.defaultLat,
-            longitude: _activeCenterLng ?? GeolocationHelper.defaultLng,
+            latitude: targetLat,
+            longitude: targetLng,
             zoom: _zoom.toDouble(),
-            bearingDegrees: _rotationNotifier.value * (180.0 / math.pi),
+            bearingDegrees: targetBearing,
           ),
         );
+        if (_activeNativeProvider != NativeMapProviderKind.none) {
+          unawaited(
+            _nativeMapController.moveCamera(
+              targetLat,
+              targetLng,
+              zoom: _zoom.toDouble(),
+              bearing: targetBearing,
+            ),
+          );
+        }
       }
     });
+  }
+
+  Future<void> _loadSavedEnginePreference() async {
+    try {
+      final db = ref.read(databaseProvider);
+      final saved = await MapEngineSelector.loadSavedPreference(db);
+      if (!mounted || saved == _enginePreference) return;
+      _updateState(() {
+        _enginePreference = saved;
+        _configureMapEngine(disposePrevious: true);
+      });
+    } catch (e, st) {
+      AppLogger.debug(
+        'Não foi possível restaurar preferência salva de mapa: $e',
+        st,
+      );
+    }
+  }
+
+  Future<void> _persistEnginePreference(MapEnginePreference pref) async {
+    try {
+      await MapEngineSelector.savePreference(ref.read(databaseProvider), pref);
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha ao persistir motor de mapa escolhido (${pref.name})',
+        e,
+        st,
+      );
+    }
   }
 
   void _handleTilesRevisionChanged() {
@@ -187,6 +243,10 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
     _verifiedRegionalRoutingEngine = widget.verifiedRegionalRoutingEngine;
     _enginePreference = widget.initialEnginePreference;
     _configureMapEngine(disposePrevious: false);
+    if (widget.mapEngineAdapter == null &&
+        widget.initialEnginePreference == MapEnginePreference.auto) {
+      unawaited(_loadSavedEnginePreference());
+    }
     MBTilesService.instance.tilesRevision.addListener(
       _handleTilesRevisionChanged,
     );
@@ -868,6 +928,9 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
                             child: Row(
                               children: [
                                 OutlinedButton.icon(
+                                  key: const ValueKey(
+                                    'btn_contacts_map_engine_picker',
+                                  ),
                                   style: OutlinedButton.styleFrom(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 10,
@@ -875,15 +938,23 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
                                     ),
                                     minimumSize: const Size(36, 36),
                                   ),
-                                  icon: const Icon(Icons.public, size: 16),
-                                  label: const Text(
-                                    'Mapa Padrão',
-                                    style: TextStyle(fontSize: 12),
+                                  icon: Icon(
+                                    _activeNativeProvider !=
+                                            NativeMapProviderKind.none
+                                        ? Icons.map
+                                        : Icons.layers_outlined,
+                                    size: 16,
                                   ),
-                                  onPressed: () => _openStandardGoogleMaps(
-                                    filtered,
-                                    landmarks,
-                                  ),
+                                  label: Text(switch (_activeNativeProvider) {
+                                    NativeMapProviderKind.appleMaps =>
+                                      'Apple Maps',
+                                    NativeMapProviderKind.googleMaps =>
+                                      'Google Maps',
+                                    NativeMapProviderKind.none =>
+                                      'Motor do Mapa',
+                                  }, style: const TextStyle(fontSize: 12)),
+                                  onPressed: () =>
+                                      _showMapLayerStylesModal(context),
                                 ),
                                 const SizedBox(width: 6),
                                 if (filtered.isNotEmpty)

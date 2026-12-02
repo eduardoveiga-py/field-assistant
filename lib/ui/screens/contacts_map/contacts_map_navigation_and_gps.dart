@@ -346,14 +346,25 @@ extension _ContactsMapNavigationAndGps on _ContactsMapScreenState {
       }
     });
     try {
+      final bearing = _rotationNotifier.value * (180.0 / math.pi);
       _mapEngineAdapter.moveCamera(
         MapViewportState(
           latitude: lat,
           longitude: lng,
           zoom: _zoom.toDouble(),
-          bearingDegrees: _rotationNotifier.value * (180.0 / math.pi),
+          bearingDegrees: bearing,
         ),
       );
+      if (_activeNativeProvider != NativeMapProviderKind.none) {
+        unawaited(
+          _nativeMapController.moveCamera(
+            lat,
+            lng,
+            zoom: _zoom.toDouble(),
+            bearing: bearing,
+          ),
+        );
+      }
     } catch (_) {}
 
     if (hasValidLayout) {
@@ -704,15 +715,17 @@ extension _ContactsMapNavigationAndGps on _ContactsMapScreenState {
     showMapLayerAndEngineSheet(
       context: context,
       currentPreference: _enginePreference,
-      activeEngineName: _mapEngineAdapter.engineName,
+      activeEngineName: _activeDisplayEngineName,
       activeVectorPackageId: _activeVectorPackageId,
       isEngineOverridden: widget.mapEngineAdapter != null,
+      nativeFallbackReason: _nativeFallbackReason,
       onPreferenceChanged: (pref) {
         if (!mounted || pref == _enginePreference) return;
         _updateState(() {
           _enginePreference = pref;
           _configureMapEngine(disposePrevious: true);
         });
+        unawaited(_persistEnginePreference(pref));
       },
       onLayerStyleChanged: (style) {
         TileCacheService.instance.setLayerStyle(style);

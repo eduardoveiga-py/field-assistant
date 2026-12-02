@@ -108,6 +108,15 @@ extension _ContactsMapCamera on _ContactsMapScreenState {
     final targetZoom = newZoom.clamp(6, 19);
     if (targetZoom == _zoom) return;
 
+    if (_activeNativeProvider != NativeMapProviderKind.none) {
+      final delta = (targetZoom - _zoom).toDouble();
+      _updateState(() {
+        _zoom = targetZoom;
+      });
+      unawaited(_nativeMapController.zoomBy(delta));
+      return;
+    }
+
     final currentMatrix = _applyPendingResizeTo(
       _transformationController.value,
     );
@@ -288,6 +297,16 @@ extension _ContactsMapCamera on _ContactsMapScreenState {
 
   void _animateResetRotationToNorth() {
     final current = _rotationNotifier.value;
+    if (_activeNativeProvider != NativeMapProviderKind.none) {
+      unawaited(
+        _nativeMapController.moveCamera(
+          _activeCenterLat ?? GeolocationHelper.defaultLat,
+          _activeCenterLng ?? GeolocationHelper.defaultLng,
+          zoom: _zoom.toDouble(),
+          bearing: 0.0,
+        ),
+      );
+    }
     if (current.abs() < 1e-4) {
       if (current != 0.0) {
         _rotationNotifier.value = 0.0;
@@ -314,8 +333,18 @@ extension _ContactsMapCamera on _ContactsMapScreenState {
 
   void _rotateBy(double deltaRadians) {
     _rotationAnimController.stop();
-    _rotationNotifier.value =
-        (_rotationNotifier.value + deltaRadians) % (2 * math.pi);
+    final nextRad = (_rotationNotifier.value + deltaRadians) % (2 * math.pi);
+    _rotationNotifier.value = nextRad;
+    if (_activeNativeProvider != NativeMapProviderKind.none) {
+      unawaited(
+        _nativeMapController.moveCamera(
+          _activeCenterLat ?? GeolocationHelper.defaultLat,
+          _activeCenterLng ?? GeolocationHelper.defaultLng,
+          zoom: _zoom.toDouble(),
+          bearing: nextRad * (180.0 / math.pi),
+        ),
+      );
+    }
   }
 
   double _calculateDistanceKm(
@@ -364,6 +393,16 @@ extension _ContactsMapCamera on _ContactsMapScreenState {
       _activeCenterLat = lat;
       _activeCenterLng = lng;
     });
+    if (_activeNativeProvider != NativeMapProviderKind.none) {
+      unawaited(
+        _nativeMapController.moveCamera(
+          lat,
+          lng,
+          zoom: _zoom.toDouble(),
+          bearing: _rotationNotifier.value * (180.0 / math.pi),
+        ),
+      );
+    }
     if (vW > 0 && vH > 0) {
       final dx = (vW / 2.0) - targetPx;
       final dy = (vH / 2.0) - targetPy;
