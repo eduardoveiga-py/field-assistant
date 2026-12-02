@@ -587,4 +587,252 @@ void main() {
       expect(att['rawBytes'], equals(dummyImageBytes));
     });
   });
+
+  group('Microsoft Device Code Flow Tests (LiveContainer / iOS)', () {
+    test(
+      'requestDeviceCode parses prompt payload and default scopes',
+      () async {
+        final mockClient = MockClient((request) async {
+          expect(request.method, equals('POST'));
+          expect(
+            request.url.toString(),
+            equals(MicrosoftOAuthService.deviceCodeEndpoint),
+          );
+          expect(request.body, contains('client_id=test_ms_client'));
+          expect(request.body, contains('offline_access'));
+          expect(request.body, contains('Mail.ReadWrite'));
+          return http.Response(
+            jsonEncode({
+              'device_code': 'dev_code_abc',
+              'user_code': 'WXYZ-1234',
+              'verification_uri': 'https://microsoft.com/devicelogin',
+              'verification_uri_complete':
+                  'https://microsoft.com/devicelogin?otc=WXYZ-1234',
+              'expires_in': 900,
+              'interval': 5,
+              'message': 'Sign in at microsoft.com/devicelogin',
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        });
+
+        final service = MicrosoftOAuthService(
+          httpClient: mockClient,
+          tokenStore: const OAuthTokenStore(),
+          clientId: 'test_ms_client',
+        );
+
+        final prompt = await service.requestDeviceCode();
+        expect(prompt.deviceCode, equals('dev_code_abc'));
+        expect(prompt.userCode, equals('WXYZ-1234'));
+        expect(
+          prompt.verificationUri,
+          equals('https://microsoft.com/devicelogin'),
+        );
+        expect(
+          prompt.browserLaunchUri.toString(),
+          equals('https://microsoft.com/devicelogin?otc=WXYZ-1234'),
+        );
+        expect(prompt.expiresInSeconds, equals(900));
+        expect(prompt.intervalSeconds, equals(5));
+      },
+    );
+
+    test('requestDeviceCode surfaces Azure public client flow guidance on unauthorized_client', () async {
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'error': 'unauthorized_client',
+            'error_description': 'AADSTS7000218: public client flows disabled',
+          }),
+          400,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final service = MicrosoftOAuthService(
+        httpClient: mockClient,
+        tokenStore: const OAuthTokenStore(),
+        clientId: 'test_ms_client',
+      );
+
+      expect(
+        () => service.requestDeviceCode(),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('Allow public client flows'),
+          ),
+        ),
+      );
+    });
+
+    test('pollDeviceCodeAuthentication handles authorization_pending, slow_down (+5s), success and /me profile', () async {
+      var tokenPollAttempt = 0;
+      final recordedWaits = <Duration>[];
+
+      final mockClient = MockClient((request) async {
+        final url = request.url.toString();
+        if (url == MicrosoftOAuthService.tokenEndpoint) {
+          tokenPollAttempt++;
+          expect(
+            request.body,
+            contains(
+              'grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code',
+            ),
+          );
+          expect(request.body, contains('device_code=dev_code_poll'));
+
+          if (tokenPollAttempt == 1) {
+            return http.Response(
+              jsonEncode({'error': 'authorization_pending'}),
+              400,
+            );
+          }
+          if (tokenPollAttempt == 2) {
+            return http.Response(jsonEncode({'error': 'slow_down'}), 400);
+          }
+          return http.Response(
+            jsonEncode({
+              'access_token': 'dc_access_token_ok',
+              'refresh_token': 'dc_refresh_token_ok',
+              'expires_in': 3600,
+              'scope': 'offline_access User.Read Mail.ReadWrite Mail.Send',
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        if (url == '${MicrosoftOAuthService.graphBaseUrl}/me') {
+          expect(
+            request.headers['Authorization'],
+            equals('Bearer dc_access_token_ok'),
+          );
+          return http.Response(
+            jsonEncode({
+              'mail': 'usuario.ipa@hotmail.com',
+              'displayName': 'Usuário Hotmail',
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        return http.Response('Not found', 404);
+      });
+
+      final service = MicrosoftOAuthService(
+        httpClient: mockClient,
+        tokenStore: const OAuthTokenStore(),
+        clientId: 'test_ms_client',
+      );
+
+      const prompt = MicrosoftDeviceCodePrompt(
+        deviceCode: 'dev_code_poll',
+        userCode: 'ABCD-5678',
+        verificationUri: 'https://microsoft.com/devicelogin',
+        expiresInSeconds: 600,
+        intervalSeconds: 3,
+      );
+
+      final res = await service.pollDeviceCodeAuthentication(
+        prompt,
+        waitFn: (d) async => recordedWaits.add(d),
+      );
+
+      expect(res, isNotNull);
+      expect(res!.email, equals('usuario.ipa@hotmail.com'));
+      expect(res.displayName, equals('Usuário Hotmail'));
+      expect(res.tokenBundle.accessToken, equals('dc_access_token_ok'));
+      expect(res.tokenBundle.refreshToken, equals('dc_refresh_token_ok'));
+      expect(tokenPollAttempt, equals(3));
+      expect(
+        recordedWaits,
+        equals(const [
+          Duration(seconds: 3),
+          Duration(seconds: 3),
+          Duration(seconds: 8),
+        ]),
+      );
+    });
+
+    test(
+      'pollDeviceCodeAuthentication returns null cleanly when cancelled',
+      () async {
+        var cancelled = false;
+        final mockClient = MockClient((request) async {
+          cancelled = true;
+          return http.Response(
+            jsonEncode({'error': 'authorization_pending'}),
+            400,
+          );
+        });
+
+        final service = MicrosoftOAuthService(
+          httpClient: mockClient,
+          tokenStore: const OAuthTokenStore(),
+          clientId: 'test_ms_client',
+        );
+
+        const prompt = MicrosoftDeviceCodePrompt(
+          deviceCode: 'dev_code_cancel',
+          userCode: 'CANC-0001',
+          verificationUri: 'https://microsoft.com/devicelogin',
+          expiresInSeconds: 300,
+          intervalSeconds: 1,
+        );
+
+        final res = await service.pollDeviceCodeAuthentication(
+          prompt,
+          isCancelled: () => cancelled,
+          waitFn: (_) async {},
+        );
+
+        expect(res, isNull);
+      },
+    );
+
+    test(
+      'pollDeviceCodeAuthentication throws on authorization_declined',
+      () async {
+        final mockClient = MockClient((request) async {
+          return http.Response(
+            jsonEncode({'error': 'authorization_declined'}),
+            400,
+          );
+        });
+
+        final service = MicrosoftOAuthService(
+          httpClient: mockClient,
+          tokenStore: const OAuthTokenStore(),
+          clientId: 'test_ms_client',
+        );
+
+        const prompt = MicrosoftDeviceCodePrompt(
+          deviceCode: 'dev_code_declined',
+          userCode: 'DECL-0001',
+          verificationUri: 'https://microsoft.com/devicelogin',
+          expiresInSeconds: 300,
+          intervalSeconds: 1,
+        );
+
+        expect(
+          () => service.pollDeviceCodeAuthentication(
+            prompt,
+            waitFn: (_) async {},
+          ),
+          throwsA(
+            isA<Exception>().having(
+              (e) => e.toString(),
+              'message',
+              contains('Autorização recusada'),
+            ),
+          ),
+        );
+      },
+    );
+  });
 }

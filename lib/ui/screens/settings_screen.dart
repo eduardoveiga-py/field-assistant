@@ -38,6 +38,7 @@ import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/pin_auth_dialog.dart';
 import '../widgets/e2ee_setup_dialog.dart';
+import '../widgets/microsoft_oauth_connect_dialog.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import 'auth_splash_screen.dart';
 

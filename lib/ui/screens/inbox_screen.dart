@@ -44,6 +44,7 @@ import '../widgets/email_html_frame.dart';
 import '../widgets/knowledge_item_reader_dialog.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
+import '../widgets/microsoft_oauth_connect_dialog.dart';
 import '../widgets/notion/notion_collection_views.dart';
 import '../widgets/quick_capture_sheet.dart';
 import '../widgets/rich_formatted_editing_controller.dart';

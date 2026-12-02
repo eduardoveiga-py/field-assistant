@@ -573,14 +573,24 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
     }
   }
 
-  Future<void> _connectMicrosoftOAuth(AppDatabase db) async {
+  Future<void> _connectMicrosoftOAuth(
+    AppDatabase db, {
+    String? accountEmailHint,
+  }) async {
     try {
       final service = MicrosoftOAuthService();
-      final res = await service.authenticateUser();
+      final res = await connectMicrosoftAccountWithFlow(
+        context,
+        service: service,
+        accountEmailHint: accountEmailHint,
+      );
       if (res == null) return;
 
       final existingAccounts = await EmailAccountsManager.loadAccounts(db);
-      final normalizedEmail = res.email.trim().toLowerCase();
+      final effectiveEmail = res.email.trim().isNotEmpty
+          ? res.email.trim()
+          : (accountEmailHint?.trim() ?? '');
+      final normalizedEmail = effectiveEmail.toLowerCase();
       final existing = existingAccounts
           .where(
             (a) =>
@@ -594,8 +604,10 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
         id: existing?.id ?? const Uuid().v4(),
         name: res.displayName?.isNotEmpty == true
             ? 'Outlook (${res.displayName})'
-            : (res.email.isNotEmpty ? res.email : 'Outlook / Hotmail'),
-        email: res.email,
+            : (effectiveEmail.isNotEmpty
+                  ? effectiveEmail
+                  : (existing?.name ?? 'Outlook / Hotmail')),
+        email: effectiveEmail,
         providerType: EmailProviderType.hotmail,
         incomingHost: 'graph.microsoft.com',
         incomingPort: 443,
@@ -604,7 +616,7 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
         outgoingPort: 443,
         outgoingSecurity: 'ssl',
         outgoingProtocol: 'microsoft_graph',
-        username: res.email,
+        username: effectiveEmail,
         createdAt: existing?.createdAt ?? DateTime.now(),
       );
 
@@ -613,8 +625,34 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
 
       unawaited(() async {
         try {
-          await EmailSyncCoordinator(db).syncAll();
-        } catch (_) {}
+          final syncRes = await EmailSyncCoordinator(db).syncAll();
+          if (syncRes.hasErrors && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Conta conectada, mas sincronização retornou aviso: ${syncRes.failedDetails.first}',
+                ),
+                backgroundColor: Colors.amber.shade800,
+              ),
+            );
+          }
+        } catch (e, st) {
+          AppLogger.warning(
+            'Falha na sincronização inicial pós-conexão Microsoft',
+            e,
+            st,
+          );
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Conta conectada, mas houve erro ao sincronizar: $e',
+                ),
+                backgroundColor: Colors.amber.shade800,
+              ),
+            );
+          }
+        }
       }());
 
       if (mounted) {
@@ -622,7 +660,7 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Conta Microsoft (${res.email}) conectada com sucesso!',
+              'Conta Microsoft ($effectiveEmail) conectada com sucesso!',
             ),
             backgroundColor: Colors.green,
           ),
@@ -644,7 +682,7 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
     if (acc.isGmailApi) {
       await _connectGmailOAuth(db);
     } else if (acc.isMicrosoftGraph) {
-      await _connectMicrosoftOAuth(db);
+      await _connectMicrosoftOAuth(db, accountEmailHint: acc.email);
     }
   }
 }

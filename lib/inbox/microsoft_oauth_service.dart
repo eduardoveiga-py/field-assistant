@@ -28,6 +28,30 @@ class MicrosoftAuthResult {
   });
 }
 
+/// Dados iniciais retornados pelo Microsoft Device Authorization Grant (RFC 8628).
+class MicrosoftDeviceCodePrompt {
+  final String deviceCode;
+  final String userCode;
+  final String verificationUri;
+  final String? verificationUriComplete;
+  final int expiresInSeconds;
+  final int intervalSeconds;
+  final String? message;
+
+  const MicrosoftDeviceCodePrompt({
+    required this.deviceCode,
+    required this.userCode,
+    required this.verificationUri,
+    this.verificationUriComplete,
+    this.expiresInSeconds = 900,
+    this.intervalSeconds = 5,
+    this.message,
+  });
+
+  Uri get browserLaunchUri =>
+      Uri.parse(verificationUriComplete ?? verificationUri);
+}
+
 /// Serviço de autenticação e comunicação com Microsoft Graph API v1.0 com PKCE
 class MicrosoftOAuthService {
   final http.Client _httpClient;
@@ -41,6 +65,17 @@ class MicrosoftOAuthService {
   );
 
   static const String redirectUri = 'ministeriopessoal://oauth2redirect';
+
+  /// Retorna `true` em plataformas onde esquemas customizados via Safari/navegador
+  /// externo não retornam ao aplicativo (caso do iOS/iPadOS via LiveContainer IPA
+  /// e desktop sem handler de protocolo registrado no sistema operacional).
+  static bool get prefersDeviceCodeFlowOnCurrentPlatform {
+    if (kIsWeb) return false;
+    return defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
+        defaultTargetPlatform == TargetPlatform.macOS;
+  }
 
   /// Retorna o URI de redirecionamento apropriado para a plataforma (Web ou nativo)
   static String getEffectiveRedirectUri() {
@@ -57,6 +92,8 @@ class MicrosoftOAuthService {
 
   static const String authorizationEndpoint =
       'https://login.microsoftonline.com/common/oauth2/v2.0/authorize';
+  static const String deviceCodeEndpoint =
+      'https://login.microsoftonline.com/common/oauth2/v2.0/devicecode';
   static const String tokenEndpoint =
       'https://login.microsoftonline.com/common/oauth2/v2.0/token';
   static const String graphBaseUrl = 'https://graph.microsoft.com/v1.0';
@@ -213,9 +250,171 @@ class MicrosoftOAuthService {
     }
 
     final tokenData = jsonDecode(tokenResp.body) as Map<String, dynamic>;
+    return _buildAuthResultFromTokenData(tokenData);
+  }
+
+  /// Solicita um código de dispositivo Microsoft (OAuth 2.0 Device Code Flow).
+  /// Não usa URL de redirecionamento, evitando o erro do Safari com schemes em
+  /// contêineres iOS como o LiveContainer.
+  Future<MicrosoftDeviceCodePrompt> requestDeviceCode() async {
+    if (clientId.trim().isEmpty) {
+      throw Exception(
+        'MICROSOFT_CLIENT_ID não configurado. Por favor, adicione sua credencial do Azure AD no arquivo .env ou compile com --dart-define=MICROSOFT_CLIENT_ID=seu_client_id.',
+      );
+    }
+
+    final resp = await _httpClient.post(
+      Uri.parse(deviceCodeEndpoint),
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: {'client_id': clientId, 'scope': defaultScopes.join(' ')},
+    );
+
+    if (resp.statusCode != 200) {
+      String detail = resp.body;
+      String? errorCode;
+      try {
+        final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+        errorCode = decoded['error']?.toString();
+        detail = decoded['error_description']?.toString() ?? detail;
+      } catch (_) {}
+
+      final lower = '${errorCode ?? ''} $detail'.toLowerCase();
+      if (lower.contains('unauthorized_client') ||
+          lower.contains('aadsts70002') ||
+          lower.contains('public client')) {
+        throw Exception(
+          'O aplicativo Microsoft precisa habilitar "Allow public client flows" = Yes no Microsoft Entra / Azure Portal (Autenticação → Configurações avançadas). Detalhe: $detail',
+        );
+      }
+      throw Exception(
+        'Falha ao iniciar código de dispositivo Microsoft (HTTP ${resp.statusCode}): $detail',
+      );
+    }
+
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final deviceCode = (data['device_code'] as String? ?? '').trim();
+    final userCode = (data['user_code'] as String? ?? '').trim();
+    final verificationUri = (data['verification_uri'] as String? ?? '').trim();
+    if (deviceCode.isEmpty || userCode.isEmpty || verificationUri.isEmpty) {
+      throw Exception(
+        'Resposta incompleta da Microsoft ao gerar código de dispositivo.',
+      );
+    }
+
+    return MicrosoftDeviceCodePrompt(
+      deviceCode: deviceCode,
+      userCode: userCode,
+      verificationUri: verificationUri,
+      verificationUriComplete: (data['verification_uri_complete'] as String?)
+          ?.trim(),
+      expiresInSeconds: (data['expires_in'] as num?)?.toInt() ?? 900,
+      intervalSeconds: (data['interval'] as num?)?.toInt() ?? 5,
+      message: (data['message'] as String?)?.trim(),
+    );
+  }
+
+  /// Aguarda o usuário concluir a autorização no navegador via Device Code Flow.
+  /// Retorna `null` caso [isCancelled] retorne `true` antes ou durante a espera.
+  Future<MicrosoftAuthResult?> pollDeviceCodeAuthentication(
+    MicrosoftDeviceCodePrompt prompt, {
+    bool Function()? isCancelled,
+    Future<void> Function(Duration)? waitFn,
+  }) async {
+    if (clientId.trim().isEmpty) {
+      throw Exception('MICROSOFT_CLIENT_ID não configurado.');
+    }
+
+    final deadline = DateTime.now().add(
+      Duration(
+        seconds: prompt.expiresInSeconds > 0 ? prompt.expiresInSeconds : 900,
+      ),
+    );
+    var interval = Duration(
+      seconds: prompt.intervalSeconds > 0 ? prompt.intervalSeconds : 5,
+    );
+
+    Future<bool> waitWithCancelCheck(Duration delay) async {
+      if (isCancelled?.call() == true) return false;
+      if (waitFn != null) {
+        await waitFn(delay);
+        return isCancelled?.call() != true;
+      }
+      const step = Duration(milliseconds: 250);
+      var remaining = delay;
+      while (remaining > Duration.zero) {
+        if (isCancelled?.call() == true) return false;
+        final chunk = remaining > step ? step : remaining;
+        await Future<void>.delayed(chunk);
+        remaining -= chunk;
+      }
+      return isCancelled?.call() != true;
+    }
+
+    while (DateTime.now().isBefore(deadline)) {
+      final shouldContinue = await waitWithCancelCheck(interval);
+      if (!shouldContinue) return null;
+
+      final resp = await _httpClient.post(
+        Uri.parse(tokenEndpoint),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: {
+          'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+          'client_id': clientId,
+          'device_code': prompt.deviceCode,
+        },
+      );
+
+      if (resp.statusCode == 200) {
+        final tokenData = jsonDecode(resp.body) as Map<String, dynamic>;
+        return _buildAuthResultFromTokenData(tokenData);
+      }
+
+      String errorCode = '';
+      String errorDescription = resp.body;
+      try {
+        final errData = jsonDecode(resp.body) as Map<String, dynamic>;
+        errorCode = (errData['error'] as String? ?? '').trim();
+        errorDescription =
+            (errData['error_description'] as String? ?? errorDescription)
+                .trim();
+      } catch (_) {}
+
+      if (errorCode == 'authorization_pending') {
+        continue;
+      }
+      if (errorCode == 'slow_down') {
+        interval += const Duration(seconds: 5);
+        continue;
+      }
+      if (errorCode == 'authorization_declined') {
+        throw Exception('Autorização recusada na conta Microsoft.');
+      }
+      if (errorCode == 'expired_token') {
+        throw TimeoutException(
+          'O código de verificação Microsoft expirou. Gere um novo código e tente novamente.',
+        );
+      }
+      if (errorCode == 'bad_verification_code') {
+        throw Exception(
+          'Código de dispositivo Microsoft inválido ou não reconhecido.',
+        );
+      }
+      throw Exception(
+        'Erro ao autenticar conta Microsoft (HTTP ${resp.statusCode}): $errorDescription',
+      );
+    }
+
+    throw TimeoutException(
+      'Tempo limite esgotado aguardando confirmação do código Microsoft.',
+    );
+  }
+
+  Future<MicrosoftAuthResult> _buildAuthResultFromTokenData(
+    Map<String, dynamic> tokenData,
+  ) async {
     final accessToken = tokenData['access_token'] as String;
     final refreshToken = tokenData['refresh_token'] as String?;
-    final expiresIn = tokenData['expires_in'] as int? ?? 3600;
+    final expiresIn = (tokenData['expires_in'] as num?)?.toInt() ?? 3600;
     final expiresAt = DateTime.now().add(Duration(seconds: expiresIn));
     final scopesReturned =
         (tokenData['scope'] as String?)?.split(' ') ?? defaultScopes;
@@ -247,7 +446,13 @@ class MicrosoftOAuthService {
             '';
         displayName = profileData['displayName'] as String?;
       }
-    } catch (_) {}
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha ao consultar perfil /me do Microsoft Graph após login',
+        e,
+        st,
+      );
+    }
 
     return MicrosoftAuthResult(
       email: email,
@@ -301,46 +506,7 @@ class MicrosoftOAuthService {
       }
 
       final tokenData = jsonDecode(tokenResp.body) as Map<String, dynamic>;
-      final accessToken = tokenData['access_token'] as String;
-      final refreshToken = tokenData['refresh_token'] as String?;
-      final expiresIn = tokenData['expires_in'] as int? ?? 3600;
-      final expiresAt = DateTime.now().add(Duration(seconds: expiresIn));
-      final scopesReturned =
-          (tokenData['scope'] as String?)?.split(' ') ?? defaultScopes;
-
-      final tokenBundle = OAuthTokenBundle(
-        accessToken: accessToken,
-        refreshToken: refreshToken,
-        expiresAt: expiresAt,
-        scopes: scopesReturned,
-      );
-
-      String email = '';
-      String? displayName;
-      try {
-        final profileResp = await _httpClient.get(
-          Uri.parse('$graphBaseUrl/me'),
-          headers: {
-            'Authorization': 'Bearer $accessToken',
-            'Accept': 'application/json',
-          },
-        );
-        if (profileResp.statusCode == 200) {
-          final profileData =
-              jsonDecode(profileResp.body) as Map<String, dynamic>;
-          email =
-              (profileData['mail'] as String?)?.trim() ??
-              (profileData['userPrincipalName'] as String?)?.trim() ??
-              '';
-          displayName = profileData['displayName'] as String?;
-        }
-      } catch (_) {}
-
-      return MicrosoftAuthResult(
-        email: email,
-        displayName: displayName,
-        tokenBundle: tokenBundle,
-      );
+      return await _buildAuthResultFromTokenData(tokenData);
     } finally {
       await _tokenStore.clearPendingWebAuth();
       cleanWebUrlQuery();
