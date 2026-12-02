@@ -1,7 +1,9 @@
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:drift/drift.dart' as drift;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 
 import '../../database/app_database.dart';
 import '../../ui/widgets/map/maplibre_vector_map_view.dart';
@@ -9,17 +11,32 @@ import '../map_engine_adapter.dart';
 import '../mbtiles/mbtiles_backend.dart';
 import '../mbtiles/mbtiles_service.dart';
 import '../sector_manager.dart';
+import 'google_maps_config.dart';
 import 'map_asset_manager.dart';
 import 'maplibre_native_adapter.dart';
 import 'offline_tile_server.dart';
 import 'raster_fallback_adapter.dart';
 
-/// Preferência de seleção do motor cartográfico na tela do mapa (FA-MAP-01/02).
+/// Provedor nativo da plataforma quando em modo de mapa integrado do sistema.
+enum NativeMapProviderKind { none, appleMaps, googleMaps }
+
+/// Preferência de seleção do motor cartográfico na tela do mapa (FA-MAP-01/02/03).
 enum MapEnginePreference {
   /// Seleciona MapLibre Native automaticamente em plataformas suportadas quando
   /// houver um pacote vetorial (.pmtiles / .mbtiles MVT) instalado; caso contrário
-  /// utiliza o fallback raster com segurança.
+  /// utiliza o fallback raster offline com segurança.
   auto('Automático (Vetorial quando disponível)'),
+
+  /// Utiliza o provedor cartográfico padrão do dispositivo (Apple Maps no iOS
+  /// e Google Maps integrado no Android/Web quando configurado), mantendo todas
+  /// as marcações, setores, halos e fichas locais do Field Assistant.
+  deviceDefault('Padrão do Dispositivo'),
+
+  /// Força Apple Maps nativo (`MapKit`) no iOS/iPadOS mantendo marcações e setores.
+  appleMaps('Apple Maps (iOS)'),
+
+  /// Força Google Maps integrado mantendo marcações, zonas esquecidas e setores.
+  googleMaps('Google Maps'),
 
   /// Força o uso de MapLibre Native em plataformas suportadas (iOS/Android/Web),
   /// com fallback seguro ao modo raster em desktop.
@@ -30,6 +47,11 @@ enum MapEnginePreference {
 
   final String label;
   const MapEnginePreference(this.label);
+
+  bool get isNativeDeviceMode =>
+      this == MapEnginePreference.deviceDefault ||
+      this == MapEnginePreference.appleMaps ||
+      this == MapEnginePreference.googleMaps;
 }
 
 /// Resultado da resolução de motor cartográfico para [ContactsMapScreen].
@@ -40,6 +62,17 @@ class MapEngineSelectionResult {
   final OfflineMapFormat activePackageFormat;
   final bool usesVectorEngine;
   final MapEnginePreference preference;
+  final NativeMapProviderKind nativeProvider;
+  final String? nativeFallbackReason;
+
+  bool get usesNativePlatformMap =>
+      nativeProvider != NativeMapProviderKind.none;
+
+  String get displayEngineName => switch (nativeProvider) {
+    NativeMapProviderKind.appleMaps => 'Apple Maps (iOS Nativo)',
+    NativeMapProviderKind.googleMaps => 'Google Maps Integrado',
+    NativeMapProviderKind.none => adapter.engineName,
+  };
 
   const MapEngineSelectionResult({
     required this.adapter,
@@ -48,15 +81,52 @@ class MapEngineSelectionResult {
     required this.activePackageFormat,
     required this.usesVectorEngine,
     required this.preference,
+    this.nativeProvider = NativeMapProviderKind.none,
+    this.nativeFallbackReason,
   });
 }
 
-/// Seletor determinístico de motor cartográfico que ativa [MaplibreNativeAdapter]
-/// em produção nas plataformas suportadas (iOS/Android/Web) quando há pacote
-/// vetorial instalado ou seleção explícita do usuário, preservando fallback seguro
-/// para [RasterFallbackAdapter] em desktop, testes e pacotes estritamente raster.
+/// Seletor determinístico de motor cartográfico que resolve provedores nativos
+/// (Apple Maps / Google Maps quando solicitados e suportados), [MaplibreNativeAdapter]
+/// com pacotes offline vetoriais ou fallback seguro [RasterFallbackAdapter].
 class MapEngineSelector {
   const MapEngineSelector._();
+
+  static const String preferenceStorageKey =
+      'contacts_map_engine_preference_v1';
+
+  static MapEnginePreference preferenceFromName(String? raw) {
+    final normalized = raw?.trim();
+    if (normalized == null || normalized.isEmpty) {
+      return MapEnginePreference.auto;
+    }
+    for (final value in MapEnginePreference.values) {
+      if (value.name == normalized) return value;
+    }
+    return MapEnginePreference.auto;
+  }
+
+  static Future<MapEnginePreference> loadSavedPreference(AppDatabase db) async {
+    final row = await (db.select(
+      db.appKvStore,
+    )..where((t) => t.key.equals(preferenceStorageKey))).getSingleOrNull();
+    return preferenceFromName(row?.value);
+  }
+
+  static Future<void> savePreference(
+    AppDatabase db,
+    MapEnginePreference preference,
+  ) async {
+    await db
+        .into(db.appKvStore)
+        .insertOnConflictUpdate(
+          AppKvStoreCompanion.insert(
+            key: preferenceStorageKey,
+            value: preference.name,
+            updatedAt: drift.Value(DateTime.now().toUtc()),
+          ),
+        );
+  }
 
   static MapEngineSelectionResult resolve({
     MapEngineAdapter? overrideAdapter,
@@ -65,6 +135,9 @@ class MapEngineSelector {
     List<InstalledOfflineMapPackage>? installedPackages,
     String? packagesDirectoryPath,
     MBTilesService? mbtilesService,
+    TargetPlatform? targetPlatformOverride,
+    bool? isWebOverride,
+    bool? googleMapsKeyConfiguredOverride,
   }) {
     final service = mbtilesService ?? MBTilesService.instance;
     final packages = installedPackages ?? service.installedPackages;
@@ -85,12 +158,102 @@ class MapEngineSelector {
       );
     }
 
+    if (preference.isNativeDeviceMode) {
+      final onWeb = isWebOverride ?? kIsWeb;
+      final platform = targetPlatformOverride ?? defaultTargetPlatform;
+      final appleSupported = GoogleMapsConfig.isAppleMapsSupported(
+        isWebOverride: onWeb,
+        targetPlatformOverride: platform,
+      );
+      final googlePlatformSupported =
+          GoogleMapsConfig.isGoogleMapsSupportedOnPlatform(
+            isWebOverride: onWeb,
+            targetPlatformOverride: platform,
+          );
+      final googleKeyOk =
+          googleMapsKeyConfiguredOverride ??
+          GoogleMapsConfig.isApiKeyConfiguredFor();
+
+      var resolvedNative = NativeMapProviderKind.none;
+      String? fallbackReason;
+
+      if (preference == MapEnginePreference.appleMaps) {
+        if (appleSupported) {
+          resolvedNative = NativeMapProviderKind.appleMaps;
+        } else {
+          fallbackReason = 'Apple Maps está disponível apenas em dispositivos iOS/iPadOS. Mantendo mapa offline local com todas as marcações.';
+        }
+      } else if (preference == MapEnginePreference.googleMaps) {
+        if (!googlePlatformSupported) {
+          fallbackReason = 'Google Maps integrado não possui suporte neste desktop; mantendo mapa offline local com todas as marcações.';
+        } else if (!googleKeyOk) {
+          fallbackReason = 'Chave GOOGLE_MAPS_API_KEY ausente neste build local; usando mapa offline local para evitar falhas.';
+        } else {
+          resolvedNative = NativeMapProviderKind.googleMaps;
+        }
+      } else if (preference == MapEnginePreference.deviceDefault) {
+        if (appleSupported) {
+          resolvedNative = NativeMapProviderKind.appleMaps;
+        } else if (googlePlatformSupported && googleKeyOk) {
+          resolvedNative = NativeMapProviderKind.googleMaps;
+        } else if (googlePlatformSupported && !googleKeyOk) {
+          fallbackReason = 'Mapa padrão do dispositivo aguardando GOOGLE_MAPS_API_KEY neste build; exibindo mapa offline local com suas marcações.';
+        } else {
+          fallbackReason = 'Mapa padrão nativo (iOS/Android) indisponível neste desktop; exibindo motor offline local com todas as marcações.';
+        }
+      }
+
+      if (resolvedNative != NativeMapProviderKind.none) {
+        return MapEngineSelectionResult(
+          adapter: RasterFallbackAdapter(),
+          ownsAdapter: true,
+          activePackageId: vectorPkg?.id,
+          activePackageFormat: vectorPkg?.format ?? OfflineMapFormat.pmtiles,
+          usesVectorEngine: false,
+          preference: preference,
+          nativeProvider: resolvedNative,
+        );
+      }
+
+      return _resolveOfflineAdapter(
+        service: service,
+        packages: packages,
+        vectorPkg: vectorPkg,
+        supportsNative: supportsNative,
+        preference: preference,
+        packagesDirectoryPath: packagesDirectoryPath,
+        forceVector: vectorPkg != null && supportsNative,
+        nativeFallbackReason: fallbackReason,
+      );
+    }
+
     final shouldUseVector =
         supportsNative &&
         (preference == MapEnginePreference.vectorMapLibre ||
             (preference == MapEnginePreference.auto && vectorPkg != null));
 
-    if (!shouldUseVector) {
+    return _resolveOfflineAdapter(
+      service: service,
+      packages: packages,
+      vectorPkg: vectorPkg,
+      supportsNative: supportsNative,
+      preference: preference,
+      packagesDirectoryPath: packagesDirectoryPath,
+      forceVector: shouldUseVector,
+    );
+  }
+
+  static MapEngineSelectionResult _resolveOfflineAdapter({
+    required MBTilesService service,
+    required List<InstalledOfflineMapPackage> packages,
+    required InstalledOfflineMapPackage? vectorPkg,
+    required bool supportsNative,
+    required MapEnginePreference preference,
+    required bool forceVector,
+    String? packagesDirectoryPath,
+    String? nativeFallbackReason,
+  }) {
+    if (!forceVector || !supportsNative) {
       return MapEngineSelectionResult(
         adapter: RasterFallbackAdapter(),
         ownsAdapter: true,
@@ -98,6 +261,7 @@ class MapEngineSelector {
         activePackageFormat: vectorPkg?.format ?? OfflineMapFormat.pmtiles,
         usesVectorEngine: false,
         preference: preference,
+        nativeFallbackReason: nativeFallbackReason,
       );
     }
 
@@ -139,6 +303,7 @@ class MapEngineSelector {
       activePackageFormat: vectorPkg?.format ?? OfflineMapFormat.pmtiles,
       usesVectorEngine: true,
       preference: preference,
+      nativeFallbackReason: nativeFallbackReason,
     );
   }
 

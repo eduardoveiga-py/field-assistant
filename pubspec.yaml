@@ -80,6 +80,9 @@ dependencies:
   geolocator: ^14.0.1
   shelf: ^1.4.1
   maplibre_gl: ^0.28.0
+  apple_maps_flutter: ^1.4.0
+  google_maps_flutter: ^2.20.0
+  google_maps_flutter_web: ^0.6.5
   audio_session: ^0.2.4
 
 dev_dependencies:

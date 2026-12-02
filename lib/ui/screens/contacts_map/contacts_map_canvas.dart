@@ -234,9 +234,83 @@ extension _ContactsMapCanvas on _ContactsMapScreenState {
           );
         }
 
+        final overlayModel = TerritoryMapOverlayModel.fromMapState(
+          orderedContacts: orderedContacts,
+          pinLayers: pinLayers,
+          landmarks: geoLandmarks,
+          sectors: allSectors,
+          showLandmarks: _showLandmarks,
+          highlightPersonId: _highlightPersonId,
+          selectedPersonId: _selectedPinPerson?.id,
+          selectedLandmarkId: _selectedPinLandmark?.id,
+          userGpsLocation: _userGpsLocation,
+        );
+
         return Stack(
           children: [
-            if (_mapEngineAdapter is MaplibreNativeAdapter &&
+            if (_activeNativeProvider != NativeMapProviderKind.none)
+              Positioned.fill(
+                child: NativePlatformTerritoryMap(
+                  provider: _activeNativeProvider,
+                  overlayModel: overlayModel,
+                  initialLat: effectiveCenterLat,
+                  initialLng: effectiveCenterLng,
+                  initialZoom: _zoom.toDouble(),
+                  initialBearing: _rotationNotifier.value * (180.0 / math.pi),
+                  isDarkMode: isDark,
+                  controller: _nativeMapController,
+                  onCameraChanged: (vp) {
+                    _activeCenterLat = vp.latitude;
+                    _activeCenterLng = vp.longitude;
+                    _zoom = vp.zoom.round().clamp(6, 19);
+                    _rotationNotifier.value =
+                        vp.bearingDegrees * (math.pi / 180.0);
+                  },
+                  onContactTapped: (contactId) {
+                    for (final p in orderedContacts) {
+                      if (p.id == contactId) {
+                        _updateState(() {
+                          _selectedPinPerson = p;
+                          _selectedPinLandmark = null;
+                        });
+                        break;
+                      }
+                    }
+                  },
+                  onLandmarkTapped: (landmarkId) {
+                    for (final lm in geoLandmarks) {
+                      if (lm.id == landmarkId) {
+                        _updateState(() {
+                          _selectedPinLandmark = lm;
+                          _selectedPinPerson = null;
+                        });
+                        break;
+                      }
+                    }
+                  },
+                  onEmptyMapTapped: () {
+                    if (_selectedPinPerson != null ||
+                        _selectedPinLandmark != null) {
+                      _updateState(() {
+                        _selectedPinPerson = null;
+                        _selectedPinLandmark = null;
+                      });
+                    }
+                  },
+                  onFallbackToOffline: () {
+                    _updateState(() {
+                      _enginePreference = MapEnginePreference.auto;
+                      _configureMapEngine(disposePrevious: true);
+                    });
+                    unawaited(
+                      _persistEnginePreference(MapEnginePreference.auto),
+                    );
+                  },
+                  onOpenExternalMap: () =>
+                      _openStandardGoogleMaps(contacts, landmarks),
+                ),
+              )
+            else if (_mapEngineAdapter is MaplibreNativeAdapter &&
                 MapLibreVectorMapView.isSupportedOnCurrentPlatform &&
                 _activeVectorPackageId != null)
               Positioned.fill(
@@ -860,6 +934,9 @@ extension _ContactsMapCanvas on _ContactsMapScreenState {
               highlightPerson: highlightPerson,
               centerLat: centerLat,
               centerLng: centerLng,
+              pinOverlayCount:
+                  overlayModel.contactPins.length +
+                  overlayModel.landmarkPins.length,
             ),
             ..._buildFloatingControlsAndScale(
               isDark: isDark,

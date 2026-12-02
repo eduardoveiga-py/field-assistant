@@ -128,6 +128,10 @@
 			</array>
 		</dict>
 	</dict>
+	<key>GOOGLE_MAPS_API_KEY</key>
+	<string>YOUR_GOOGLE_MAPS_API_KEY</string>
+	<key>io.flutter.embedded_views_preview</key>
+	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>
