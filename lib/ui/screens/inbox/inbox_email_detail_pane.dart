@@ -298,29 +298,31 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                         return Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            ActionChip(
-                              avatar: Icon(
-                                isPdf
-                                    ? Icons.picture_as_pdf
-                                    : Icons.attach_file,
-                                size: 16,
-                                color: isPdf
-                                    ? Colors.redAccent
-                                    : AppTheme.primaryBlue,
-                              ),
-                              label: Text(
-                                sizeNum != null && sizeNum > 0
-                                    ? '$name (${(sizeNum / 1024).toStringAsFixed(1)} KB)'
-                                    : name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              onPressed: () => _openAttachment(
-                                context,
-                                msg,
-                                att,
-                                accounts,
-                                index: idx,
+                            Flexible(
+                              child: ActionChip(
+                                avatar: Icon(
+                                  isPdf
+                                      ? Icons.picture_as_pdf
+                                      : Icons.attach_file,
+                                  size: 16,
+                                  color: isPdf
+                                      ? Colors.redAccent
+                                      : AppTheme.primaryBlue,
+                                ),
+                                label: Text(
+                                  sizeNum != null && sizeNum > 0
+                                      ? '$name (${(sizeNum / 1024).toStringAsFixed(1)} KB)'
+                                      : name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onPressed: () => _openAttachment(
+                                  context,
+                                  msg,
+                                  att,
+                                  accounts,
+                                  index: idx,
+                                ),
                               ),
                             ),
                             IconButton(
@@ -722,7 +724,11 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                                 Icons.attach_file,
                                 color: AppTheme.primaryBlue,
                               ),
-                              title: Text(name),
+                              title: Text(
+                                name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                               subtitle: sizeNum != null && sizeNum > 0
                                   ? Text(
                                       '${(sizeNum / 1024).toStringAsFixed(1)} KB',
