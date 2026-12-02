@@ -61,6 +61,141 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
         );
   }
 
+  Future<EncryptedMediaUploadResult> _uploadMediaPayloadUnified({
+    required String tableName,
+    required String entityId,
+    required String bucket,
+    required String mediaId,
+    required Uint8List bytes,
+    required Map<String, dynamic> cleanPayload,
+    required EncryptedMediaTransfer transfer,
+    required List<String> errors,
+    void Function(String pointerUri)? applyPointerFields,
+  }) async {
+    final category = MediaSyncPreferenceService.categoryForTable(tableName);
+    if (category != null) {
+      final policy = await MediaSyncPreferenceService.getPolicy(db, category);
+      if (policy == MediaDownloadPolicy.localOnly) {
+        return EncryptedMediaUploadResult.none;
+      }
+    }
+
+    final useDrivePref =
+        await MediaSyncPreferenceService.isGoogleDrivePreferred(db);
+    final primaryEmail =
+        await GdriveE2eeMediaBridge.resolvePrimaryEmailIfConfigured(db);
+    if (useDrivePref && (primaryEmail != null || hasCustomDriveBridge)) {
+      try {
+        final driveRef = await gdriveMediaBridge.uploadEncryptedMedia(
+          db: db,
+          key: transfer.key,
+          owner: transfer.owner,
+          tableName: tableName,
+          entityId: entityId,
+          bucket: bucket,
+          mediaId: mediaId,
+          plaintextBytes: bytes,
+          ownerEmailHint: primaryEmail,
+        );
+        applyPointerFields?.call('gdrive://$bucket/$mediaId');
+        cleanPayload['e2ee_media_storage'] = 'gdrive_appdata';
+        cleanPayload['e2ee_drive_file_id'] = driveRef.fileId;
+        cleanPayload['e2ee_drive_owner_email'] = driveRef.ownerEmail;
+        cleanPayload['e2ee_media_sha256'] = driveRef.sha256;
+        cleanPayload['e2ee_media_bytes'] = driveRef.sizeBytes;
+        cleanPayload['e2ee_media_bucket'] = bucket;
+        cleanPayload['e2ee_media_id'] = mediaId;
+        cleanPayload.remove('e2ee_media_version');
+        return EncryptedMediaUploadResult(
+          success: true,
+          bucket: bucket,
+          mediaId: mediaId,
+          newVersionId: '',
+        );
+      } catch (e, st) {
+        AppLogger.warning(
+          'Upload E2EE no Google Drive adiado ($tableName/$entityId); marcado para retentativa sem enviar binário ao Supabase Storage',
+          e,
+          st,
+        );
+        await GdriveE2eeMediaBridge.markPendingDriveUpload(
+          db,
+          tableName: tableName,
+          entityId: entityId,
+          bucket: bucket,
+          mediaId: mediaId,
+        );
+        cleanPayload['e2ee_media_storage'] = 'pending_drive_upload';
+        cleanPayload['e2ee_media_bucket'] = bucket;
+        cleanPayload['e2ee_media_id'] = mediaId;
+        return EncryptedMediaUploadResult(
+          success: true,
+          bucket: bucket,
+          mediaId: mediaId,
+          newVersionId: '',
+        );
+      }
+    }
+
+    final newVersionId = DateTime.now()
+        .toUtc()
+        .microsecondsSinceEpoch
+        .toString();
+    final prevVersionId =
+        cleanPayload['e2ee_media_version']?.toString() ??
+        await _getActiveMediaVersion(tableName, entityId);
+
+    await transfer.uploadEncrypted(
+      bucket: bucket,
+      mediaId: mediaId,
+      plaintextBytes: bytes,
+      versionId: newVersionId,
+    );
+    applyPointerFields?.call('e2ee://$bucket/$mediaId');
+    cleanPayload['e2ee_media_bucket'] = bucket;
+    cleanPayload['e2ee_media_id'] = mediaId;
+    cleanPayload['e2ee_media_version'] = newVersionId;
+    return EncryptedMediaUploadResult(
+      success: true,
+      bucket: bucket,
+      mediaId: mediaId,
+      newVersionId: newVersionId,
+      previousVersionId: prevVersionId,
+    );
+  }
+
+  Future<Uint8List> _downloadMediaPayloadBytes({
+    required String tableName,
+    required String entityId,
+    required String bucket,
+    required String mediaId,
+    required EncryptedMediaTransfer? transfer,
+    required SecretKey key,
+    required String owner,
+    bool interactiveDrive = false,
+  }) async {
+    final driveRef = await GdriveE2eeMediaBridge.loadReference(
+      db,
+      tableName,
+      entityId,
+    );
+    if (driveRef != null && driveRef.fileId.isNotEmpty) {
+      return gdriveMediaBridge.downloadDecryptedMedia(
+        db: db,
+        key: key,
+        owner: owner,
+        reference: driveRef,
+        interactive: interactiveDrive,
+      );
+    }
+    if (transfer == null) {
+      throw StateError(
+        'Mídia indisponível sem ponteiro do Google Drive ou cliente Supabase ativo ($tableName/$entityId).',
+      );
+    }
+    return transfer.downloadDecrypted(bucket: bucket, mediaId: mediaId);
+  }
+
   @override
   Future<EncryptedMediaUploadResult> _uploadEncryptedMediaIfApplicable({
     required String tableName,
@@ -86,29 +221,15 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
             errors.add('Arquivo de áudio local ausente ou vazio ($entityId).');
             return EncryptedMediaUploadResult.failure;
           }
-          final newVersionId = DateTime.now()
-              .toUtc()
-              .microsecondsSinceEpoch
-              .toString();
-          final prevVersionId =
-              cleanPayload['e2ee_media_version']?.toString() ??
-              await _getActiveMediaVersion(tableName, entityId);
-
-          await transfer.uploadEncrypted(
+          return await _uploadMediaPayloadUnified(
+            tableName: tableName,
+            entityId: entityId,
             bucket: 'voice_notes',
             mediaId: entityId,
-            plaintextBytes: bytes,
-            versionId: newVersionId,
-          );
-          cleanPayload['e2ee_media_bucket'] = 'voice_notes';
-          cleanPayload['e2ee_media_id'] = entityId;
-          cleanPayload['e2ee_media_version'] = newVersionId;
-          return EncryptedMediaUploadResult(
-            success: true,
-            bucket: 'voice_notes',
-            mediaId: entityId,
-            newVersionId: newVersionId,
-            previousVersionId: prevVersionId,
+            bytes: bytes,
+            cleanPayload: cleanPayload,
+            transfer: transfer,
+            errors: errors,
           );
         }
         return EncryptedMediaUploadResult.none;
@@ -130,29 +251,19 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
             return EncryptedMediaUploadResult.failure;
           }
           final mediaId = '${tableName}_$entityId';
-          final newVersionId = DateTime.now()
-              .toUtc()
-              .microsecondsSinceEpoch
-              .toString();
-          final prevVersionId =
-              cleanPayload['e2ee_media_version']?.toString() ??
-              await _getActiveMediaVersion(tableName, entityId);
-
-          await transfer.uploadEncrypted(
+          return await _uploadMediaPayloadUnified(
+            tableName: tableName,
+            entityId: entityId,
             bucket: 'ticuna_audio',
             mediaId: mediaId,
-            plaintextBytes: bytes,
-            versionId: newVersionId,
-          );
-          cleanPayload['audio_path'] = 'e2ee://ticuna_audio/$mediaId';
-          cleanPayload['audioPath'] = 'e2ee://ticuna_audio/$mediaId';
-          cleanPayload['e2ee_media_version'] = newVersionId;
-          return EncryptedMediaUploadResult(
-            success: true,
-            bucket: 'ticuna_audio',
-            mediaId: mediaId,
-            newVersionId: newVersionId,
-            previousVersionId: prevVersionId,
+            bytes: bytes,
+            cleanPayload: cleanPayload,
+            transfer: transfer,
+            errors: errors,
+            applyPointerFields: (pointerUri) {
+              cleanPayload['audio_path'] = pointerUri;
+              cleanPayload['audioPath'] = pointerUri;
+            },
           );
         }
         return EncryptedMediaUploadResult.none;
@@ -187,28 +298,18 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           );
           return EncryptedMediaUploadResult.failure;
         }
-        final newVersionId = DateTime.now()
-            .toUtc()
-            .microsecondsSinceEpoch
-            .toString();
-        final prevVersionId =
-            cleanPayload['e2ee_media_version']?.toString() ??
-            await _getActiveMediaVersion(tableName, entityId);
-
-        await transfer.uploadEncrypted(
+        return await _uploadMediaPayloadUnified(
+          tableName: tableName,
+          entityId: entityId,
           bucket: 'knowledge_vault',
           mediaId: entityId,
-          plaintextBytes: bytes,
-          versionId: newVersionId,
-        );
-        cleanPayload['filePath'] = 'e2ee://knowledge_vault/$entityId';
-        cleanPayload['e2ee_media_version'] = newVersionId;
-        return EncryptedMediaUploadResult(
-          success: true,
-          bucket: 'knowledge_vault',
-          mediaId: entityId,
-          newVersionId: newVersionId,
-          previousVersionId: prevVersionId,
+          bytes: bytes,
+          cleanPayload: cleanPayload,
+          transfer: transfer,
+          errors: errors,
+          applyPointerFields: (pointerUri) {
+            cleanPayload['filePath'] = pointerUri;
+          },
         );
       }
 
@@ -238,29 +339,19 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           }
         }
         if (bytes != null && bytes.isNotEmpty) {
-          final newVersionId = DateTime.now()
-              .toUtc()
-              .microsecondsSinceEpoch
-              .toString();
-          final prevVersionId =
-              cleanPayload['e2ee_media_version']?.toString() ??
-              await _getActiveMediaVersion(tableName, entityId);
-
-          await transfer.uploadEncrypted(
+          return await _uploadMediaPayloadUnified(
+            tableName: tableName,
+            entityId: entityId,
             bucket: 'person_photos',
             mediaId: entityId,
-            plaintextBytes: bytes,
-            versionId: newVersionId,
-          );
-          cleanPayload['filePath'] = 'e2ee://person_photos/$entityId';
-          cleanPayload['imageData'] = '';
-          cleanPayload['e2ee_media_version'] = newVersionId;
-          return EncryptedMediaUploadResult(
-            success: true,
-            bucket: 'person_photos',
-            mediaId: entityId,
-            newVersionId: newVersionId,
-            previousVersionId: prevVersionId,
+            bytes: bytes,
+            cleanPayload: cleanPayload,
+            transfer: transfer,
+            errors: errors,
+            applyPointerFields: (pointerUri) {
+              cleanPayload['filePath'] = pointerUri;
+              cleanPayload['imageData'] = '';
+            },
           );
         }
         return EncryptedMediaUploadResult.none;
@@ -278,19 +369,15 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
             ),
           );
           final mediaId = 'inbox_meta_$entityId';
-          final newVersionId = DateTime.now()
-              .toUtc()
-              .microsecondsSinceEpoch
-              .toString();
-          final prevVersionId =
-              cleanPayload['e2ee_media_version']?.toString() ??
-              await _getActiveMediaVersion(tableName, entityId);
-
-          await transfer.uploadEncrypted(
+          final uploadRes = await _uploadMediaPayloadUnified(
+            tableName: tableName,
+            entityId: entityId,
             bucket: 'knowledge_vault',
             mediaId: mediaId,
-            plaintextBytes: offloadBytes,
-            versionId: newVersionId,
+            bytes: offloadBytes,
+            cleanPayload: cleanPayload,
+            transfer: transfer,
+            errors: errors,
           );
 
           // Preserva metadados essenciais leves para renderização e filtros imediatos offline.
@@ -334,17 +421,7 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
             cleanPayload['content'] = contentStr.substring(0, 16384);
           }
           cleanPayload['attachments'] = '[]';
-          cleanPayload['e2ee_media_bucket'] = 'knowledge_vault';
-          cleanPayload['e2ee_media_id'] = mediaId;
-          cleanPayload['e2ee_media_version'] = newVersionId;
-
-          return EncryptedMediaUploadResult(
-            success: true,
-            bucket: 'knowledge_vault',
-            mediaId: mediaId,
-            newVersionId: newVersionId,
-            previousVersionId: prevVersionId,
-          );
+          return uploadRes;
         }
         return EncryptedMediaUploadResult.none;
       }
@@ -390,6 +467,7 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
     transfer: transfer,
   );
 
+  @override
   Future<void> _markPendingMediaDownload(
     String tableName,
     String entityId,
@@ -420,13 +498,42 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
   Future<bool> _downloadEncryptedMediaForTable({
     required String tableName,
     required String entityId,
-    required EncryptedMediaTransfer transfer,
+    required EncryptedMediaTransfer? transfer,
   }) async {
+    if (transfer == null) return false;
+    return _downloadEncryptedMediaWithVault(
+      tableName: tableName,
+      entityId: entityId,
+      transfer: transfer,
+      key: transfer.key,
+      ownerId: transfer.owner,
+    );
+  }
+
+  Future<bool> _downloadEncryptedMediaWithVault({
+    required String tableName,
+    required String entityId,
+    required EncryptedMediaTransfer? transfer,
+    required SecretKey key,
+    required String ownerId,
+    bool interactiveDrive = false,
+  }) async {
+    final resolvedKey = key;
+    final resolvedOwner = ownerId;
+    if (resolvedOwner.isEmpty) {
+      return false;
+    }
     try {
       if (tableName == 'voice_notes') {
-        final bytes = await transfer.downloadDecrypted(
+        final bytes = await _downloadMediaPayloadBytes(
+          tableName: tableName,
+          entityId: entityId,
           bucket: 'voice_notes',
           mediaId: entityId,
+          transfer: transfer,
+          key: resolvedKey,
+          owner: resolvedOwner,
+          interactiveDrive: interactiveDrive,
         );
         final baseDir = await _resolveBaseDocsDir();
         final fileName = entityId.endsWith('.m4a') ? entityId : '$entityId.m4a';
@@ -450,9 +557,15 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
 
       if (tableName == 'ticuna_words' || tableName == 'ticuna_phrases') {
         final mediaId = '${tableName}_$entityId';
-        final bytes = await transfer.downloadDecrypted(
+        final bytes = await _downloadMediaPayloadBytes(
+          tableName: tableName,
+          entityId: entityId,
           bucket: 'ticuna_audio',
           mediaId: mediaId,
+          transfer: transfer,
+          key: resolvedKey,
+          owner: resolvedOwner,
+          interactiveDrive: interactiveDrive,
         );
         final baseDir = await _resolveBaseDocsDir();
         final localPath = await saveMediaBytes(
@@ -480,9 +593,15 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           db.knowledgeDocuments,
         )..where((t) => t.id.equals(entityId))).getSingleOrNull();
         if (doc == null) return false;
-        final bytes = await transfer.downloadDecrypted(
+        final bytes = await _downloadMediaPayloadBytes(
+          tableName: tableName,
+          entityId: entityId,
           bucket: 'knowledge_vault',
           mediaId: entityId,
+          transfer: transfer,
+          key: resolvedKey,
+          owner: resolvedOwner,
+          interactiveDrive: interactiveDrive,
         );
         final baseDir = await _resolveBaseDocsDir();
         final safeName = doc.fileName.isNotEmpty
@@ -502,15 +621,31 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
               KnowledgeDocumentsCompanion(filePath: drift.Value(localPath)),
             );
           }
+        } else if (bytes.length <= 4 * 1024 * 1024) {
+          await db
+              .into(db.appKvStore)
+              .insertOnConflictUpdate(
+                AppKvStoreCompanion.insert(
+                  key: 'doc_bytes_$entityId',
+                  value: base64Encode(bytes),
+                  updatedAt: drift.Value(DateTime.now().toUtc()),
+                ),
+              );
         }
         await _clearPendingMediaDownload(tableName, entityId);
         return true;
       }
 
       if (tableName == 'person_photos') {
-        final bytes = await transfer.downloadDecrypted(
+        final bytes = await _downloadMediaPayloadBytes(
+          tableName: tableName,
+          entityId: entityId,
           bucket: 'person_photos',
           mediaId: entityId,
+          transfer: transfer,
+          key: resolvedKey,
+          owner: resolvedOwner,
+          interactiveDrive: interactiveDrive,
         );
         final baseDir = await _resolveBaseDocsDir();
         if (!kIsWeb && baseDir.isNotEmpty) {
@@ -530,6 +665,16 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
               ),
             );
           }
+        } else if (bytes.length <= 3 * 1024 * 1024) {
+          await (db.update(
+            db.personPhotos,
+          )..where((t) => t.id.equals(entityId))).write(
+            PersonPhotosCompanion(
+              imageData: drift.Value(
+                'data:image/jpeg;base64,${base64Encode(bytes)}',
+              ),
+            ),
+          );
         }
         await _clearPendingMediaDownload(tableName, entityId);
         return true;
@@ -537,9 +682,15 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
 
       if (tableName == 'inbox_entries') {
         final mediaId = 'inbox_meta_$entityId';
-        final bytes = await transfer.downloadDecrypted(
+        final bytes = await _downloadMediaPayloadBytes(
+          tableName: tableName,
+          entityId: entityId,
           bucket: 'knowledge_vault',
           mediaId: mediaId,
+          transfer: transfer,
+          key: resolvedKey,
+          owner: resolvedOwner,
+          interactiveDrive: interactiveDrive,
         );
         final decoded = jsonDecode(utf8.decode(bytes));
         if (decoded is Map) {

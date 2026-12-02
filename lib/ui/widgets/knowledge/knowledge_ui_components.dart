@@ -1506,6 +1506,18 @@ class KnowledgeDocumentCard extends StatelessWidget {
                             color: AppTheme.primaryBlue,
                             isDark: isDark,
                           ),
+                          if (doc.filePath.startsWith('gdrive://'))
+                            KnowledgePillBadge(
+                              label: 'No Drive ($sizeKb KB)',
+                              color: Colors.indigo,
+                              isDark: isDark,
+                            )
+                          else if (doc.filePath.startsWith('e2ee://'))
+                            KnowledgePillBadge(
+                              label: 'Na nuvem ($sizeKb KB)',
+                              color: Colors.indigo,
+                              isDark: isDark,
+                            ),
                           for (final t in tags.take(2))
                             KnowledgePillBadge(
                               label: '#$t',

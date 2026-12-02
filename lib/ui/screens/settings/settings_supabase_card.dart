@@ -617,6 +617,11 @@ extension _SettingsSupabaseCard on _SettingsScreenState {
               db: ref.read(databaseProvider),
               isSupabaseConfigured: isSupabaseReady,
             ),
+            const SizedBox(height: 14),
+            _EncryptedMediaDriveStoragePanel(
+              db: ref.read(databaseProvider),
+              syncService: ref.read(supabaseSyncServiceProvider),
+            ),
           ],
         ),
       ),
@@ -1056,6 +1061,329 @@ class _SupabaseKeepalivePanelState extends State<_SupabaseKeepalivePanel> {
           ),
         );
       },
+    );
+  }
+}
+
+class _EncryptedMediaDriveStoragePanel extends StatefulWidget {
+  final AppDatabase db;
+  final SupabaseSyncService syncService;
+
+  const _EncryptedMediaDriveStoragePanel({
+    required this.db,
+    required this.syncService,
+  });
+
+  @override
+  State<_EncryptedMediaDriveStoragePanel> createState() =>
+      _EncryptedMediaDriveStoragePanelState();
+}
+
+class _EncryptedMediaDriveStoragePanelState
+    extends State<_EncryptedMediaDriveStoragePanel> {
+  bool _drivePreferred = true;
+  Map<MediaSyncCategory, MediaDownloadPolicy> _policies = const {};
+  int _pendingUploadCount = 0;
+  int _migratableCount = 0;
+  bool _busy = false;
+  String? _statusMessage;
+  bool _statusIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final drivePref = await MediaSyncPreferenceService.isGoogleDrivePreferred(
+        widget.db,
+      );
+      final policies = await MediaSyncPreferenceService.getAllPolicies(
+        widget.db,
+      );
+      final pending = await GdriveE2eeMediaBridge.listPendingDriveUploads(
+        widget.db,
+      );
+      final migratable = await const SupabaseMediaMigrationService()
+          .inspectMigratableSupabaseMedia(widget.db);
+      if (!mounted) return;
+      setState(() {
+        _drivePreferred = drivePref;
+        _policies = policies;
+        _pendingUploadCount = pending.length;
+        _migratableCount = migratable.length;
+      });
+    } catch (e, st) {
+      AppLogger.warning('Falha ao carregar preferências Drive/Mídia', e, st);
+    }
+  }
+
+  Future<void> _toggleDrivePreferred(bool value) async {
+    try {
+      await MediaSyncPreferenceService.setGoogleDrivePreferred(
+        widget.db,
+        value,
+      );
+      if (!mounted) return;
+      setState(() {
+        _drivePreferred = value;
+        _statusIsError = false;
+        _statusMessage = value
+            ? 'Mídias pesadas cifradas irão apenas para a pasta privada do Google Drive.'
+            : 'Modo legado do Supabase Storage reativado.';
+      });
+    } catch (e, st) {
+      AppLogger.error('Erro ao alterar preferência Google Drive', e, st);
+      if (!mounted) return;
+      setState(() {
+        _statusIsError = true;
+        _statusMessage = 'Erro ao salvar preferência: $e';
+      });
+    }
+  }
+
+  Future<void> _changePolicy(
+    MediaSyncCategory cat,
+    MediaDownloadPolicy policy,
+  ) async {
+    await MediaSyncPreferenceService.setPolicy(widget.db, cat, policy);
+    if (!mounted) return;
+    setState(() {
+      _policies = {..._policies, cat: policy};
+    });
+  }
+
+  Future<void> _flushPending() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _statusMessage = 'Enviando pendências cifradas ao Google Drive...';
+      _statusIsError = false;
+    });
+    try {
+      final sent = await widget.syncService.flushPendingDriveUploads();
+      await _load();
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _statusIsError = false;
+        _statusMessage = sent > 0
+            ? '$sent arquivo(s) enviado(s) ao Drive! Execute Sincronizar para atualizar os outros aparelhos.'
+            : 'Nenhuma pendência pronta para envio (verifique login Google Drive e chave E2EE).';
+      });
+    } catch (e, st) {
+      AppLogger.warning('Erro ao reenviar pendências Drive', e, st);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _statusIsError = true;
+        _statusMessage = 'Falha ao reenviar pendências: $e';
+      });
+    }
+  }
+
+  Future<void> _runMigration() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _statusMessage = 'Preparando migração segura Supabase → Google Drive...';
+      _statusIsError = false;
+    });
+    try {
+      final report = await widget.syncService.migrateLegacySupabaseMediaToDrive(
+        onProgress: (current, total, label) {
+          if (!mounted) return;
+          setState(() {
+            _statusMessage = 'Migrando $current/$total: $label';
+          });
+        },
+      );
+      await _load();
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _statusIsError = report.hasErrors;
+        _statusMessage =
+            report.hasErrors &&
+                report.totalCandidates == 0 &&
+                report.migratedCount == 0
+            ? report.failures.first.error
+            : (report.totalCandidates == 0
+                  ? 'Nenhuma mídia pendente nos buckets do Supabase Storage!'
+                  : 'Migrados: ${report.migratedCount}/${report.totalCandidates} • Removidos do Supabase: ${report.supabaseDeletedCount}'
+                        '${report.hasErrors ? ' • ${report.failures.length} falha(s): ${report.failures.first.error}' : ''}');
+      });
+    } catch (e, st) {
+      AppLogger.error('Falha na migração Supabase -> Drive', e, st);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _statusIsError = true;
+        _statusMessage = 'Erro na migração: $e';
+      });
+    }
+  }
+
+  String _policyLabel(MediaDownloadPolicy policy) {
+    switch (policy) {
+      case MediaDownloadPolicy.autoAlways:
+        return 'Automático';
+      case MediaDownloadPolicy.onDemandOnly:
+        return 'Sob demanda';
+      case MediaDownloadPolicy.localOnly:
+        return 'Só local';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      key: const ValueKey('drive_media_storage_panel'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(
+          alpha: 0.35,
+        ),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.cloud_sync_rounded,
+                size: 18,
+                color: AppTheme.primaryBlue,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Arquivos Cifrados no Google Drive (Economia Supabase)',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Áudios, PDFs e fotos são cifrados (AES-256-GCM) na pasta oculta do app no seu Google Drive Padrão, mantendo apenas ponteiros leves no Supabase.',
+            style: TextStyle(fontSize: 12),
+          ),
+          const SizedBox(height: 4),
+          Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile.adaptive(
+              key: const ValueKey('drive_media_storage_switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text(
+                'Usar Google Drive cifrado no lugar do Supabase Storage',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                'Pendências offline: $_pendingUploadCount • Itens legados no Supabase: $_migratableCount',
+                style: const TextStyle(fontSize: 11),
+              ),
+              value: _drivePreferred,
+              onChanged: _busy ? null : _toggleDrivePreferred,
+            ),
+          ),
+          const Divider(height: 12),
+          const Text(
+            'Download automático vs sob demanda entre aparelhos:',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 6),
+          for (final cat in MediaSyncCategory.values)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      MediaSyncPreferenceService.categoryLabel(cat),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  DropdownButton<MediaDownloadPolicy>(
+                    key: ValueKey('media_policy_dropdown_${cat.name}'),
+                    isDense: true,
+                    value: _policies[cat] ?? MediaDownloadPolicy.autoAlways,
+                    items: MediaDownloadPolicy.values
+                        .map(
+                          (p) => DropdownMenuItem(
+                            value: p,
+                            child: Text(
+                              _policyLabel(p),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: _busy
+                        ? null
+                        : (v) {
+                            if (v != null) _changePolicy(cat, v);
+                          },
+                  ),
+                ],
+              ),
+            ),
+          if (_statusMessage != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              _statusMessage!,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: _statusIsError
+                    ? Colors.red.shade700
+                    : Colors.green.shade700,
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                key: const ValueKey('migrate_supabase_to_drive_btn'),
+                onPressed: _busy ? null : _runMigration,
+                icon: _busy
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.drive_file_move_outlined, size: 16),
+                label: Text(
+                  _migratableCount > 0
+                      ? 'Migrar $_migratableCount item(ns) p/ Drive'
+                      : 'Migrar Mídias Supabase → Drive',
+                ),
+              ),
+              if (_pendingUploadCount > 0)
+                FilledButton.tonalIcon(
+                  key: const ValueKey('flush_pending_drive_uploads_btn'),
+                  onPressed: _busy ? null : _flushPending,
+                  icon: const Icon(Icons.cloud_upload_outlined, size: 16),
+                  label: Text('Enviar $_pendingUploadCount Pendência(s)'),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

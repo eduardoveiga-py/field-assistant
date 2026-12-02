@@ -7,12 +7,16 @@ class _ProfessionalEmailBodyView extends StatefulWidget {
   final String? html;
   final bool isDark;
   final List<Map<String, dynamic>> attachments;
+  final AppDatabase? db;
+  final String? offlineEntryId;
 
   const _ProfessionalEmailBodyView({
     required this.text,
     this.html,
     required this.isDark,
     this.attachments = const [],
+    this.db,
+    this.offlineEntryId,
   });
 
   @override
@@ -169,6 +173,24 @@ class _ProfessionalEmailBodyViewState
     if (html != null && html.trim().isNotEmpty) {
       final cleanHtml = EmailHtmlSanitizer.sanitizeHtmlForDisplay(html);
       if (cleanHtml.isNotEmpty) {
+        final db = widget.db;
+        final offlineId = widget.offlineEntryId;
+        if (db != null && offlineId != null && offlineId.isNotEmpty) {
+          return FutureBuilder<String>(
+            future: EmailOfflineCacheService.resolveOfflineHtmlWithCachedImages(
+              db: db,
+              entryId: offlineId,
+              html: html,
+            ),
+            initialData: html,
+            builder: (context, snapshot) {
+              return EmailHtmlFrame(
+                html: snapshot.data ?? html,
+                attachments: attachments,
+              );
+            },
+          );
+        }
         return EmailHtmlFrame(html: html, attachments: attachments);
       }
     }

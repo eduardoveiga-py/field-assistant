@@ -144,13 +144,26 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
                 );
               }
               hasEncryptedMediaRef =
+                  recordMap['e2ee_media_storage'] == 'gdrive_appdata' ||
                   recordMap['e2ee_media_bucket'] != null ||
                   recordMap['filePath']?.toString().startsWith('e2ee://') ==
                       true ||
+                  recordMap['filePath']?.toString().startsWith('gdrive://') ==
+                      true ||
                   recordMap['audioPath']?.toString().startsWith('e2ee://') ==
                       true ||
+                  recordMap['audioPath']?.toString().startsWith('gdrive://') ==
+                      true ||
                   recordMap['audio_path']?.toString().startsWith('e2ee://') ==
+                      true ||
+                  recordMap['audio_path']?.toString().startsWith('gdrive://') ==
                       true;
+              await GdriveE2eeMediaBridge.saveReferenceFromRemotePayload(
+                db,
+                tableName: table,
+                entityId: entityId,
+                remoteRecord: recordMap,
+              );
               return _applyRemoteRecord(
                 table: table,
                 remoteRecord: recordMap,
@@ -240,6 +253,15 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
     }
 
     for (final media in pendingMediaDownloads) {
+      final category = MediaSyncPreferenceService.categoryForTable(media.table);
+      final policy = category != null
+          ? await MediaSyncPreferenceService.getPolicy(db, category)
+          : MediaDownloadPolicy.autoAlways;
+      if (policy == MediaDownloadPolicy.onDemandOnly ||
+          policy == MediaDownloadPolicy.localOnly) {
+        await _markPendingMediaDownload(media.table, media.id);
+        continue;
+      }
       await _downloadEncryptedMediaForTable(
         tableName: media.table,
         entityId: media.id,
@@ -278,6 +300,15 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
       return _blockedUntilEncryption();
     }
 
+    try {
+      await flushPendingDriveUploads(ownerIdOverride: ownerId);
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha não-bloqueante ao reenviar mídias pendentes para Google Drive',
+        e,
+        st,
+      );
+    }
     await _coalescePendingChanges();
     final pendingOps = await repository.getPendingSyncOperations();
     if (pendingOps.isEmpty) {
