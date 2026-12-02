@@ -4,6 +4,24 @@ Todas as notas de versão, melhorias, correções de bugs e novidades do aplicat
 
 ---
 
+## 🚀 [2.3.0] — 01/12/2026 (Lançamento Oficial Multiplataforma — Pronto para Produção)
+
+### 🔐 PWA Web — Desbloqueio Automático E2EE Sem PIN ao Recarregar
+- **Auto-Unlock WebCrypto em IndexedDB (`FA-PWA-AUTO-UNLOCK`, `#77`)**: Remoção do bloqueio obrigatório por PIN ao recarregar o PWA Web. A chave mestra passa a ser protegida e persistida automaticamente com chave de wrapping não exportável via WebCrypto no IndexedDB, com migração automática em 1 passo para sessões legadas que já possuíam cofre configurado.
+
+### 🔄 Sincronização E2EE, Auto-Reparo & Durabilidade Extrema
+- **Auto-Reparo de Fila & Conflitos (`#73`)**: Aprimoramentos no self-healing da fila de sincronização e no gerenciamento de contatos de e-mail.
+- **Durabilidade Extrema de Sync & Backups (`#76`, `#78`)**: Nova suíte de testes de durabilidade (`TC-DUR-01` a `TC-DUR-05`), incluindo detecção determinística de corrupção em ciphertext de backups e failover seguro com isolamento de conta.
+
+### 📱 UX Mobile/Web, Acessibilidade `320px` & Mapa PWA
+- **Polimento de Interface (`#73`, `#76`)**: Barra de ações compacta nos e-mails, menu aprimorado nos cards do Banco de Gravuras, ajuste de zoom e GPS no mapa PWA, prevenção de overflow em telas compactas (`320pt @ 2.0x`) e componente `AdaptiveAppBarTitle` com `Semantics(header: true)` para leitores de tela / VoiceOver.
+
+### 🏗️ Arquitetura, Gates de Qualidade, Web E2E & Conformidade (FAES)
+- **Modularização Estrutural (`#75`)**: Separação limpa de responsabilidades em `supabase_sync_service`, `repository`, `settings_integration_cards`, `contacts_map_canvas`/`contacts_map_screen`, `inbox_screen` e `picture_bank_screen`.
+- **Gates Contínuos de Cobertura & Playwright Web E2E (`#74`, `#76`)**: Gate automático em CI (`Domain >= 80%`, `Sync >= 90%`, `Crypto/Guard >= 95%`), suíte real em Chromium (`tool/web_e2e_test.mjs`) bloqueando o deploy Web Pages, benchmarks sintéticos reproduzíveis e documentação de conformidade ([LGPD_COMPLIANCE.md](docs/privacy/LGPD_COMPLIANCE.md), [RECOVERY_RUNBOOK.md](docs/operations/RECOVERY_RUNBOOK.md), [THIRD_PARTY_LICENSES.md](docs/legal/THIRD_PARTY_LICENSES.md)).
+
+---
+
 ## 🚀 [2.2.0] — 27/11/2026 (Lançamento Oficial Multiplataforma)
 
 ### 🧩 Visões Estilo Notion Multi-Módulo (Lista, Tabela, Kanban e Galeria)

@@ -3,11 +3,11 @@
 # 📖 Ministério Pessoal
 ### *Gestão Eficiente, Discreta e Offline-First do Ministério de Campo*
 
-[![Versão](https://img.shields.io/badge/Versão-2.2.0_(Build_16)-blue?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/eduardoveiga-py/field-assistant/releases/latest)
+[![Versão](https://img.shields.io/badge/Versão-2.3.0_(Build_17)-blue?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/eduardoveiga-py/field-assistant/releases/latest)
 [![Flutter](https://img.shields.io/badge/Flutter-3.47+-02569B?style=for-the-badge&logo=flutter&logoColor=white)](https://flutter.dev)
 [![Dart](https://img.shields.io/badge/Dart-3.13+-0175C2?style=for-the-badge&logo=dart&logoColor=white)](https://dart.dev)
 [![Offline First](https://img.shields.io/badge/Arquitetura-Offline--First-success?style=for-the-badge&logo=sqlite&logoColor=white)](https://drift.simonbinder.eu/)
-[![Testes](https://img.shields.io/badge/Testes-1870+_Passando_(100%25)-brightgreen?style=for-the-badge&logo=checkmarx&logoColor=white)](https://github.com/eduardoveiga-py/field-assistant/actions)
+[![Testes](https://img.shields.io/badge/Testes-1920+_Passando_(100%25)-brightgreen?style=for-the-badge&logo=checkmarx&logoColor=white)](https://github.com/eduardoveiga-py/field-assistant/actions)
 [![Plataformas](https://img.shields.io/badge/Plataformas-Android%20%7C%20iOS%20%7C%20Web%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS-orange?style=for-the-badge)](https://github.com/eduardoveiga-py/field-assistant/releases)
 
 <p align="center">
@@ -384,19 +384,19 @@ flowchart LR
 
 ## 📋 Histórico de Lançamentos e Changelog
 
-> **Versão Homologada Atual:** **v2.2.0 (Build 16)** — Data de Lançamento: **27/11/2026** *(versão 2.1.0 lançada em 21/11/2026 e versão 2.0.0 consolidada em 20/11/2026)*.
+> **Versão Homologada Atual:** **v2.3.0 (Build 17)** — Data de Lançamento: **01/12/2026** *(versão 2.2.0 lançada em 27/11/2026, versão 2.1.0 lançada em 21/11/2026 e versão 2.0.0 consolidada em 20/11/2026)*.
 
 As notas de atualização detalhadas de cada lançamento foram retiradas do README principal e organizadas em documento próprio e anexadas a cada release:
 
 - 📦 **[Releases Oficiais no GitHub](https://github.com/eduardoveiga-py/field-assistant/releases)**: Download dos pacotes oficiais para todas as plataformas (Android APK, iOS unsigned IPA, Web PWA, Windows x64, Linux x64 e macOS) e notas de versão de cada lançamento.
-- 📜 **[CHANGELOG.md](CHANGELOG.md)**: Histórico completo, auditável e detalhado de todas as versões desde a versão 1.0.0 até a versão 2.2.0.
+- 📜 **[CHANGELOG.md](CHANGELOG.md)**: Histórico completo, auditável e detalhado de todas as versões desde a versão 1.0.0 até a versão 2.3.0.
 
-### 🚀 Destaques do Lançamento 2.2.0 (27/11/2026)
-- **🧩 Visões Estilo Notion Multi-Módulo**: Alternância fluida entre **Lista, Tabela, Kanban (arrastar e soltar) e Galeria** em Base de Conhecimento (Notas, Dúvidas, Documentos, Recursos), Tarefas & Projetos, Estudos Bíblicos, Inbox e Experiências.
-- **🎨 Capas Personalizadas & PDF**: Capas com gradientes curados, ícones sutis no canto direito ou fotos comprimidas nas notas, galeria e cabeçalho de exportação PDF.
-- **📚 Bíblias NWT Offline & Publicações EPUB**: Comparação multi-tradução, importação EPUB3/JSON com índices reais por capítulo/lição, seleção por pontos/parágrafos, destaque automático no leitor e inserção em modo **Link**, **Link + Transcrito** ou **Só Transcrito**.
-- **⌨️ Digitação Adaptativa (iPad/iPhone/Android)**: Modais otimizados acima do teclado virtual com foco imediato em Título + Conteúdo, barra inferior fixa de salvamento e modo Tela Cheia.
-- **✉️ Cartas & Atas Oficiais, Inbox OAuth 2.0 & E2EE Persistente**: Módulo oficial com exportação PDF/PNG/DOCX, autenticação moderna Gmail/Microsoft Graph, isolamento JW Mail e sincronização E2EE persistente em nuvem.
+### 🚀 Destaques do Lançamento 2.3.0 (01/12/2026)
+- **🔐 PWA Web E2EE Sem PIN Obrigatório**: Desbloqueio automático da sessão criptografada ao recarregar o PWA Web com chave de wrapping não exportável via WebCrypto + IndexedDB e migração transparente em 1 passo.
+- **🔄 Auto-Reparo de Sync & Durabilidade Extrema**: Endurecimento da fila de sincronização offline-first e suíte determinística de integridade/failover (TC-DUR-01..TC-DUR-05).
+- **📱 UX Email, Banco de Gravuras & Mapa PWA**: Ações compactas na leitura de e-mails, gestão de contatos de e-mail, menu aprimorado no Banco de Gravuras e zoom/GPS refinados no mapa PWA.
+- **♿ Responsividade 320px, VoiceOver & Web E2E Real**: Títulos acessíveis (AdaptiveAppBarTitle com Semantics(header: true)), prevenção de overflow em telas compactas e suíte Chromium (web_browser_e2e) bloqueando o deploy do PWA.
+- **🏗️ Modularização & Governança Contínua (FAES)**: Separação modular de serviços e telas críticas, gates obrigatórios de cobertura em CI (Domain >= 80%, Sync >= 90%, Crypto/Guard >= 95%) e documentação oficial de LGPD, Runbook e Licenças.
 
 ---
 
