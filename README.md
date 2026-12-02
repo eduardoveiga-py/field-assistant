@@ -3,11 +3,11 @@
 # 📖 Ministério Pessoal
 ### *Gestão Eficiente, Discreta e Offline-First do Ministério de Campo*
 
-[![Versão](https://img.shields.io/badge/Versão-2.3.0_(Build_17)-blue?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/eduardoveiga-py/field-assistant/releases/latest)
+[![Versão](https://img.shields.io/badge/Versão-2.4.0_(Build_18)-blue?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/eduardoveiga-py/field-assistant/releases/latest)
 [![Flutter](https://img.shields.io/badge/Flutter-3.47+-02569B?style=for-the-badge&logo=flutter&logoColor=white)](https://flutter.dev)
 [![Dart](https://img.shields.io/badge/Dart-3.13+-0175C2?style=for-the-badge&logo=dart&logoColor=white)](https://dart.dev)
 [![Offline First](https://img.shields.io/badge/Arquitetura-Offline--First-success?style=for-the-badge&logo=sqlite&logoColor=white)](https://drift.simonbinder.eu/)
-[![Testes](https://img.shields.io/badge/Testes-1920+_Passando_(100%25)-brightgreen?style=for-the-badge&logo=checkmarx&logoColor=white)](https://github.com/eduardoveiga-py/field-assistant/actions)
+[![Testes](https://img.shields.io/badge/Testes-1950+_Passando_(100%25)-brightgreen?style=for-the-badge&logo=checkmarx&logoColor=white)](https://github.com/eduardoveiga-py/field-assistant/actions)
 [![Plataformas](https://img.shields.io/badge/Plataformas-Android%20%7C%20iOS%20%7C%20Web%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS-orange?style=for-the-badge)](https://github.com/eduardoveiga-py/field-assistant/releases)
 
 <p align="center">
@@ -384,12 +384,18 @@ flowchart LR
 
 ## 📋 Histórico de Lançamentos e Changelog
 
-> **Versão Homologada Atual:** **v2.3.0 (Build 17)** — Data de Lançamento: **01/12/2026** *(versão 2.2.0 lançada em 27/11/2026, versão 2.1.0 lançada em 21/11/2026 e versão 2.0.0 consolidada em 20/11/2026)*.
+> **Versão Homologada Atual:** **v2.4.0 (Build 18)** — Data de Lançamento: **02/12/2026** *(versão 2.3.0 lançada em 01/12/2026, versão 2.2.0 lançada em 27/11/2026 e versão 2.1.0 lançada em 21/11/2026)*.
 
 As notas de atualização detalhadas de cada lançamento foram retiradas do README principal e organizadas em documento próprio e anexadas a cada release:
 
 - 📦 **[Releases Oficiais no GitHub](https://github.com/eduardoveiga-py/field-assistant/releases)**: Download dos pacotes oficiais para todas as plataformas (Android APK, iOS unsigned IPA, Web PWA, Windows x64, Linux x64 e macOS) e notas de versão de cada lançamento.
-- 📜 **[CHANGELOG.md](CHANGELOG.md)**: Histórico completo, auditável e detalhado de todas as versões desde a versão 1.0.0 até a versão 2.3.0.
+- 📜 **[CHANGELOG.md](CHANGELOG.md)**: Histórico completo, auditável e detalhado de todas as versões desde a versão 1.0.0 até a versão 2.4.0.
+
+### 🚀 Destaques do Lançamento 2.4.0 (02/12/2026)
+- **✉️ Hotmail/Outlook no iOS IPA & LiveContainer**: Fluxo oficial **Microsoft Device Code OAuth 2.0** (`#84`) eliminando o erro de esquema de URL inválido do Safari ao reconectar contas Outlook/Hotmail em builds sideload.
+- **🔗 Conta Google Padrão Unificada & Anti-Pausa Supabase**: Seleção da conta Google principal compartilhada entre **Gmail, Google Drive e Google Calendar** + proteção automática contra pausa do Supabase Free Tier via RPC `keepalive_ping()` e cron 48h (`#85`).
+- **☁️ Mídia E2EE no Google Drive & E-mail Offline**: Envio cifrado (AES-256-GCM) de anexos/áudios/fotos/documentos para `drive.appdata`, migrador verificado SHA-256/CAS do Supabase Storage → Drive, download automático/sob demanda e cache offline de anexos/imagens HTML de e-mails (`#86`).
+- **🗺️ Apple Maps, Google Maps e Padrão do Dispositivo**: Alternância entre motor vetorial offline padrão, Apple Maps nativo (iOS) e Google Maps (Android/iOS/Web) preservando integralmente sobreposições de territórios, zonas esquecidas (`>90d`), setores e marcações (`#87`).
 
 ### 🚀 Destaques do Lançamento 2.3.0 (01/12/2026)
 - **🔐 PWA Web E2EE Sem PIN Obrigatório**: Desbloqueio automático da sessão criptografada ao recarregar o PWA Web com chave de wrapping não exportável via WebCrypto + IndexedDB e migração transparente em 1 passo.

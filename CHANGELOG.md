@@ -4,6 +4,24 @@ Todas as notas de versão, melhorias, correções de bugs e novidades do aplicat
 
 ---
 
+## 🚀 [2.4.0] — 02/12/2026 (Lançamento Oficial Multiplataforma)
+
+### ✉️ Hotmail / Outlook OAuth 2.0 Compatível com iOS IPA & LiveContainer
+- **Microsoft Device Code Flow nativo (`#84`)**: No ambiente IPA/LiveContainer onde o redirecionamento `fieldassistant://auth` falha no Safari ("endereço inválido"), o login Microsoft usa o fluxo oficial Device Code (`oauth2/v2.0/devicecode`), exibindo código copiável com 1 toque, QR/link direto para `microsoft.com/devicelogin` e polling seguro com fallback transparente em desktop/Web.
+
+### 🔗 Conta Google Padrão Unificada & Proteção Anti-Pausa Supabase
+- **Conta Google Mestre (`#85`)**: A primeira conta Google conectada (alterável nas Configurações) centraliza os escopos **Gmail + Google Drive (`drive.appdata`) + Google Calendar**, evitando logins duplicados.
+- **Anti-Pausa Supabase Free Tier (`#85`)**: Nova função RPC anônima `keepalive_ping()` em Postgres, workflow agendado automático a cada 48h (`.github/workflows/supabase-keepalive.yml`), ping inteligente no startup e painel de monitoramento de risco (7 dias) + botão **Ping agora** nas Configurações.
+
+### ☁️ Google Drive E2EE Media Offload & E-mails Offline
+- **Armazenamento de Mídia E2EE no Google Drive `appDataFolder` (`#86`)**: Notas de voz, áudios Ticuna, documentos PDF, fotos de contatos e payloads extensos (`>700 KiB`) da Inbox passam a ser comprimidos e selados localmente com AES-256-GCM (`RecoveryCrypto`) e enviados ao `appDataFolder` da Conta Google Padrão, zerando o consumo do Supabase Storage, com fila de retentativa offline (`pending_drive_upload`), download automático/sob demanda/somente local por categoria e assistente de migração SHA-256 + CAS do legado Supabase → Drive.
+- **Cache Offline de Anexos e Imagens de E-mail (`#86`)**: Baixe anexos individuais ou completos e cacheie imagens HTML (`cid:` e remotas) localmente para leitura 100% offline.
+
+### 🗺️ Apple Maps, Google Maps e Padrão do Dispositivo com Marcações Preservadas
+- **Seletor Multi-Motor nos Mapas (`#87`)**: Escolha entre **Padrão do Dispositivo** (vetorial offline Organic Maps / MapLibre), **Apple Maps** (nativo no iOS) e **Google Maps** (Android, iOS e Web via secret segura `GOOGLE_MAPS_API_KEY`), mantendo integralmente sobrepostos todos os territórios, zonas esquecidas (`> 90d`), marcos, setores, contagens e modais interativos do mapa.
+
+---
+
 ## 🚀 [2.3.0] — 01/12/2026 (Lançamento Oficial Multiplataforma — Pronto para Produção)
 
 ### 🔐 PWA Web — Desbloqueio Automático E2EE Sem PIN ao Recarregar
