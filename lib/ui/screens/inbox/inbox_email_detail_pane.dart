@@ -265,6 +265,9 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                     text: msg.bodyText,
                     html: msg.bodyHtml,
                     isDark: isDark,
+                    attachments: msg.attachments,
+                    db: ref.read(repositoryProvider).db,
+                    offlineEntryId: _resolveEmailEntryId(msg),
                   ),
                   _buildEmailReferencesBar(msg, isDark),
                   if (msg.attachments.isNotEmpty) ...[
@@ -285,28 +288,57 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
-                      children: msg.attachments.map((att) {
+                      children: msg.attachments.asMap().entries.map((entry) {
+                        final idx = entry.key;
+                        final att = entry.value;
                         final name = att['name']?.toString() ?? 'anexo';
                         final sizeVal = att['size'];
                         final sizeNum = sizeVal is num ? sizeVal : null;
                         final isPdf = name.toLowerCase().endsWith('.pdf');
-                        return ActionChip(
-                          avatar: Icon(
-                            isPdf ? Icons.picture_as_pdf : Icons.attach_file,
-                            size: 16,
-                            color: isPdf
-                                ? Colors.redAccent
-                                : AppTheme.primaryBlue,
-                          ),
-                          label: Text(
-                            sizeNum != null && sizeNum > 0
-                                ? '$name (${(sizeNum / 1024).toStringAsFixed(1)} KB)'
-                                : name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onPressed: () =>
-                              _openAttachment(context, msg, att, accounts),
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ActionChip(
+                              avatar: Icon(
+                                isPdf
+                                    ? Icons.picture_as_pdf
+                                    : Icons.attach_file,
+                                size: 16,
+                                color: isPdf
+                                    ? Colors.redAccent
+                                    : AppTheme.primaryBlue,
+                              ),
+                              label: Text(
+                                sizeNum != null && sizeNum > 0
+                                    ? '$name (${(sizeNum / 1024).toStringAsFixed(1)} KB)'
+                                    : name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onPressed: () => _openAttachment(
+                                context,
+                                msg,
+                                att,
+                                accounts,
+                                index: idx,
+                              ),
+                            ),
+                            IconButton(
+                              key: ValueKey('btn_archive_attachment_$idx'),
+                              tooltip: 'Salvar na Base / Google Drive Cifrado',
+                              icon: const Icon(
+                                Icons.cloud_upload_outlined,
+                                size: 18,
+                              ),
+                              onPressed: () =>
+                                  _archiveAttachmentToKnowledgeAndDrive(
+                                    context,
+                                    msg,
+                                    att,
+                                    index: idx,
+                                  ),
+                            ),
+                          ],
                         );
                       }).toList(),
                     ),
@@ -458,6 +490,15 @@ extension _InboxEmailDetailPane on _InboxScreenState {
           _convertEmailToResearch(msg);
         },
         child: compactLabel(Icons.menu_book, 'Virar Pesquisa'),
+      ),
+      const SizedBox(width: 5),
+      OutlinedButton(
+        key: Key('${keyPrefix}btn_email_save_offline'),
+        style: outlinedStyle,
+        onPressed: () {
+          _saveEmailCompleteOffline(context, msg);
+        },
+        child: compactLabel(Icons.offline_pin_outlined, 'Offline'),
       ),
       const SizedBox(width: 5),
       FilledButton.tonal(
@@ -642,6 +683,8 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                           html: msg.bodyHtml,
                           isDark: isDark,
                           attachments: msg.attachments,
+                          db: ref.read(repositoryProvider).db,
+                          offlineEntryId: _resolveEmailEntryId(msg),
                         ),
                         _buildEmailReferencesBar(msg, isDark),
                         if (msg.attachments.isNotEmpty) ...[
@@ -651,7 +694,9 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                             style: TextStyle(fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(height: 8),
-                          ...msg.attachments.map((att) {
+                          ...msg.attachments.asMap().entries.map((entry) {
+                            final idx = entry.key;
+                            final att = entry.value;
                             final name = att['name']?.toString() ?? 'anexo';
                             final sizeVal = att['size'];
                             final sizeNum = sizeVal is num ? sizeVal : null;
@@ -662,7 +707,13 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                                     ref.read(repositoryProvider).db,
                                   );
                               if (!ctx.mounted) return;
-                              await _openAttachment(ctx, msg, att, accs);
+                              await _openAttachment(
+                                ctx,
+                                msg,
+                                att,
+                                accs,
+                                index: idx,
+                              );
                             }
 
                             return ListTile(
@@ -677,9 +728,28 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                                       '${(sizeNum / 1024).toStringAsFixed(1)} KB',
                                     )
                                   : null,
-                              trailing: IconButton(
-                                icon: const Icon(Icons.open_in_new),
-                                onPressed: openAttachment,
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip:
+                                        'Salvar na Base / Google Drive Cifrado',
+                                    icon: const Icon(
+                                      Icons.cloud_upload_outlined,
+                                    ),
+                                    onPressed: () =>
+                                        _archiveAttachmentToKnowledgeAndDrive(
+                                          ctx,
+                                          msg,
+                                          att,
+                                          index: idx,
+                                        ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.open_in_new),
+                                    onPressed: openAttachment,
+                                  ),
+                                ],
                               ),
                               onTap: openAttachment,
                             );

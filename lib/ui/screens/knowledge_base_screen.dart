@@ -29,6 +29,9 @@ import '../../reports/binary_file_saver.dart';
 import '../../reports/knowledge_and_email_pdf_service.dart';
 import '../../reports/web_downloader.dart';
 import '../../research/research_manager.dart';
+import '../../sync/gdrive_e2ee_media_bridge.dart';
+import '../../sync/media_bytes.dart';
+import '../../sync/supabase_sync_service.dart';
 import '../providers.dart';
 import '../widgets/adaptive_ministry_sheet.dart';
 import '../widgets/app_inline_image_view.dart';
@@ -4695,6 +4698,86 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
         }
       } catch (e, st) {
         AppLogger.warning('Falha ao ler cache doc_bytes_${doc.id}', e, st);
+      }
+    }
+
+    if (resolvedBytes == null || resolvedBytes.isEmpty) {
+      final appDb = ref.read(databaseProvider);
+      final driveRef = await GdriveE2eeMediaBridge.loadReference(
+        appDb,
+        'knowledge_documents',
+        doc.id,
+      );
+      final isRemotePointer =
+          driveRef != null ||
+          doc.filePath.startsWith('gdrive://') ||
+          doc.filePath.startsWith('e2ee://');
+      if (isRemotePointer) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                driveRef != null
+                    ? 'Baixando e decifrando "${doc.title}" do Google Drive...'
+                    : 'Baixando e decifrando "${doc.title}" da nuvem E2EE...',
+              ),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+        try {
+          final ok = await ref
+              .read(supabaseSyncServiceProvider)
+              .downloadEncryptedMediaOnDemand(
+                tableName: 'knowledge_documents',
+                entityId: doc.id,
+                interactive: true,
+              );
+          if (ok) {
+            final refreshed = await (appDb.select(
+              appDb.knowledgeDocuments,
+            )..where((t) => t.id.equals(doc.id))).getSingleOrNull();
+            if (refreshed != null &&
+                refreshed.filePath.isNotEmpty &&
+                !refreshed.filePath.startsWith('gdrive://') &&
+                !refreshed.filePath.startsWith('e2ee://')) {
+              resolvedPath = refreshed.filePath;
+              resolvedBytes = await readMediaBytes(refreshed.filePath);
+            }
+            if (resolvedBytes == null || resolvedBytes.isEmpty) {
+              final kv =
+                  await (appDb.select(appDb.appKvStore)
+                        ..where((t) => t.key.equals('doc_bytes_${doc.id}')))
+                      .getSingleOrNull();
+              if (kv != null && kv.value.isNotEmpty) {
+                resolvedBytes = base64Decode(kv.value);
+              }
+            }
+          } else if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Não foi possível baixar o arquivo: verifique conexão, chave E2EE ou Google Drive padrão.',
+                ),
+                backgroundColor: Colors.orange,
+              ),
+            );
+          }
+        } catch (e, st) {
+          AppLogger.warning(
+            'Erro ao baixar documento sob demanda (${doc.id})',
+            e,
+            st,
+          );
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Erro ao baixar documento: $e'),
+                backgroundColor: Colors.red,
+              ),
+            );
+          }
+        }
       }
     }
 

@@ -428,29 +428,39 @@ extension _InboxEmailCard on _InboxScreenState {
   // MODAL DE DETALHES DE E-MAIL / CARTA
   // ==========================================
 
-  Future<void> _openAttachment(
-    BuildContext context,
+  String _resolveEmailEntryId(JwEmailMessage msg) =>
+      msg.id.startsWith('email_') ? msg.id : 'email_${msg.id}';
+
+  Future<({Uint8List? bytes, String? filePath, String? error})>
+  _resolveAndCacheAttachmentBytes(
     JwEmailMessage msg,
     Map<String, dynamic> att,
-    List<EmailAccount> accounts,
-  ) async {
-    final name = att['name']?.toString() ?? 'anexo';
+    List<EmailAccount> accounts, {
+    int index = 0,
+  }) async {
+    final db = ref.read(repositoryProvider).db;
+    final entryId = _resolveEmailEntryId(msg);
+    final name = att['name']?.toString() ?? 'anexo_$index';
+    final mimeType =
+        att['mimeType']?.toString() ??
+        att['contentType']?.toString() ??
+        'application/octet-stream';
     final rawPath = att['path']?.toString().trim();
     final hasPath = rawPath != null && rawPath.isNotEmpty;
-    final rawType = att['type']?.toString().trim();
-    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
-    final type = (rawType != null && rawType.isNotEmpty)
-        ? rawType
-        : (ext.isNotEmpty ? ext : 'file');
-    final base64Str = att['base64']?.toString();
-    final rawBytesVal = att['rawBytes'];
+    final attKey = EmailOfflineCacheService.buildAttachmentCacheKey(
+      att,
+      index: index,
+    );
+
     Uint8List? rawBytes;
+    final rawBytesVal = att['rawBytes'];
     if (rawBytesVal is Uint8List) {
       rawBytes = rawBytesVal;
     } else if (rawBytesVal is List) {
       rawBytes = Uint8List.fromList(rawBytesVal.whereType<int>().toList());
     }
 
+    final base64Str = att['base64']?.toString();
     if (rawBytes == null && base64Str != null && base64Str.isNotEmpty) {
       try {
         var cleaned = base64Str.trim();
@@ -461,62 +471,329 @@ extension _InboxEmailCard on _InboxScreenState {
         cleaned = cleaned.replaceAll(RegExp(r'\s+'), '');
         rawBytes = base64.decode(cleaned);
         att['rawBytes'] = rawBytes;
-      } catch (_) {}
-    }
-
-    if (rawBytes == null && !hasPath) {
-      final attachmentId = att['attachmentId'] as String?;
-      if (attachmentId != null && attachmentId.isNotEmpty) {
-        try {
-          final acc = accounts.cast<EmailAccount?>().firstWhere(
-            (a) =>
-                a?.email.toLowerCase() ==
-                (msg.accountEmail ?? '').toLowerCase(),
-            orElse: () => accounts.cast<EmailAccount?>().firstWhere(
-              (a) => a?.isOAuth == true,
-              orElse: () => null,
-            ),
-          );
-          if (acc != null) {
-            Uint8List? downloaded;
-            if (acc.incomingProtocol == 'gmail_api') {
-              downloaded = await GmailOAuthService().downloadAttachment(
-                accountId: acc.id,
-                messageId: msg.id,
-                attachmentId: attachmentId,
-              );
-            } else if (acc.incomingProtocol == 'microsoft_graph') {
-              downloaded = await MicrosoftOAuthService().downloadAttachment(
-                accountId: acc.id,
-                messageId: msg.id,
-                attachmentId: attachmentId,
-              );
-            }
-            if (downloaded != null && downloaded.isNotEmpty) {
-              rawBytes = downloaded;
-              att['rawBytes'] = downloaded;
-            }
-          }
-        } catch (e) {
-          AppLogger.warning('Falha ao baixar anexo sob demanda: $e');
-        }
+      } catch (e, st) {
+        AppLogger.debug('Falha ao decodificar base64 do anexo ($name): $e', st);
       }
     }
 
+    if (rawBytes != null && rawBytes.isNotEmpty) {
+      try {
+        await EmailOfflineCacheService.cacheAttachmentBytes(
+          db: db,
+          entryId: entryId,
+          attachmentKey: attKey,
+          fileName: name,
+          mimeType: mimeType,
+          bytes: rawBytes,
+        );
+      } catch (e, st) {
+        AppLogger.warning(
+          'Falha ao gravar anexo em cache offline ($name)',
+          e,
+          st,
+        );
+      }
+      return (bytes: rawBytes, filePath: hasPath ? rawPath : null, error: null);
+    }
+
+    // Consulta cache offline antes de ir à rede.
+    try {
+      final cached = await EmailOfflineCacheService.readCachedAttachmentBytes(
+        db: db,
+        entryId: entryId,
+        attachmentKey: attKey,
+      );
+      if (cached != null && cached.isNotEmpty) {
+        att['rawBytes'] = cached;
+        return (bytes: cached, filePath: hasPath ? rawPath : null, error: null);
+      }
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha ao consultar cache offline do anexo ($name)',
+        e,
+        st,
+      );
+    }
+
+    if (hasPath) {
+      try {
+        final localBytes = await readMediaBytes(rawPath);
+        if (localBytes != null && localBytes.isNotEmpty) {
+          return (bytes: localBytes, filePath: rawPath, error: null);
+        }
+      } catch (e, st) {
+        AppLogger.debug(
+          'Falha ao ler caminho local do anexo ($rawPath): $e',
+          st,
+        );
+      }
+      return (bytes: null, filePath: rawPath, error: null);
+    }
+
+    final attachmentId = att['attachmentId'] as String?;
+    if (attachmentId != null && attachmentId.isNotEmpty) {
+      try {
+        final acc = accounts.cast<EmailAccount?>().firstWhere(
+          (a) =>
+              a?.email.toLowerCase() == (msg.accountEmail ?? '').toLowerCase(),
+          orElse: () => accounts.cast<EmailAccount?>().firstWhere(
+            (a) => a?.isOAuth == true,
+            orElse: () => null,
+          ),
+        );
+        if (acc != null) {
+          Uint8List? downloaded;
+          if (acc.incomingProtocol == 'gmail_api') {
+            downloaded = await GmailOAuthService().downloadAttachment(
+              accountId: acc.id,
+              messageId: msg.id,
+              attachmentId: attachmentId,
+            );
+          } else if (acc.incomingProtocol == 'microsoft_graph') {
+            downloaded = await MicrosoftOAuthService().downloadAttachment(
+              accountId: acc.id,
+              messageId: msg.id,
+              attachmentId: attachmentId,
+            );
+          }
+          if (downloaded != null && downloaded.isNotEmpty) {
+            att['rawBytes'] = downloaded;
+            try {
+              await EmailOfflineCacheService.cacheAttachmentBytes(
+                db: db,
+                entryId: entryId,
+                attachmentKey: attKey,
+                fileName: name,
+                mimeType: mimeType,
+                bytes: downloaded,
+              );
+            } catch (e, st) {
+              AppLogger.warning(
+                'Anexo baixado, mas falha ao persistir cache offline ($name)',
+                e,
+                st,
+              );
+            }
+            return (bytes: downloaded, filePath: null, error: null);
+          }
+        }
+      } catch (e, st) {
+        AppLogger.warning('Falha ao baixar anexo sob demanda ($name)', e, st);
+        return (bytes: null, filePath: null, error: e.toString());
+      }
+    }
+
+    return (bytes: null, filePath: null, error: null);
+  }
+
+  Future<void> _openAttachment(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att,
+    List<EmailAccount> accounts, {
+    int index = 0,
+  }) async {
+    final name = att['name']?.toString() ?? 'anexo';
+    final rawType = att['type']?.toString().trim();
+    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+    final type = (rawType != null && rawType.isNotEmpty)
+        ? rawType
+        : (ext.isNotEmpty ? ext : 'file');
+
+    final resolved = await _resolveAndCacheAttachmentBytes(
+      msg,
+      att,
+      accounts,
+      index: index,
+    );
+
     if (!context.mounted) return;
-    if (rawBytes == null && !hasPath) {
+    if ((resolved.bytes == null || resolved.bytes!.isEmpty) &&
+        (resolved.filePath == null || resolved.filePath!.isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Anexo indisponível para abrir.')),
+        SnackBar(
+          content: Text(
+            resolved.error != null
+                ? 'Erro ao baixar anexo ($name): ${resolved.error}'
+                : 'Anexo indisponível para abrir offline.',
+          ),
+        ),
       );
       return;
     }
     showUniversalAttachmentViewer(
       context,
-      filePath: hasPath ? rawPath : name,
+      filePath: resolved.filePath ?? name,
       title: name,
       fileType: type,
-      bytes: rawBytes,
+      bytes: resolved.bytes,
     );
+  }
+
+  Future<void> _saveEmailCompleteOffline(
+    BuildContext context,
+    JwEmailMessage msg,
+  ) async {
+    final db = ref.read(repositoryProvider).db;
+    final entryId = _resolveEmailEntryId(msg);
+    try {
+      final accounts = await EmailAccountsManager.loadAccounts(db);
+      var attFailures = 0;
+      for (var i = 0; i < msg.attachments.length; i++) {
+        final res = await _resolveAndCacheAttachmentBytes(
+          msg,
+          msg.attachments[i],
+          accounts,
+          index: i,
+        );
+        if ((res.bytes == null || res.bytes!.isEmpty) &&
+            (res.filePath == null || res.filePath!.isEmpty)) {
+          attFailures++;
+        }
+      }
+      final imgStatus =
+          await EmailOfflineCacheService.cacheRemoteImagesForEmail(
+            db: db,
+            entryId: entryId,
+            html: msg.bodyHtml ?? '',
+          );
+      if (mounted) _updateState(() {});
+      if (!context.mounted) return;
+
+      final details = <String>[
+        '${imgStatus.cachedAttachmentCount} anexo(s) e ${imgStatus.cachedImageCount} imagem(ns) disponíveis offline',
+        if (attFailures > 0) '$attFailures anexo(s) não baixado(s)',
+        if (imgStatus.failedImageUrls.isNotEmpty)
+          imgStatus.hadWebCorsLimitation
+              ? '${imgStatus.failedImageUrls.length} imagem(ns) externa(s) bloqueada(s) por CORS neste navegador'
+              : '${imgStatus.failedImageUrls.length} imagem(ns) externa(s) indisponível(eis)',
+      ];
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(details.join(' • ')),
+          backgroundColor:
+              (attFailures == 0 && imgStatus.failedImageUrls.isEmpty)
+              ? Colors.green.shade700
+              : Colors.amber.shade800,
+        ),
+      );
+    } catch (e, st) {
+      AppLogger.error('Erro ao salvar e-mail offline ($entryId)', e, st);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Erro ao salvar e-mail offline: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _archiveAttachmentToKnowledgeAndDrive(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+  }) async {
+    try {
+      final db = ref.read(repositoryProvider).db;
+      final accounts = await EmailAccountsManager.loadAccounts(db);
+      final resolved = await _resolveAndCacheAttachmentBytes(
+        msg,
+        att,
+        accounts,
+        index: index,
+      );
+      var bytes = resolved.bytes;
+      if ((bytes == null || bytes.isEmpty) &&
+          resolved.filePath != null &&
+          resolved.filePath!.isNotEmpty) {
+        bytes = await readMediaBytes(resolved.filePath!);
+      }
+      if (bytes == null || bytes.isEmpty) {
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Baixe o anexo primeiro antes de enviar para a Base / Drive Cifrado.',
+            ),
+          ),
+        );
+        return;
+      }
+
+      final fileName = att['name']?.toString().trim().isNotEmpty == true
+          ? att['name'].toString().trim()
+          : 'anexo_${DateTime.now().millisecondsSinceEpoch}.bin';
+      final ext = fileName.contains('.')
+          ? fileName.split('.').last.toLowerCase()
+          : 'bin';
+      String docsDir = '';
+      if (!kIsWeb) {
+        try {
+          docsDir = await resolveDefaultDocumentsDir();
+        } catch (e, st) {
+          AppLogger.debug(
+            'Diretório de documentos indisponível ao arquivar anexo; usando KV local: $e',
+            st,
+          );
+        }
+      }
+      var targetPath = fileName;
+      if (!kIsWeb && docsDir.isNotEmpty) {
+        final saved = await saveMediaBytes(
+          baseDir: docsDir,
+          subDir: 'documents',
+          fileName: '${DateTime.now().millisecondsSinceEpoch}_$fileName',
+          bytes: bytes,
+        );
+        if (saved != null && saved.isNotEmpty) {
+          targetPath = saved;
+        }
+      }
+
+      final km = KnowledgeManager(db: db);
+      final doc = await km.registerDocument(
+        title: fileName,
+        fileName: fileName,
+        fileType: ext,
+        fileSize: bytes.length,
+        filePath: targetPath,
+        originInboxId: _resolveEmailEntryId(msg),
+        documentBytes: bytes,
+        description: 'Salvo do e-mail: ${msg.subject}',
+      );
+      if ((kIsWeb || docsDir.isEmpty) && bytes.length <= 4 * 1024 * 1024) {
+        await db
+            .into(db.appKvStore)
+            .insertOnConflictUpdate(
+              AppKvStoreCompanion.insert(
+                key: 'doc_bytes_${doc.id}',
+                value: base64Encode(bytes),
+                updatedAt: drift.Value(DateTime.now().toUtc()),
+              ),
+            );
+      }
+
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '"$fileName" salvo na Base de Conhecimento (será cifrado no Google Drive na próxima sincronização).',
+          ),
+          backgroundColor: Colors.green.shade700,
+        ),
+      );
+    } catch (e, st) {
+      AppLogger.error('Erro ao salvar anexo na Base / Drive Cifrado', e, st);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Erro ao salvar anexo na Base: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
   }
 
   void _openEmailReaderScreen(

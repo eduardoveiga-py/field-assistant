@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,8 +28,11 @@ import 'crypto/encrypted_record.dart';
 import 'crypto/encrypted_record_checkpoint.dart';
 import 'crypto/encrypted_record_sync.dart';
 import 'e2ee_local_backfill.dart';
+import 'gdrive_e2ee_media_bridge.dart';
+import 'media_sync_preference_service.dart';
 import 'realtime_sync_notifier.dart';
 import 'supabase_keepalive_service.dart';
+import 'supabase_media_migration_service.dart';
 import 'supabase_sync_payload_codec.dart';
 
 part 'supabase_sync_local_store.dart';
@@ -93,6 +97,8 @@ abstract class _SupabaseSyncServiceBase {
   Future<String> Function()? get documentsDirectoryProvider;
   bool get strictStorageAuth;
   E2eeService get e2eeService;
+  GdriveE2eeMediaBridge get gdriveMediaBridge;
+  bool get hasCustomDriveBridge;
   bool get allowLegacySyncForTesting;
   bool get allowEncryptedSyncForTesting;
   String? get authenticatedOwnerOverrideForTesting;
@@ -103,6 +109,7 @@ abstract class _SupabaseSyncServiceBase {
 
   Future<({String? ownerId, SyncProcessResult? blockedResult})>
   _evaluateSyncGate(SupabaseClient? client);
+  Future<int> flushPendingDriveUploads({String? ownerIdOverride});
   SyncProcessResult _blockedUntilEncryption();
   void _setStatus(SyncStatus status);
   Future<T> _serializeSyncOperation<T>(Future<T> Function() operation);
@@ -189,10 +196,11 @@ abstract class _SupabaseSyncServiceBase {
     required EncryptedMediaTransfer transfer,
     required List<String> errors,
   });
+  Future<void> _markPendingMediaDownload(String tableName, String entityId);
   Future<bool> _downloadEncryptedMediaForTable({
     required String tableName,
     required String entityId,
-    required EncryptedMediaTransfer transfer,
+    required EncryptedMediaTransfer? transfer,
   });
 
   Future<SyncProcessResult> _fetchRemoteChangesE2ee(
@@ -423,12 +431,24 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
     this.allowEncryptedSyncForTesting = false,
     this.authenticatedOwnerOverrideForTesting,
     E2eeService? e2eeServiceOverride,
+    GdriveE2eeMediaBridge? gdriveMediaBridgeOverride,
   }) : e2eeService =
-           e2eeServiceOverride ?? E2eeService(client: clientOverride, db: db);
+           e2eeServiceOverride ?? E2eeService(client: clientOverride, db: db),
+       gdriveMediaBridge =
+           gdriveMediaBridgeOverride ?? const GdriveE2eeMediaBridge(),
+       _hasCustomDriveBridge = gdriveMediaBridgeOverride != null;
 
   /// Serviço de criptografia de ponta a ponta (E2EE)
   @override
   final E2eeService e2eeService;
+
+  @override
+  final GdriveE2eeMediaBridge gdriveMediaBridge;
+
+  final bool _hasCustomDriveBridge;
+
+  @override
+  bool get hasCustomDriveBridge => _hasCustomDriveBridge;
 
   /// Apenas testes legados com cliente simulado; nunca habilita transferência em release.
   @visibleForTesting
@@ -743,9 +763,17 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
         isConfigured &&
         pullResult.errors.isEmpty &&
         pushResult.errors.isEmpty) {
-      unawaited(
-        SupabaseKeepaliveService.recordConfirmedActivity(db, method: 'sync'),
-      );
+      try {
+        await SupabaseKeepaliveService.recordConfirmedActivity(
+          db,
+          method: 'sync',
+        );
+      } catch (e, st) {
+        AppLogger.debug(
+          'Falha não-bloqueante ao registrar atividade keep-alive pós-sync: $e',
+          st,
+        );
+      }
     }
     final totalConflicts = pullResult.conflictCount + pushResult.conflictCount;
     final allErrors = [...pullResult.errors, ...pushResult.errors];
@@ -764,6 +792,255 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
       conflictCount: totalConflicts,
       errors: allErrors,
       message: message,
+    );
+  }
+
+  /// Baixa e decifra sob demanda mídia E2EE (preferindo Google Drive appDataFolder
+  /// e mantendo fallback para legado Supabase Storage), gravando no disco/Web cache local.
+  Future<bool> downloadEncryptedMediaOnDemand({
+    required String tableName,
+    required String entityId,
+    String? ownerIdOverride,
+    bool interactive = true,
+  }) async {
+    SupabaseClient? client = clientOverride;
+    if (client == null && isInitialized) {
+      client = Supabase.instance.client;
+    }
+    final ownerId =
+        (ownerIdOverride?.trim().isNotEmpty == true
+            ? ownerIdOverride!.trim()
+            : null) ??
+        _resolveAuthenticatedUserId(client) ??
+        await SyncOwnerGuard.getBoundOwnerId(db);
+    if (ownerId == null || ownerId.isEmpty) {
+      return false;
+    }
+    final key = await e2eeService.getKey(ownerId);
+    if (key == null) {
+      return false;
+    }
+    final transfer = client != null
+        ? await _getEncryptedMediaTransfer(client, ownerId)
+        : null;
+    return _downloadEncryptedMediaWithVault(
+      tableName: tableName,
+      entityId: entityId,
+      transfer: transfer,
+      key: key,
+      ownerId: ownerId,
+      interactiveDrive: interactive,
+    );
+  }
+
+  /// Tenta enviar mídias criadas offline (`pending_drive_upload_v1|...`) agora
+  /// para o Google Drive cifrado e enfileira atualização leve de ponteiro no Supabase.
+  @override
+  Future<int> flushPendingDriveUploads({String? ownerIdOverride}) async {
+    final pending = await GdriveE2eeMediaBridge.listPendingDriveUploads(db);
+    if (pending.isEmpty) return 0;
+
+    SupabaseClient? client = clientOverride;
+    if (client == null && isInitialized) {
+      client = Supabase.instance.client;
+    }
+    final ownerId =
+        (ownerIdOverride?.trim().isNotEmpty == true
+            ? ownerIdOverride!.trim()
+            : null) ??
+        _resolveAuthenticatedUserId(client) ??
+        await SyncOwnerGuard.getBoundOwnerId(db);
+    if (ownerId == null || ownerId.isEmpty) return 0;
+    final key = await e2eeService.getKey(ownerId);
+    if (key == null) return 0;
+
+    final primaryEmail =
+        await GdriveE2eeMediaBridge.resolvePrimaryEmailIfConfigured(db);
+    if (primaryEmail == null && !hasCustomDriveBridge) return 0;
+
+    var flushed = 0;
+    for (final item in pending) {
+      final rowMap = await _getLocalMap(item.tableName, item.entityId);
+      if (rowMap == null) {
+        await GdriveE2eeMediaBridge.clearPendingDriveUpload(
+          db,
+          item.tableName,
+          item.entityId,
+        );
+        continue;
+      }
+      final cleanPayload = SupabaseSyncPayloadCodec.normalizeRemotePayload(
+        SupabaseSyncPayloadCodec.sanitizePayload(item.tableName, rowMap),
+      );
+      final mediaInfo = await _readLocalBytesForTable(
+        item.tableName,
+        item.entityId,
+      );
+      if (mediaInfo == null) continue;
+      try {
+        final ref = await gdriveMediaBridge.uploadEncryptedMedia(
+          db: db,
+          key: key,
+          owner: ownerId,
+          tableName: item.tableName,
+          entityId: item.entityId,
+          bucket: mediaInfo.bucket,
+          mediaId: mediaInfo.mediaId,
+          plaintextBytes: mediaInfo.bytes,
+          ownerEmailHint: primaryEmail,
+        );
+        cleanPayload['e2ee_media_storage'] = 'gdrive_appdata';
+        cleanPayload['e2ee_drive_file_id'] = ref.fileId;
+        cleanPayload['e2ee_drive_owner_email'] = ref.ownerEmail;
+        cleanPayload['e2ee_media_sha256'] = ref.sha256;
+        cleanPayload['e2ee_media_bytes'] = ref.sizeBytes;
+        cleanPayload['e2ee_media_bucket'] = mediaInfo.bucket;
+        cleanPayload['e2ee_media_id'] = mediaInfo.mediaId;
+        await repository.recordSyncOperation(
+          entityType: item.tableName,
+          entityId: item.entityId,
+          operation: 'UPDATE',
+          payload: cleanPayload,
+        );
+        flushed++;
+      } catch (e, st) {
+        AppLogger.warning(
+          'Ainda não foi possível reenviar mídia pendente ${item.tableName}/${item.entityId} para o Drive',
+          e,
+          st,
+        );
+      }
+    }
+    return flushed;
+  }
+
+  Future<({String bucket, String mediaId, Uint8List bytes})?>
+  _readLocalBytesForTable(String tableName, String entityId) async {
+    switch (tableName) {
+      case 'voice_notes':
+        final vn = await (db.select(
+          db.voiceNotes,
+        )..where((t) => t.id.equals(entityId))).getSingleOrNull();
+        final path = vn?.audioFilePath ?? '';
+        if (path.isEmpty) return null;
+        final bytes = await readMediaBytes(path);
+        if (bytes == null || bytes.isEmpty) return null;
+        return (bucket: 'voice_notes', mediaId: entityId, bytes: bytes);
+      case 'knowledge_documents':
+        final doc = await (db.select(
+          db.knowledgeDocuments,
+        )..where((t) => t.id.equals(entityId))).getSingleOrNull();
+        if (doc == null) return null;
+        Uint8List? bytes;
+        if (doc.filePath.isNotEmpty &&
+            !doc.filePath.startsWith('e2ee://') &&
+            !doc.filePath.startsWith('gdrive://')) {
+          bytes = await readMediaBytes(doc.filePath);
+        }
+        if (bytes == null || bytes.isEmpty) {
+          final kv =
+              await (db.select(db.appKvStore)
+                    ..where((t) => t.key.equals('doc_bytes_$entityId')))
+                  .getSingleOrNull();
+          if (kv != null && kv.value.isNotEmpty) {
+            bytes = base64Decode(kv.value);
+          }
+        }
+        if (bytes == null || bytes.isEmpty) return null;
+        return (bucket: 'knowledge_vault', mediaId: entityId, bytes: bytes);
+      case 'person_photos':
+        final photo = await (db.select(
+          db.personPhotos,
+        )..where((t) => t.id.equals(entityId))).getSingleOrNull();
+        if (photo == null) return null;
+        Uint8List? bytes;
+        final fp = photo.filePath;
+        if (fp != null &&
+            fp.isNotEmpty &&
+            !fp.startsWith('http') &&
+            !fp.startsWith('e2ee://') &&
+            !fp.startsWith('gdrive://')) {
+          bytes = await readMediaBytes(fp);
+        }
+        if ((bytes == null || bytes.isEmpty) &&
+            photo.imageData.startsWith('data:image/')) {
+          final comma = photo.imageData.indexOf(',');
+          if (comma != -1) {
+            bytes = Uint8List.fromList(
+              base64Decode(photo.imageData.substring(comma + 1)),
+            );
+          }
+        }
+        if (bytes == null || bytes.isEmpty) return null;
+        return (bucket: 'person_photos', mediaId: entityId, bytes: bytes);
+      case 'ticuna_words':
+      case 'ticuna_phrases':
+        final rowMap = await _getLocalMap(tableName, entityId);
+        final audioPath =
+            rowMap?['audio_path']?.toString() ??
+            rowMap?['audioPath']?.toString() ??
+            '';
+        if (audioPath.isEmpty ||
+            audioPath.startsWith('http') ||
+            audioPath.startsWith('e2ee://') ||
+            audioPath.startsWith('gdrive://')) {
+          return null;
+        }
+        final bytes = await readMediaBytes(audioPath);
+        if (bytes == null || bytes.isEmpty) return null;
+        return (
+          bucket: 'ticuna_audio',
+          mediaId: '${tableName}_$entityId',
+          bytes: bytes,
+        );
+      default:
+        return null;
+    }
+  }
+
+  /// Migra mídias legadas presentes no Supabase Storage para o Google Drive cifrado
+  /// da Conta Padrão com verificação SHA-256 antes de remover os blobs antigos.
+  Future<MediaMigrationReport> migrateLegacySupabaseMediaToDrive({
+    String? ownerIdOverride,
+    void Function(int current, int total, String label)? onProgress,
+  }) async {
+    SupabaseClient? client = clientOverride;
+    if (client == null && isInitialized) {
+      client = Supabase.instance.client;
+    }
+    final ownerId =
+        (ownerIdOverride?.trim().isNotEmpty == true
+            ? ownerIdOverride!.trim()
+            : null) ??
+        _resolveAuthenticatedUserId(client) ??
+        await SyncOwnerGuard.getBoundOwnerId(db);
+    if (ownerId == null || ownerId.isEmpty) {
+      return const MediaMigrationReport(
+        totalCandidates: 0,
+        migratedCount: 0,
+        supabaseDeletedCount: 0,
+        skippedCount: 0,
+        failures: [
+          MediaMigrationFailure(
+            tableName: 'auth',
+            entityId: 'supabase',
+            error: 'Conecte sua conta Supabase antes de migrar arquivos.',
+          ),
+        ],
+      );
+    }
+    final transfer = client != null
+        ? await _getEncryptedMediaTransfer(client, ownerId)
+        : null;
+    return const SupabaseMediaMigrationService().migrateLegacyMediaToDrive(
+      db: db,
+      repository: repository,
+      e2eeService: e2eeService,
+      ownerId: ownerId,
+      legacyTransfer: transfer,
+      loadLocalMap: _getLocalMap,
+      gdriveBridge: gdriveMediaBridge,
+      onProgress: onProgress,
     );
   }
 

@@ -20,7 +20,15 @@ mixin _SupabaseSyncLegacyMedia on _SupabaseSyncServiceBase {
     if (documentsDirectoryProvider != null) {
       return await documentsDirectoryProvider!();
     }
-    return await resolveDefaultDocumentsDir();
+    try {
+      return await resolveDefaultDocumentsDir();
+    } on Exception catch (e, st) {
+      AppLogger.debug(
+        'Diretório de documentos indisponível; usando fallback KV quando aplicável: $e',
+        st,
+      );
+      return '';
+    }
   }
 
   void _assertPlaintextMediaAllowedInLegacyTestOnly() {
