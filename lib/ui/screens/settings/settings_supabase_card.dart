@@ -612,6 +612,11 @@ extension _SettingsSupabaseCard on _SettingsScreenState {
                 ),
               ],
             ),
+            const SizedBox(height: 14),
+            _SupabaseKeepalivePanel(
+              db: ref.read(databaseProvider),
+              isSupabaseConfigured: isSupabaseReady,
+            ),
           ],
         ),
       ),
@@ -769,6 +774,288 @@ extension _SettingsSupabaseCard on _SettingsScreenState {
           );
         },
       ),
+    );
+  }
+}
+
+class _SupabaseKeepalivePanel extends StatefulWidget {
+  final AppDatabase db;
+  final bool isSupabaseConfigured;
+
+  const _SupabaseKeepalivePanel({
+    required this.db,
+    required this.isSupabaseConfigured,
+  });
+
+  @override
+  State<_SupabaseKeepalivePanel> createState() =>
+      _SupabaseKeepalivePanelState();
+}
+
+class _SupabaseKeepalivePanelState extends State<_SupabaseKeepalivePanel> {
+  final SupabaseKeepaliveService _keepaliveService = SupabaseKeepaliveService();
+  late Future<SupabaseKeepaliveStatus> _statusFuture;
+  bool _isPinging = false;
+  String? _lastFeedback;
+  bool _lastFeedbackError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _statusFuture = _keepaliveService.getStatus(widget.db);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SupabaseKeepalivePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.db != widget.db ||
+        oldWidget.isSupabaseConfigured != widget.isSupabaseConfigured) {
+      _reload();
+    }
+  }
+
+  void _reload() {
+    setState(() {
+      _statusFuture = _keepaliveService.getStatus(widget.db);
+    });
+  }
+
+  Future<void> _toggleEnabled(bool enabled) async {
+    try {
+      await SupabaseKeepaliveService.setEnabled(widget.db, enabled);
+      if (!mounted) return;
+      _lastFeedback = enabled
+          ? 'Proteção anti-pausa ativada neste aparelho.'
+          : 'Keep-alive automático pausado neste aparelho.';
+      _lastFeedbackError = false;
+      _reload();
+    } catch (e, st) {
+      AppLogger.error('Erro ao alterar keep-alive do Supabase', e, st);
+      if (!mounted) return;
+      setState(() {
+        _lastFeedback = 'Erro ao salvar preferência: $e';
+        _lastFeedbackError = true;
+      });
+    }
+  }
+
+  Future<void> _pingNow() async {
+    if (_isPinging) return;
+    setState(() {
+      _isPinging = true;
+      _lastFeedback = null;
+      _lastFeedbackError = false;
+    });
+    try {
+      final result = await _keepaliveService.pingNow(widget.db);
+      if (!mounted) return;
+      setState(() {
+        _isPinging = false;
+        _lastFeedback = result.message;
+        _lastFeedbackError = !result.success;
+        _statusFuture = _keepaliveService.getStatus(widget.db);
+      });
+    } catch (e, st) {
+      AppLogger.error('Erro inesperado no ping manual do Supabase', e, st);
+      if (!mounted) return;
+      setState(() {
+        _isPinging = false;
+        _lastFeedback = 'Falha inesperada ao testar keep-alive: $e';
+        _lastFeedbackError = true;
+      });
+    }
+  }
+
+  Future<void> _openDashboard(Uri uri) async {
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched && mounted) {
+        setState(() {
+          _lastFeedback = 'Não foi possível abrir ${uri.toString()}';
+          _lastFeedbackError = true;
+        });
+      }
+    } catch (e, st) {
+      AppLogger.warning('Falha ao abrir painel Supabase', e, st);
+      if (!mounted) return;
+      setState(() {
+        _lastFeedback = 'Falha ao abrir painel: $e';
+        _lastFeedbackError = true;
+      });
+    }
+  }
+
+  (Color, String, IconData) _riskPresentation(SupabaseKeepaliveStatus status) {
+    switch (status.riskLevel) {
+      case SupabasePauseRisk.healthy:
+        return (
+          Colors.green.shade700,
+          'Ativo (sem risco de pausa)',
+          Icons.favorite_rounded,
+        );
+      case SupabasePauseRisk.warning:
+        return (
+          Colors.orange.shade800,
+          'Atenção (${status.daysSinceLastActivity ?? '?'}d sem atividade)',
+          Icons.schedule_rounded,
+        );
+      case SupabasePauseRisk.critical:
+        return (
+          Colors.red.shade700,
+          'Risco de pausa (${status.daysSinceLastActivity ?? '7'}d+)',
+          Icons.warning_amber_rounded,
+        );
+      case SupabasePauseRisk.unknown:
+        return (
+          Colors.blueGrey.shade600,
+          widget.isSupabaseConfigured
+              ? 'Ainda sem ping registrado'
+              : 'Servidor não configurado',
+          Icons.help_outline_rounded,
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return FutureBuilder<SupabaseKeepaliveStatus>(
+      future: _statusFuture,
+      builder: (context, snapshot) {
+        final status = snapshot.data;
+        final isEnabled = status?.enabled ?? true;
+        final (riskColor, riskLabel, riskIcon) = status == null
+            ? (
+                Colors.blueGrey.shade600,
+                'Carregando atividade...',
+                Icons.hourglass_empty_rounded,
+              )
+            : _riskPresentation(status);
+
+        return Container(
+          key: const ValueKey('supabase_keepalive_panel'),
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest.withValues(
+              alpha: 0.35,
+            ),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(riskIcon, size: 18, color: riskColor),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Proteção Anti-Pausa (Free Tier)',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: riskColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      riskLabel,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: riskColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'O plano gratuito do Supabase pausa projetos após 7 dias seguidos sem atividade. '
+                'Mantemos um workflow agendado a cada 48h e pings leves opcionais ao abrir o app.',
+                style: TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 4),
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile.adaptive(
+                  key: const ValueKey('supabase_keepalive_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text(
+                    'Manter Supabase ativo ao abrir o app',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    status?.lastConfirmedAt != null
+                        ? 'Última atividade: ${AppDateUtils.formatDateTime(status!.lastConfirmedAt!.toLocal())}'
+                              '${status.lastMethod != null ? ' (${status.lastMethod})' : ''}'
+                        : 'Nenhum registro local de ping ainda.',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  value: isEnabled,
+                  onChanged: _toggleEnabled,
+                ),
+              ),
+              if (_lastFeedback != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  _lastFeedback!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: _lastFeedbackError
+                        ? Colors.red.shade700
+                        : Colors.green.shade700,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    key: const ValueKey('supabase_keepalive_ping_btn'),
+                    onPressed: _isPinging ? null : _pingNow,
+                    icon: _isPinging
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.bolt_rounded, size: 16),
+                    label: Text(
+                      _isPinging ? 'Testando...' : 'Testar Keep-Alive Agora',
+                    ),
+                  ),
+                  if (status?.dashboardUri != null)
+                    TextButton.icon(
+                      key: const ValueKey('supabase_keepalive_panel_btn'),
+                      onPressed: () => _openDashboard(status!.dashboardUri),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                      label: const Text('Abrir Painel Supabase'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

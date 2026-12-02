@@ -27,6 +27,21 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (accounts.any((a) => a.isGmailApi)) ...[
+                      _PrimaryGoogleAccountBanner(
+                        db: db,
+                        accounts: accounts,
+                        onReconnectPrimary: (acc) => _connectGmailOAuth(
+                          db,
+                          requestUnifiedServices: true,
+                          expectedEmail: acc.email,
+                        ),
+                        onPrimaryChanged: () {
+                          if (mounted) _updateState(() {});
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     if (accounts.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 8),
@@ -110,6 +125,14 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
                                 runSpacing: 6,
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
+                                  if (acc.isGmailApi)
+                                    _GooglePrimaryAccountBadgeAndAction(
+                                      db: db,
+                                      account: acc,
+                                      onPrimaryChanged: () {
+                                        if (mounted) _updateState(() {});
+                                      },
+                                    ),
                                   if (acc.isOAuth)
                                     FutureBuilder<OAuthTokenBundle?>(
                                       future: const OAuthTokenStore()
@@ -508,10 +531,30 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
     passCtrl.dispose();
   }
 
-  Future<void> _connectGmailOAuth(AppDatabase db) async {
+  Future<void> _connectGmailOAuth(
+    AppDatabase db, {
+    bool? requestUnifiedServices,
+    String? expectedEmail,
+  }) async {
     try {
+      final currentPrimary =
+          await GoogleMasterAccountService.resolvePrimaryGoogleAccount(
+            db,
+            persistAutoSelection: false,
+          );
+      final normalizedExpected = expectedEmail?.trim().toLowerCase();
+      final shouldUnify =
+          requestUnifiedServices ??
+          (currentPrimary == null ||
+              (normalizedExpected != null &&
+                  currentPrimary.email.trim().toLowerCase() ==
+                      normalizedExpected));
       final service = GmailOAuthService();
-      final res = await service.authenticateUser();
+      final res = await service.authenticateUser(
+        scopes: shouldUnify
+            ? GoogleMasterAccountService.unifiedPrimaryScopes
+            : null,
+      );
       if (res == null) return;
 
       final existingAccounts = await EmailAccountsManager.loadAccounts(db);
@@ -545,11 +588,45 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
 
       await EmailAccountsManager.saveAccount(db, acc);
       await const OAuthTokenStore().saveTokenBundle(acc.id, res.tokenBundle);
+      final primary =
+          await GoogleMasterAccountService.resolvePrimaryGoogleAccount(db);
+      if (primary != null && primary.id == acc.id) {
+        await GoogleMasterAccountService.mirrorPrimaryBundleToCalendarIfPermitted(
+          account: acc,
+          bundle: res.tokenBundle,
+        );
+      }
 
       unawaited(() async {
         try {
-          await EmailSyncCoordinator(db).syncAll();
-        } catch (_) {}
+          final syncRes = await EmailSyncCoordinator(db).syncAll();
+          if (syncRes.hasErrors && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Conta Gmail conectada, mas sincronização retornou aviso: ${syncRes.failedDetails.first}',
+                ),
+                backgroundColor: Colors.amber.shade800,
+              ),
+            );
+          }
+        } catch (e, st) {
+          AppLogger.warning(
+            'Falha ao sincronizar Gmail após conexão OAuth',
+            e,
+            st,
+          );
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Conta conectada, mas falha ao sincronizar e-mails: $e',
+                ),
+                backgroundColor: Colors.amber.shade800,
+              ),
+            );
+          }
+        }
       }());
 
       if (mounted) {
@@ -680,9 +757,326 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
 
   Future<void> _reconnectOAuthAccount(AppDatabase db, EmailAccount acc) async {
     if (acc.isGmailApi) {
-      await _connectGmailOAuth(db);
+      await _connectGmailOAuth(db, expectedEmail: acc.email);
     } else if (acc.isMicrosoftGraph) {
       await _connectMicrosoftOAuth(db, accountEmailHint: acc.email);
     }
+  }
+}
+
+class _PrimaryGoogleAccountBanner extends StatefulWidget {
+  final AppDatabase db;
+  final List<EmailAccount> accounts;
+  final Future<void> Function(EmailAccount primaryAccount) onReconnectPrimary;
+  final VoidCallback onPrimaryChanged;
+
+  const _PrimaryGoogleAccountBanner({
+    required this.db,
+    required this.accounts,
+    required this.onReconnectPrimary,
+    required this.onPrimaryChanged,
+  });
+
+  @override
+  State<_PrimaryGoogleAccountBanner> createState() =>
+      _PrimaryGoogleAccountBannerState();
+}
+
+class _PrimaryGoogleAccountBannerState
+    extends State<_PrimaryGoogleAccountBanner> {
+  bool _checkingDrive = false;
+  String? _driveStatusText;
+  bool _driveStatusError = false;
+
+  Future<void> _testDriveConnection() async {
+    if (_checkingDrive) return;
+    setState(() {
+      _checkingDrive = true;
+      _driveStatusText = null;
+      _driveStatusError = false;
+    });
+    try {
+      final drive = GoogleDriveAppDataService.forPrimaryAccount(widget.db);
+      final status = await drive.checkConnection(interactive: true);
+      if (!mounted) return;
+      setState(() {
+        _checkingDrive = false;
+        _driveStatusError = !status.connected;
+        _driveStatusText = status.connected
+            ? 'Drive appData ativo (${status.email ?? 'conta padrão'})'
+                  '${status.storageUsedBytes != null ? ' • ${(status.storageUsedBytes! / (1024 * 1024)).toStringAsFixed(1)} MB em uso' : ''}'
+            : (status.errorMessage ??
+                  'Drive ainda não autorizado nesta conta.');
+      });
+    } catch (e, st) {
+      AppLogger.warning('Falha ao verificar Google Drive appData', e, st);
+      if (!mounted) return;
+      setState(() {
+        _checkingDrive = false;
+        _driveStatusError = true;
+        _driveStatusText = 'Erro ao testar Drive: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return FutureBuilder<EmailAccount?>(
+      future: GoogleMasterAccountService.resolvePrimaryGoogleAccount(widget.db),
+      builder: (context, primarySnap) {
+        final primary = primarySnap.data;
+        if (primary == null) {
+          return const SizedBox.shrink();
+        }
+        return FutureBuilder<OAuthTokenBundle?>(
+          future: const OAuthTokenStore().readTokenBundle(primary.id),
+          builder: (context, tokenSnap) {
+            final bundle = tokenSnap.data;
+            final hasDrive = GoogleMasterAccountService.bundleCoversScopes(
+              bundle,
+              const [GoogleMasterAccountService.driveAppDataScope],
+            );
+            final hasCalendar = GoogleMasterAccountService.bundleCoversScopes(
+              bundle,
+              const [
+                'https://www.googleapis.com/auth/calendar',
+                'https://www.googleapis.com/auth/calendar.events',
+              ],
+            );
+
+            return Container(
+              key: const ValueKey('primary_google_account_banner'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.blue.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.blue.withValues(alpha: 0.28)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.verified_user_rounded,
+                        size: 18,
+                        color: AppTheme.primaryBlue,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Conta Google Padrão: ${primary.email}',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'A conta padrão unifica Gmail, Google Drive (pasta privada cifrada do app) e Google Agenda sem apagar dados locais ao trocar.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      const _ServiceScopeChip(label: 'Gmail', active: true),
+                      _ServiceScopeChip(
+                        label: 'Drive appData',
+                        active: hasDrive,
+                      ),
+                      _ServiceScopeChip(
+                        label: 'Google Agenda',
+                        active: hasCalendar,
+                      ),
+                    ],
+                  ),
+                  if (_driveStatusText != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _driveStatusText!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: _driveStatusError
+                            ? Colors.red.shade700
+                            : Colors.green.shade700,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      OutlinedButton.icon(
+                        key: const ValueKey('test_primary_drive_btn'),
+                        onPressed: _checkingDrive ? null : _testDriveConnection,
+                        icon: _checkingDrive
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.cloud_done_outlined, size: 16),
+                        label: Text(
+                          _checkingDrive ? 'Verificando...' : 'Testar Drive',
+                        ),
+                      ),
+                      if (!hasDrive || !hasCalendar)
+                        FilledButton.tonalIcon(
+                          key: const ValueKey('upgrade_primary_google_btn'),
+                          onPressed: () async {
+                            await widget.onReconnectPrimary(primary);
+                            widget.onPrimaryChanged();
+                          },
+                          icon: const Icon(Icons.sync_lock_rounded, size: 16),
+                          label: const Text('Autorizar Drive + Agenda'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _ServiceScopeChip extends StatelessWidget {
+  final String label;
+  final bool active;
+
+  const _ServiceScopeChip({required this.label, required this.active});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = active ? Colors.green.shade700 : Colors.orange.shade800;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            active ? Icons.check_circle_outline : Icons.pending_outlined,
+            size: 13,
+            color: color,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _GooglePrimaryAccountBadgeAndAction extends StatelessWidget {
+  final AppDatabase db;
+  final EmailAccount account;
+  final VoidCallback onPrimaryChanged;
+
+  const _GooglePrimaryAccountBadgeAndAction({
+    required this.db,
+    required this.account,
+    required this.onPrimaryChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<String?>(
+      stream: GoogleMasterAccountService.watchPrimaryAccountId(db),
+      builder: (context, streamSnap) {
+        return FutureBuilder<EmailAccount?>(
+          future: GoogleMasterAccountService.resolvePrimaryGoogleAccount(
+            db,
+            persistAutoSelection: false,
+          ),
+          builder: (context, resolvedSnap) {
+            final primaryId = streamSnap.data ?? resolvedSnap.data?.id;
+            final isPrimary = primaryId == account.id;
+            if (isPrimary) {
+              return Chip(
+                key: ValueKey('primary_google_badge_${account.id}'),
+                avatar: const Icon(
+                  Icons.star_rounded,
+                  size: 16,
+                  color: AppTheme.primaryBlue,
+                ),
+                label: const Text(
+                  'Padrão (Drive + Agenda)',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              );
+            }
+            return OutlinedButton.icon(
+              key: ValueKey('set_primary_google_${account.id}'),
+              onPressed: () async {
+                try {
+                  final updated =
+                      await GoogleMasterAccountService.setPrimaryGoogleAccount(
+                        db,
+                        account.id,
+                      );
+                  onPrimaryChanged();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        '${updated.email} agora é a Conta Google Padrão (Gmail + Drive + Agenda). Seus dados locais foram mantidos.',
+                      ),
+                    ),
+                  );
+                } catch (e, st) {
+                  AppLogger.error('Erro ao definir Conta Google Padrão', e, st);
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        'Não foi possível alterar conta padrão: $e',
+                      ),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                }
+              },
+              icon: const Icon(Icons.star_outline_rounded, size: 15),
+              label: const Text(
+                'Definir como Padrão',
+                style: TextStyle(fontSize: 11),
+              ),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 }

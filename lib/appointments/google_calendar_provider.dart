@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
+import '../core/google_master_account_service.dart';
 import '../core/google_sign_in_initializer.dart';
 import '../database/app_database.dart';
 import '../inbox/oauth_token_store.dart';
@@ -43,6 +44,7 @@ class GoogleCalendarProvider implements CalendarProvider {
   final FlutterSecureStorage _secureStorage;
   final OAuthTokenStore _tokenStore;
   final http.Client? _httpClientOverride;
+  final AppDatabase? _db;
   final Uuid _uuid = const Uuid();
   static const String defaultWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_CLIENT_ID',
@@ -108,6 +110,7 @@ class GoogleCalendarProvider implements CalendarProvider {
     GoogleSignIn? googleSignIn,
     FlutterSecureStorage? secureStorage,
     OAuthTokenStore? tokenStore,
+    this._db,
     @visibleForTesting http.Client? httpClient,
   }) : _googleSignIn = googleSignIn ?? GoogleSignIn.instance,
        _secureStorage = secureStorage ?? const FlutterSecureStorage(),
@@ -193,7 +196,50 @@ class GoogleCalendarProvider implements CalendarProvider {
   Future<String?> getValidAccessToken({bool interactive = false}) async {
     await _ensureInitialized();
 
-    // 1. Reutilização do token em cache se não expirado
+    // 1. Reutilização do token em cache (ou Conta Google Padrão unificada) se não expirado
+    if (_db != null) {
+      try {
+        final primaryAcc =
+            await GoogleMasterAccountService.resolvePrimaryGoogleAccount(
+              _db,
+              persistAutoSelection: false,
+            );
+        if (primaryAcc != null) {
+          final primaryBundle = await _tokenStore.readTokenBundle(
+            primaryAcc.id,
+          );
+          final coversCalendar =
+              primaryBundle != null &&
+              primaryBundle.scopes.any(
+                (s) =>
+                    s == _calendarScope ||
+                    s == GoogleMasterAccountService.calendarScope ||
+                    s == _calendarReadonlyScope,
+              );
+          if (coversCalendar &&
+              !primaryBundle.isExpiredOrExpiringSoon &&
+              primaryBundle.accessToken.isNotEmpty) {
+            await GoogleMasterAccountService.mirrorPrimaryBundleToCalendarIfPermitted(
+              account: primaryAcc,
+              bundle: primaryBundle,
+              tokenStore: _tokenStore,
+              secureStorage: _secureStorage,
+            );
+            _webAuthHeaders = {
+              'Authorization': 'Bearer ${primaryBundle.accessToken}',
+            };
+            _webUserEmail = primaryAcc.email;
+            return primaryBundle.accessToken;
+          }
+        }
+      } catch (e, st) {
+        AppLogger.debug(
+          'Falha não-bloqueante ao consultar Conta Google Padrão no Calendário: $e',
+          st,
+        );
+      }
+    }
+
     final cached = await _tokenStore.readNamedTokenBundle(
       _keyCalendarOAuthTokens,
     );

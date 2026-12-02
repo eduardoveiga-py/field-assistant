@@ -15,7 +15,9 @@ import '../../appointments/google_calendar_provider.dart';
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../core/app_version.dart';
+import '../../core/google_master_account_service.dart';
 import '../../database/app_database.dart';
+import '../../sync/supabase_keepalive_service.dart';
 import '../../inbox/email_account_model.dart';
 import '../../inbox/email_sync_coordinator.dart';
 import '../../inbox/gmail_oauth_service.dart';
@@ -280,7 +282,9 @@ class _AuthGateShellState extends ConsumerState<AuthGateShell>
               .where((a) => a.isActive && a.incomingProtocol == 'gmail_api')
               .map((a) => (id: a.id, email: a.email))
               .toList();
-          final hasGoogleCalendar = await GoogleCalendarProvider()
+          final primaryGoogle =
+              await GoogleMasterAccountService.resolvePrimaryGoogleAccount(db);
+          final hasGoogleCalendar = await GoogleCalendarProvider(db: db)
               .isAuthorized()
               .timeout(
                 const Duration(milliseconds: 400),
@@ -291,6 +295,8 @@ class _AuthGateShellState extends ConsumerState<AuthGateShell>
                 .warmUpSessionOnSplash(
                   gmailAccounts: gmailTargets,
                   includeCalendar: hasGoogleCalendar,
+                  includeDrive: primaryGoogle != null,
+                  primaryAccountId: primaryGoogle?.id,
                 )
                 .timeout(const Duration(seconds: 4), onTimeout: () => false);
           }
@@ -321,6 +327,19 @@ class _AuthGateShellState extends ConsumerState<AuthGateShell>
             conflictCount: 0,
             message: 'Modo offline ou sem conexão',
           );
+        }),
+      );
+      syncTasks.add(
+        SupabaseKeepaliveService().pingIfDue(db).catchError((
+          Object e,
+          StackTrace st,
+        ) {
+          AppLogger.warning(
+            'Falha não-bloqueante no keep-alive automático do Supabase',
+            e,
+            st,
+          );
+          return null;
         }),
       );
       syncTasks.add(

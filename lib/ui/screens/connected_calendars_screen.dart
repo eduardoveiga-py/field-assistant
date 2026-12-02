@@ -6,6 +6,8 @@ import 'package:drift/drift.dart' as drift;
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
+import '../../core/google_master_account_service.dart';
+import '../../inbox/email_account_model.dart';
 import '../../appointments/calendar_provider.dart';
 import '../../appointments/calendar_sync_coordinator.dart';
 import '../providers.dart';
@@ -579,6 +581,26 @@ class _ConnectedCalendarsScreenState
                                 fontWeight: FontWeight.bold,
                                 fontSize: 16,
                               ),
+                            ),
+                            FutureBuilder<EmailAccount?>(
+                              future:
+                                  GoogleMasterAccountService.resolvePrimaryGoogleAccount(
+                                    ref.read(databaseProvider),
+                                    persistAutoSelection: false,
+                                  ),
+                              builder: (context, snap) {
+                                final primary = snap.data;
+                                if (primary == null) {
+                                  return const SizedBox.shrink();
+                                }
+                                return Text(
+                                  'Vinculado à Conta Google Padrão (${primary.email})',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.blueGrey.shade600,
+                                  ),
+                                );
+                              },
                             ),
                             Text(
                               _isGoogleAuthorized

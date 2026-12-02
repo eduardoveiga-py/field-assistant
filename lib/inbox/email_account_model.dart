@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
+import '../core/google_master_account_service.dart';
 import '../core/sync_timestamp.dart';
 import '../database/app_database.dart';
 import 'oauth_token_store.dart';
@@ -722,6 +723,19 @@ class EmailAccountsManager {
     } catch (e, st) {
       AppLogger.warning(
         'Falha ao limpar token OAuth local ao remover conta $accountId',
+        e,
+        st,
+      );
+    }
+    try {
+      await GoogleMasterAccountService.handleAccountRemoved(
+        db,
+        accountId,
+        secureStorage: _secureStorage,
+      );
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha ao atualizar Conta Google Padrão após remover conta $accountId',
         e,
         st,
       );
