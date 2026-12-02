@@ -50,7 +50,7 @@ class CalendarSyncCoordinator {
     this.db, {
     GoogleCalendarProvider? google,
     AppleEventKitProvider? apple,
-  }) : googleProvider = google ?? GoogleCalendarProvider(),
+  }) : googleProvider = google ?? GoogleCalendarProvider(db: db),
        appleProvider = apple ?? AppleEventKitProvider();
 
   List<CalendarProvider> get allProviders => [googleProvider, appleProvider];

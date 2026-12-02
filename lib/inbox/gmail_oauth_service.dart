@@ -6,6 +6,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/app_logger.dart';
+import '../core/google_master_account_service.dart';
 import '../core/google_sign_in_initializer.dart';
 import 'email_html_sanitizer.dart';
 import 'jw_email_service.dart';
@@ -31,23 +32,25 @@ class GmailOAuthService {
   final OAuthTokenStore _tokenStore;
 
   static const String gmailModifyScope =
-      'https://www.googleapis.com/auth/gmail.modify';
+      GoogleMasterAccountService.gmailModifyScope;
   static const String gmailSendScope =
-      'https://www.googleapis.com/auth/gmail.send';
+      GoogleMasterAccountService.gmailSendScope;
   static const String userEmailScope =
-      'https://www.googleapis.com/auth/userinfo.email';
-  static const String calendarScope =
-      'https://www.googleapis.com/auth/calendar';
+      GoogleMasterAccountService.userEmailScope;
+  static const String calendarScope = GoogleMasterAccountService.calendarScope;
   static const String calendarReadonlyScope =
-      'https://www.googleapis.com/auth/calendar.readonly';
+      GoogleMasterAccountService.calendarReadonlyScope;
+  static const String driveAppDataScope =
+      GoogleMasterAccountService.driveAppDataScope;
 
-  static const String calendarTokenBundleKey = 'google_calendar_oauth_tokens';
+  static const String calendarTokenBundleKey =
+      GoogleMasterAccountService.calendarTokenBundleKey;
 
-  static const List<String> defaultScopes = [
-    gmailModifyScope,
-    gmailSendScope,
-    userEmailScope,
-  ];
+  static const List<String> defaultScopes =
+      GoogleMasterAccountService.gmailOnlyScopes;
+
+  static const List<String> unifiedPrimaryScopes =
+      GoogleMasterAccountService.unifiedPrimaryScopes;
 
   static const String defaultWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_CLIENT_ID',
@@ -104,15 +107,19 @@ class GmailOAuthService {
         .trim();
   }
 
-  /// Autentica o usuário no Google com os escopos do Gmail
-  Future<GmailAuthResult?> authenticateUser() async {
+  /// Autentica o usuário no Google com os escopos do Gmail (ou [scopes] unificados
+  /// incluindo Google Drive e Google Calendar para a Conta Google Padrão).
+  Future<GmailAuthResult?> authenticateUser({List<String>? scopes}) async {
+    final targetScopes = (scopes != null && scopes.isNotEmpty)
+        ? scopes
+        : defaultScopes;
     await _ensureInitialized();
     try {
       if (kIsWeb) {
         Map<String, String>? headers;
         try {
           headers = await _googleSignIn.authorizationClient
-              .authorizationHeaders(defaultScopes, promptIfNecessary: true);
+              .authorizationHeaders(targetScopes, promptIfNecessary: true);
         } catch (_) {}
 
         String? token = _extractBearerToken(headers);
@@ -137,13 +144,13 @@ class GmailOAuthService {
 
         if (token == null || token.isEmpty) {
           final account = await _googleSignIn.authenticate(
-            scopeHint: defaultScopes,
+            scopeHint: targetScopes,
           );
           email = account.email;
           displayName = account.displayName;
           try {
             final accHeaders = await account.authorizationClient
-                .authorizationHeaders(defaultScopes, promptIfNecessary: true);
+                .authorizationHeaders(targetScopes, promptIfNecessary: true);
             token = _extractBearerToken(accHeaders);
           } catch (_) {}
         }
@@ -154,7 +161,7 @@ class GmailOAuthService {
             accessToken: token,
             refreshToken: null,
             expiresAt: DateTime.now().add(const Duration(hours: 1)),
-            scopes: defaultScopes,
+            scopes: targetScopes,
           );
           return GmailAuthResult(
             email: email,
@@ -166,14 +173,12 @@ class GmailOAuthService {
       }
 
       // Plataformas móveis nativas (iOS e Android)
-      final account = await _googleSignIn.authenticate(
-        scopeHint: defaultScopes,
-      );
+      final account = await _googleSignIn.authenticate(scopeHint: targetScopes);
 
       String? token;
       try {
         final headers = await account.authorizationClient.authorizationHeaders(
-          defaultScopes,
+          targetScopes,
           promptIfNecessary: true,
         );
         token = _extractBearerToken(headers);
@@ -183,7 +188,7 @@ class GmailOAuthService {
           e,
           st,
         );
-        throw Exception('Falha ao autorizar escopos do Gmail com o Google: $e');
+        throw Exception('Falha ao autorizar escopos Google: $e');
       }
 
       if (token != null && token.isNotEmpty) {
@@ -192,7 +197,7 @@ class GmailOAuthService {
           accessToken: token,
           refreshToken: null,
           expiresAt: DateTime.now().add(const Duration(hours: 1)),
-          scopes: defaultScopes,
+          scopes: targetScopes,
         );
         return GmailAuthResult(
           email: account.email,
@@ -208,12 +213,12 @@ class GmailOAuthService {
   }
 
   /// Conveniência: autentica e retorna o bundle de tokens
-  Future<OAuthTokenBundle?> authenticate() async {
-    final result = await authenticateUser();
+  Future<OAuthTokenBundle?> authenticate({List<String>? scopes}) async {
+    final result = await authenticateUser(scopes: scopes);
     return result?.tokenBundle;
   }
 
-  /// Restaura e persiste tokens Google (Gmail + Google Calendar opcionalmente)
+  /// Restaura e persiste tokens Google (Gmail + Google Calendar + Drive appDataFolder)
   /// já na SplashScreen para evitar reautenticações repetidas durante a sessão.
   ///
   /// Executa primeiro em modo silencioso; na Web PWA, caso algum serviço Google
@@ -222,13 +227,26 @@ class GmailOAuthService {
   Future<bool> warmUpSessionOnSplash({
     required List<({String id, String email})> gmailAccounts,
     bool includeCalendar = false,
+    bool includeDrive = false,
+    String? primaryAccountId,
   }) async {
-    if (gmailAccounts.isEmpty && !includeCalendar) return false;
+    if (gmailAccounts.isEmpty && !includeCalendar && !includeDrive) {
+      return false;
+    }
 
     final gmailNeedingRefresh = <({String id, String email})>[];
     for (final acc in gmailAccounts) {
       final b = await _tokenStore.readTokenBundle(acc.id);
-      if (b == null || b.isExpiredOrExpiringSoon || b.accessToken.isEmpty) {
+      final missingDrive =
+          includeDrive &&
+          primaryAccountId == acc.id &&
+          !GoogleMasterAccountService.bundleCoversScopes(b, const [
+            driveAppDataScope,
+          ]);
+      if (b == null ||
+          b.isExpiredOrExpiringSoon ||
+          b.accessToken.isEmpty ||
+          missingDrive) {
         gmailNeedingRefresh.add(acc);
       }
     }
@@ -253,9 +271,11 @@ class GmailOAuthService {
       if (gmailAccounts.isNotEmpty) ...defaultScopes,
       if (includeCalendar) ...[
         calendarScope,
+        GoogleMasterAccountService.calendarEventsScope,
         calendarReadonlyScope,
         userEmailScope,
       ],
+      if (includeDrive) driveAppDataScope,
     }.toList();
 
     Future<bool> saveTokenForConnectedServices(
@@ -292,7 +312,7 @@ class GmailOAuthService {
             OAuthTokenBundle(
               accessToken: token,
               expiresAt: nowPlus55,
-              scopes: defaultScopes,
+              scopes: combinedScopes,
             ),
           );
         }
@@ -303,11 +323,7 @@ class GmailOAuthService {
           OAuthTokenBundle(
             accessToken: token,
             expiresAt: nowPlus55,
-            scopes: const [
-              calendarScope,
-              calendarReadonlyScope,
-              userEmailScope,
-            ],
+            scopes: combinedScopes,
           ),
         );
       }
@@ -362,13 +378,24 @@ class GmailOAuthService {
   /// Retorna um token de acesso válido, renovando silenciosamente ou interativamente (se permitido)
   Future<String?> getValidAccessToken(
     String accountId, {
+    List<String>? requiredScopes,
     bool allowInteractiveRefresh = false,
   }) async {
     final bundle = await _tokenStore.readTokenBundle(accountId);
+    final neededScopes = <String>{
+      ...defaultScopes,
+      if (bundle != null) ...bundle.scopes,
+      ...?requiredScopes,
+    }.toList();
+    final coversRequired =
+        requiredScopes == null ||
+        requiredScopes.isEmpty ||
+        GoogleMasterAccountService.bundleCoversScopes(bundle, requiredScopes);
 
     if (bundle != null &&
         !bundle.isExpiredOrExpiringSoon &&
-        bundle.accessToken.isNotEmpty) {
+        bundle.accessToken.isNotEmpty &&
+        coversRequired) {
       return bundle.accessToken;
     }
 
@@ -380,9 +407,7 @@ class GmailOAuthService {
         accessToken: newToken,
         refreshToken: bundle?.refreshToken,
         expiresAt: DateTime.now().add(const Duration(hours: 1)),
-        scopes: (bundle != null && bundle.scopes.isNotEmpty)
-            ? bundle.scopes
-            : defaultScopes,
+        scopes: neededScopes,
       );
       await _tokenStore.saveTokenBundle(accountId, updated);
       return newToken;
@@ -394,7 +419,7 @@ class GmailOAuthService {
         // nem popup de escolha de conta ao apenas clicar em um e-mail).
         try {
           final headers = await _googleSignIn.authorizationClient
-              .authorizationHeaders(defaultScopes, promptIfNecessary: false);
+              .authorizationHeaders(neededScopes, promptIfNecessary: false);
           final saved = await saveAndReturn(_extractBearerToken(headers));
           if (saved != null) return saved;
         } catch (e, st) {
@@ -408,7 +433,7 @@ class GmailOAuthService {
         if (allowInteractiveRefresh) {
           try {
             final headers = await _googleSignIn.authorizationClient
-                .authorizationHeaders(defaultScopes, promptIfNecessary: true);
+                .authorizationHeaders(neededScopes, promptIfNecessary: true);
             final saved = await saveAndReturn(_extractBearerToken(headers));
             if (saved != null) return saved;
           } catch (e, st) {
@@ -421,9 +446,9 @@ class GmailOAuthService {
           try {
             final account =
                 await _googleSignIn.attemptLightweightAuthentication() ??
-                await _googleSignIn.authenticate(scopeHint: defaultScopes);
+                await _googleSignIn.authenticate(scopeHint: neededScopes);
             final headers = await account.authorizationClient
-                .authorizationHeaders(defaultScopes, promptIfNecessary: true);
+                .authorizationHeaders(neededScopes, promptIfNecessary: true);
             final saved = await saveAndReturn(_extractBearerToken(headers));
             if (saved != null) return saved;
           } catch (e, st) {
@@ -444,7 +469,7 @@ class GmailOAuthService {
           String? newToken;
           try {
             final headers = await account.authorizationClient
-                .authorizationHeaders(defaultScopes, promptIfNecessary: false);
+                .authorizationHeaders(neededScopes, promptIfNecessary: false);
             newToken = _extractBearerToken(headers);
           } catch (_) {}
           final saved = await saveAndReturn(newToken);
@@ -455,10 +480,10 @@ class GmailOAuthService {
         if (allowInteractiveRefresh) {
           try {
             final authenticated = await _googleSignIn.authenticate(
-              scopeHint: defaultScopes,
+              scopeHint: neededScopes,
             );
             final headers = await authenticated.authorizationClient
-                .authorizationHeaders(defaultScopes, promptIfNecessary: true);
+                .authorizationHeaders(neededScopes, promptIfNecessary: true);
             final saved = await saveAndReturn(_extractBearerToken(headers));
             if (saved != null) return saved;
           } catch (e, st) {
@@ -474,13 +499,14 @@ class GmailOAuthService {
       AppLogger.warning('Erro inesperado ao renovar token do Gmail', e, st);
     }
 
-    // Fallback: se ainda estiver dentro do prazo real de expiração
-    if (bundle != null &&
+    // Fallback: se ainda estiver dentro do prazo real de expiração e cobrir os escopos
+    if (coversRequired &&
+        bundle != null &&
         DateTime.now().isBefore(bundle.expiresAt) &&
         bundle.accessToken.isNotEmpty) {
       return bundle.accessToken;
     }
-    if (bundle == null || bundle.isExpired) {
+    if (!coversRequired || bundle == null || bundle.isExpired) {
       return null;
     }
     return bundle.accessToken.isNotEmpty ? bundle.accessToken : null;

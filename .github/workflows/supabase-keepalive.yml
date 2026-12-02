@@ -1,0 +1,62 @@
+name: Supabase Free Tier Keep-Alive
+
+on:
+  schedule:
+    # Executa a cada 2 dias para manter atividade no banco abaixo da janela de 7 dias do Free Tier.
+    - cron: '0 12 */2 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: true
+
+jobs:
+  keepalive:
+    name: Ping Supabase PostgreSQL Keep-Alive
+    if: ${{ vars.DISABLE_SUPABASE_KEEPALIVE != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Lightweight PostgREST Keep-Alive Ping
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_ANON_KEY:-}" ]; then
+            echo "::notice::SUPABASE_URL ou SUPABASE_ANON_KEY não configurados; keep-alive ignorado."
+            exit 0
+          fi
+
+          BASE_URL="${SUPABASE_URL%/}"
+          RESP_FILE="$(mktemp)"
+          HTTP_CODE="$(curl -sS -o "$RESP_FILE" -w "%{http_code}" -X POST \
+            "${BASE_URL}/rest/v1/rpc/keepalive_ping" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            -H "Content-Type: application/json" \
+            -d '{}' || true)"
+
+          if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "204" ]; then
+            echo "Keep-alive RPC keepalive_ping respondeu HTTP ${HTTP_CODE}."
+            exit 0
+          fi
+
+          # Fallback caso a migration keepalive_ping ainda não tenha sido aplicada no remoto:
+          # executa SELECT HEAD leve na tabela pública protegida por RLS (conta atividade de banco sem ler dados).
+          if [ "$HTTP_CODE" = "404" ]; then
+            FALLBACK_CODE="$(curl -sS -I -o /dev/null -w "%{http_code}" \
+              "${BASE_URL}/rest/v1/encrypted_records?select=route&limit=1" \
+              -H "apikey: ${SUPABASE_ANON_KEY}" \
+              -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" || true)"
+            echo "Fallback PostgREST respondeu HTTP ${FALLBACK_CODE}."
+            if [ "$FALLBACK_CODE" = "200" ] || [ "$FALLBACK_CODE" = "206" ] || [ "$FALLBACK_CODE" = "401" ] || [ "$FALLBACK_CODE" = "403" ]; then
+              exit 0
+            fi
+          fi
+
+          echo "::error::Keep-alive Supabase falhou (HTTP ${HTTP_CODE}). Verifique se o projeto entrou em pausa no Dashboard."
+          cat "$RESP_FILE" || true
+          exit 1

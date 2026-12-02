@@ -28,6 +28,7 @@ import 'crypto/encrypted_record_checkpoint.dart';
 import 'crypto/encrypted_record_sync.dart';
 import 'e2ee_local_backfill.dart';
 import 'realtime_sync_notifier.dart';
+import 'supabase_keepalive_service.dart';
 import 'supabase_sync_payload_codec.dart';
 
 part 'supabase_sync_local_store.dart';
@@ -737,6 +738,14 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
     final pushResult = await processQueue();
     if (!_legacyTestMode && pushResult.successCount > 0) {
       unawaited(_realtimeNotifier.notifyRemoteDevices());
+    }
+    if (!_legacyTestMode &&
+        isConfigured &&
+        pullResult.errors.isEmpty &&
+        pushResult.errors.isEmpty) {
+      unawaited(
+        SupabaseKeepaliveService.recordConfirmedActivity(db, method: 'sync'),
+      );
     }
     final totalConflicts = pullResult.conflictCount + pushResult.conflictCount;
     final allErrors = [...pullResult.errors, ...pushResult.errors];

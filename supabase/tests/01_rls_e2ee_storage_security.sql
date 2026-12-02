@@ -5,7 +5,7 @@
 
 BEGIN;
 
-SELECT plan(31);
+SELECT plan(33);
 
 -- ----------------------------------------------------------------------------
 -- 0. Preparação de identidades de teste (user_a e user_b) em auth.users
@@ -81,6 +81,18 @@ SELECT throws_ok(
     '42501',
     NULL,
     'anon é recusado em recovery_vault_create'
+);
+
+SELECT is(
+    has_function_privilege('anon', 'public.keepalive_ping()', 'EXECUTE'),
+    true,
+    'anon possui EXECUTE em public.keepalive_ping()'
+);
+
+SELECT is(
+    (SELECT (public.keepalive_ping()->>'ok')::boolean),
+    true,
+    'public.keepalive_ping() responde ok=true sem acessar tabelas de usuários'
 );
 
 SELECT is(

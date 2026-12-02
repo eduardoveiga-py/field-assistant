@@ -23,6 +23,7 @@ await db.exec(`
 
 await db.exec(readFileSync(new URL('../../supabase/migrations/20261116200000_production_e2ee_tables_and_rpcs.sql', import.meta.url), 'utf8'));
 await db.exec(readFileSync(new URL('../../supabase/migrations/20261117000000_e2ee_server_seq_pull_and_hardening.sql', import.meta.url), 'utf8'));
+await db.exec(readFileSync(new URL('../../supabase/migrations/20261202000000_supabase_keepalive_ping.sql', import.meta.url), 'utf8'));
 
 const user1 = '11111111-1111-1111-1111-111111111111';
 const user2 = '22222222-2222-2222-2222-222222222222';
@@ -169,4 +170,18 @@ await asUser(user2, async () => {
   assert.equal(vaults.length, 0, 'user2 must not see user1 recovery vault');
 });
 
-console.log('Production E2EE SQL migration tests (CAS + server_seq pull + RLS + anon deny) passed successfully.');
+// Test 6: Keep-alive ping works for anon & authenticated without exposing user data
+await asAnon(async () => {
+  const ping = (await db.query('SELECT public.keepalive_ping() AS result')).rows[0].result;
+  assert.equal(ping.ok, true);
+  assert.equal(ping.pg_ready, true);
+  assert.ok(Boolean(ping.checked_at));
+});
+
+await asUser(user1, async () => {
+  const ping = (await db.query('SELECT public.keepalive_ping() AS result')).rows[0].result;
+  assert.equal(ping.ok, true);
+  assert.equal(ping.pg_ready, true);
+});
+
+console.log('Production E2EE SQL migration tests (CAS + server_seq pull + RLS + anon deny + keepalive_ping) passed successfully.');
