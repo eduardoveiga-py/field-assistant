@@ -123,7 +123,10 @@ extension _InboxEmailMutations on _InboxScreenState {
         final res = await GmailOAuthService().authenticateUser();
         newBundle = res?.tokenBundle;
       } else if (acc.isMicrosoftGraph) {
-        final res = await MicrosoftOAuthService().authenticateUser();
+        final res = await connectMicrosoftAccountWithFlow(
+          context,
+          accountEmailHint: acc.email,
+        );
         newBundle = res?.tokenBundle;
       }
       if (newBundle == null) return;
