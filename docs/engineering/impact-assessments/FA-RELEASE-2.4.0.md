@@ -44,3 +44,16 @@ Consolida em build oficial multiplataforma (Android, iOS/iPadOS IPA, Web PWA, Wi
 - **Rollback:**
   - Pré-tag: fechar PR `chore/release-2.4.0` e deletar branch.
   - Pós-tag: `gh release delete v2.4.0 --yes`, `git push origin :refs/tags/v2.4.0`, reverter commit em `master`, restaurando `v2.3.0` no `/releases/latest`.
+
+---
+
+## 4. Evidências Medidas (CI Run `46966369295` + Local)
+
+- **Suíte Completa Flutter (CI Linux):** `1.962` testes aprovados, `1` ignorado pré-existente (`sai_real_package_test.dart`), `0` falhas.
+- **Cobertura Obrigatória (`ci_coverage_check.py`):**
+  - Overall: `52.771 / 96.003` (`54,97%`)
+  - Domain: `9.175 / 11.180` (`82,07%`, meta `>= 80%`)
+  - Sync total: `5.419 / 5.923` (`91,49%`, meta `>= 90%`)
+  - Crypto/Guard: `1.101 / 1.136` (`96,92%`, meta `>= 95%`)
+- **Web Browser E2E (`tool/web_e2e_test.mjs`):** Snapshot DOM atômico para leitura de `<flt-semantics>` validado 2x em Chromium headless (`58` nós semânticos após recarregamento, CSP estrita intacta, boot offline + navegação para Estudos, `0` erros).
+

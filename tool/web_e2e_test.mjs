@@ -139,15 +139,15 @@ function findBrowserExecutable() {
 }
 
 async function readSemanticsLabels(page) {
-  const handles = await page.locator('flt-semantics').all();
-  const labels = [];
-  for (const h of handles) {
-    const aria = (await h.getAttribute('aria-label')) || '';
-    const txt = (await h.textContent()) || '';
-    const clean = (aria || txt).trim();
-    if (clean) labels.push(clean);
+  try {
+    return await page.evaluate(() =>
+      Array.from(document.querySelectorAll('flt-semantics'))
+        .map((el) => (el.getAttribute('aria-label') || el.textContent || '').trim())
+        .filter(Boolean),
+    );
+  } catch {
+    return [];
   }
-  return labels;
 }
 
 async function waitForSemanticsAndLabel(page, substrings, timeoutMs = 30000) {
@@ -179,24 +179,29 @@ async function waitForSemanticsAndLabel(page, substrings, timeoutMs = 30000) {
 }
 
 async function clickSemanticNode(page, predicate) {
-  const handles = await page.locator('flt-semantics').all();
+  const snapshot = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('flt-semantics')).map((el, index) => ({
+      index,
+      label: (el.getAttribute('aria-label') || el.textContent || '').trim(),
+      childCount: el.querySelectorAll('flt-semantics').length,
+    })),
+  );
   let best = null;
-  for (const h of handles) {
-    const aria = (await h.getAttribute('aria-label')) || '';
-    const txt = (await h.textContent()) || '';
-    const label = (aria || txt).trim();
-    if (!label || !predicate(label)) continue;
-    const childCount = await h.locator('flt-semantics').count();
+  for (const node of snapshot) {
+    if (!node.label || !predicate(node.label)) continue;
     if (
       !best ||
-      childCount < best.childCount ||
-      (childCount === best.childCount && label.length < best.label.length)
+      node.childCount < best.childCount ||
+      (node.childCount === best.childCount && node.label.length < best.label.length)
     ) {
-      best = { handle: h, label, childCount };
+      best = node;
     }
   }
   if (!best) return null;
-  await best.handle.dispatchEvent('click');
+  await page
+    .locator('flt-semantics')
+    .nth(best.index)
+    .dispatchEvent('click', { timeout: 5000 });
   return best.label;
 }
 
