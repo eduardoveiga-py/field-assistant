@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:drift/drift.dart' as drift show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -7,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/i18n/app_locale_strings.dart';
 import '../appointments/calendar_provider.dart';
 import '../appointments/calendar_sync_coordinator.dart';
+import '../database/app_database.dart';
 import '../navigation/app_navigation_controller.dart';
 import '../sync/platform_sync_triggers.dart';
 import '../sync/supabase_sync_service.dart';
@@ -48,11 +50,15 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
   bool _autoPushPausedOnStall = false;
   bool _autoSyncRunning = false;
   bool _syncRequestedWhileRunning = false;
+  bool _isSidebarCollapsed = false;
+
+  static const String _sidebarCollapsedKvKey = 'ui_desktop_sidebar_collapsed';
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadSidebarPreference());
     _syncTimer = Timer.periodic(
       const Duration(seconds: 45),
       (_) => _autoSync(),
@@ -88,6 +94,38 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       _autoPushPausedOnStall = false;
       _scheduleSync(delay: const Duration(milliseconds: 800));
     }
+  }
+
+  Future<void> _loadSidebarPreference() async {
+    try {
+      final db = ref.read(databaseProvider);
+      final row = await (db.select(
+        db.appKvStore,
+      )..where((t) => t.key.equals(_sidebarCollapsedKvKey))).getSingleOrNull();
+      if (row != null && mounted) {
+        final collapsed = row.value.trim().toLowerCase() == 'true';
+        if (collapsed != _isSidebarCollapsed) {
+          setState(() => _isSidebarCollapsed = collapsed);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _toggleSidebarCollapsed() async {
+    final next = !_isSidebarCollapsed;
+    setState(() => _isSidebarCollapsed = next);
+    try {
+      final db = ref.read(databaseProvider);
+      await db
+          .into(db.appKvStore)
+          .insertOnConflictUpdate(
+            AppKvStoreCompanion.insert(
+              key: _sidebarCollapsedKvKey,
+              value: next ? 'true' : 'false',
+              updatedAt: drift.Value(DateTime.now().toUtc()),
+            ),
+          );
+    } catch (_) {}
   }
 
   void _scheduleSync({Duration delay = const Duration(milliseconds: 900)}) {
@@ -690,64 +728,162 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       return Scaffold(
         body: Row(
           children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                return SingleChildScrollView(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minHeight: constraints.maxHeight,
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeInOut,
+              alignment: Alignment.centerLeft,
+              child: _isSidebarCollapsed
+                  ? const SizedBox.shrink()
+                  : LayoutBuilder(
+                      builder: (context, constraints) {
+                        return SingleChildScrollView(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: constraints.maxHeight,
+                            ),
+                            child: IntrinsicHeight(
+                              child: NavigationRail(
+                                backgroundColor: isDark
+                                    ? const Color(0xFF0E131F)
+                                    : const Color(0xFFF1F5F9),
+                                selectedIndex: selectedRailIndex,
+                                onDestinationSelected: (idx) {
+                                  if (idx >= 0 && idx < railFeatures.length) {
+                                    final targetFeat = railFeatures[idx];
+                                    if (targetFeat == null) {
+                                      _onSelectSettings();
+                                    } else {
+                                      _onFeatureSelect(targetFeat);
+                                    }
+                                  }
+                                },
+                                labelType: NavigationRailLabelType.all,
+                                selectedLabelTextStyle: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark
+                                      ? const Color(0xFF3B82F6)
+                                      : const Color(0xFF2563EB),
+                                ),
+                                unselectedLabelTextStyle: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                  color: isDark
+                                      ? const Color(0xFF8B95A5)
+                                      : const Color(0xFF64748B),
+                                ),
+                                indicatorColor: Colors.transparent,
+                                leading: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 10,
+                                  ),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.menu_book,
+                                        color: isDark
+                                            ? const Color(0xFF3B82F6)
+                                            : const Color(0xFF2563EB),
+                                        size: 28,
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Semantics(
+                                        button: true,
+                                        label: 'Recolher menu lateral',
+                                        child: IconButton(
+                                          key: const Key(
+                                            'btn_toggle_sidebar_collapse',
+                                          ),
+                                          tooltip: 'Recolher menu lateral',
+                                          icon: Icon(
+                                            Icons
+                                                .keyboard_double_arrow_left_rounded,
+                                            size: 20,
+                                            color: isDark
+                                                ? const Color(0xFF94A3B8)
+                                                : const Color(0xFF475569),
+                                          ),
+                                          onPressed: _toggleSidebarCollapsed,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                destinations: railDestinations,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     ),
-                    child: IntrinsicHeight(
-                      child: NavigationRail(
-                        backgroundColor: isDark
-                            ? const Color(0xFF0E131F)
-                            : const Color(0xFFF1F5F9),
-                        selectedIndex: selectedRailIndex,
-                        onDestinationSelected: (idx) {
-                          if (idx >= 0 && idx < railFeatures.length) {
-                            final targetFeat = railFeatures[idx];
-                            if (targetFeat == null) {
-                              _onSelectSettings();
-                            } else {
-                              _onFeatureSelect(targetFeat);
-                            }
-                          }
-                        },
-                        labelType: NavigationRailLabelType.all,
-                        selectedLabelTextStyle: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: isDark
-                              ? const Color(0xFF3B82F6)
-                              : const Color(0xFF2563EB),
-                        ),
-                        unselectedLabelTextStyle: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          color: isDark
-                              ? const Color(0xFF8B95A5)
-                              : const Color(0xFF64748B),
-                        ),
-                        indicatorColor: Colors.transparent,
-                        leading: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          child: Icon(
-                            Icons.menu_book,
+            ),
+            if (!_isSidebarCollapsed)
+              const VerticalDivider(thickness: 1, width: 1),
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(child: _buildScreenForCurrentState()),
+                  if (_isSidebarCollapsed)
+                    Positioned(
+                      left: 10,
+                      bottom: 14,
+                      child: SafeArea(
+                        child: Semantics(
+                          button: true,
+                          label: 'Expandir menu lateral',
+                          child: Material(
+                            elevation: 3,
+                            borderRadius: BorderRadius.circular(24),
                             color: isDark
-                                ? const Color(0xFF3B82F6)
-                                : const Color(0xFF2563EB),
-                            size: 28,
+                                ? const Color(0xFF1E293B)
+                                      .withValues(alpha: 0.92)
+                                : Colors.white.withValues(alpha: 0.94),
+                            child: Tooltip(
+                              message: 'Expandir menu lateral',
+                              child: InkWell(
+                                key: const Key('btn_expand_sidebar'),
+                                borderRadius: BorderRadius.circular(24),
+                                onTap: _toggleSidebarCollapsed,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons
+                                            .keyboard_double_arrow_right_rounded,
+                                        size: 20,
+                                        color: isDark
+                                            ? const Color(0xFF60A5FA)
+                                            : const Color(0xFF2563EB),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'Menu',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: isDark
+                                              ? const Color(0xFFE2E8F0)
+                                              : const Color(0xFF1E293B),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
-                        destinations: railDestinations,
                       ),
                     ),
-                  ),
-                );
-              },
+                ],
+              ),
             ),
-            const VerticalDivider(thickness: 1, width: 1),
-            Expanded(child: _buildScreenForCurrentState()),
           ],
         ),
       );

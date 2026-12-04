@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart' as drift;
 import 'package:uuid/uuid.dart';
 
+import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
 
 /// Modelo de gravura/foto teocrática do Banco de Gravuras
@@ -39,9 +40,9 @@ class PictureEntry {
   factory PictureEntry.fromJson(Map<String, dynamic> json) => PictureEntry(
     id: json['id'] as String? ?? const Uuid().v4(),
     caption: json['caption'] as String? ?? '(Sem legenda)',
-    tags:
-        (json['tags'] as List<dynamic>?)?.map((e) => e.toString()).toList() ??
-        const [],
+    tags: TagNormalizer.normalizeList(
+      (json['tags'] as List<dynamic>?)?.map((e) => e.toString()) ?? const [],
+    ),
     imageData: json['imageData'] as String? ?? '',
     category: json['category'] as String?,
     createdAt: json['createdAt'] != null
@@ -107,7 +108,10 @@ class PictureBankManager {
 
   /// Salva todas as gravuras em lote
   static Future<void> saveAll(AppDatabase db, List<PictureEntry> list) async {
-    final encoded = jsonEncode(list.map((p) => p.toJson()).toList());
+    final normalizedList = list
+        .map((p) => p.copyWith(tags: TagNormalizer.normalizeList(p.tags)))
+        .toList();
+    final encoded = jsonEncode(normalizedList.map((p) => p.toJson()).toList());
     await db
         .into(db.appKvStore)
         .insertOnConflictUpdate(

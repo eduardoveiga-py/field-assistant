@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 
 import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
+import '../core/tag_normalization_service.dart';
 import 'tables.dart';
 import 'connection/connection.dart' as impl;
 
@@ -55,7 +56,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.e);
 
   @override
-  int get schemaVersion => 9;
+  int get schemaVersion => 10;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -152,13 +153,38 @@ class AppDatabase extends _$AppDatabase {
         await _migrateLegacyEmailAccountsToTable();
         await _ensurePerformanceIndexes();
       }
+      if (from < 10) {
+        // Migração incremental da versão 9 para a versão 10:
+        // - Adiciona cover_json em knowledge_areas para herança de capa por Área
+        // - Padroniza não-destrutivamente tags existentes (minúsculo, sem acento, hífen)
+        await _ensureKnowledgeAreasCoverJsonColumn();
+        await TagNormalizationService.normalizeAllStoredTags(this, force: true);
+      }
     },
     beforeOpen: (details) async {
       await _ensureAppKvStoreUpdatedAt();
+      await _ensureKnowledgeAreasCoverJsonColumn();
       await _ensurePerformanceIndexes();
       await _seedDefaultLanguage();
+      if (!details.wasCreated) {
+        await TagNormalizationService.normalizeAllStoredTags(this);
+      }
     },
   );
+
+  Future<void> _ensureKnowledgeAreasCoverJsonColumn() async {
+    final exists = await customSelect(
+      "SELECT count(*) as count FROM sqlite_master WHERE type='table' AND name='knowledge_areas'",
+    ).getSingle();
+    if (exists.read<int>('count') == 0) return;
+    final cols = await customSelect('PRAGMA table_info(knowledge_areas)').get();
+    final colNames = cols.map((c) => c.read<String>('name')).toSet();
+    if (!colNames.contains('cover_json')) {
+      await customStatement(
+        'ALTER TABLE knowledge_areas ADD COLUMN cover_json TEXT;',
+      );
+    }
+  }
 
   Future<void> _migrateV9Columns(Migrator m) async {
     Future<void> addCols(

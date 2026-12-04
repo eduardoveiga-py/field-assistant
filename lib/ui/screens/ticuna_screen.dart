@@ -14,6 +14,8 @@ import '../providers.dart';
 import '../widgets/adaptive_ministry_sheet.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/screen_hero_accent_band.dart';
+import '../widgets/searchable_select.dart';
+import '../widgets/tag_input_with_suggestions.dart';
 
 class TicunaScreen extends ConsumerStatefulWidget {
   const TicunaScreen({super.key});
@@ -669,8 +671,9 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
                   ),
                   onPressed: () => repo.toggleWordFavorite(item.id),
                 ),
-                PopupMenuButton<String>(
+                SearchablePopupMenuButton<String>(
                   icon: const Icon(Icons.more_vert, size: 20),
+                  menuTitle: 'Opções',
                   onSelected: (val) {
                     if (val == 'edit') {
                       _showWordFormDialog(
@@ -986,8 +989,9 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
                   ),
                   onPressed: () => repo.togglePhraseFavorite(item.id),
                 ),
-                PopupMenuButton<String>(
+                SearchablePopupMenuButton<String>(
                   icon: const Icon(Icons.more_vert, size: 20),
+                  menuTitle: 'Opções',
                   onSelected: (val) {
                     if (val == 'edit') {
                       _showPhraseFormDialog(
@@ -1253,7 +1257,7 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
                             const SizedBox(width: 8),
                             Expanded(
                               flex: 2,
-                              child: DropdownButtonFormField<String>(
+                              child: SearchableDropdownFormField<String>(
                                 isExpanded: true,
                                 initialValue: selectedClass,
                                 decoration: const InputDecoration(
@@ -1356,36 +1360,23 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
                         const SizedBox(height: 12),
 
                         // Seleção de Tags
-                        const Text(
-                          'Tags / Categorias:',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: allTags.map((t) {
-                            final isChosen = selectedTags.contains(t.name);
-                            return FilterChip(
-                              label: Text(t.name),
-                              selected: isChosen,
-                              selectedColor: const Color(0xFF0D9488)
-                                  .withValues(alpha: 0.2),
-                              checkmarkColor: const Color(0xFF0D9488),
-                              onSelected: (val) {
-                                setDialogState(() {
-                                  if (val) {
-                                    selectedTags.add(t.name);
-                                  } else {
-                                    selectedTags.remove(t.name);
-                                  }
-                                });
-                              },
-                            );
-                          }).toList(),
+                        TagInputWithSuggestions(
+                          selectedTags: selectedTags,
+                          extraSuggestions: allTags.map((t) => t.name).toList(),
+                          labelText: 'Tags / Categorias',
+                          hintText: 'Toque em uma sugestão ou digite...',
+                          accentColor: const Color(0xFF0D9488),
+                          onTagsChanged: (next) {
+                            setDialogState(() {
+                              selectedTags
+                                ..clear()
+                                ..addAll(next);
+                            });
+                          },
+                          onTagAdded: (normTag) async {
+                            final repo = ref.read(ticunaRepositoryProvider);
+                            await repo.addTag(normTag);
+                          },
                         ),
                       ],
                     ),
@@ -1582,7 +1573,7 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
                         const SizedBox(height: 10),
 
                         // Categoria da Frase
-                        DropdownButtonFormField<String>(
+                        SearchableDropdownFormField<String>(
                           isExpanded: true,
                           initialValue: selectedCategory,
                           decoration: const InputDecoration(
@@ -1670,36 +1661,23 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
                         const SizedBox(height: 12),
 
                         // Tags
-                        const Text(
-                          'Tags / Marcadores:',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: allTags.map((t) {
-                            final isChosen = selectedTags.contains(t.name);
-                            return FilterChip(
-                              label: Text(t.name),
-                              selected: isChosen,
-                              selectedColor: const Color(0xFF0D9488)
-                                  .withValues(alpha: 0.2),
-                              checkmarkColor: const Color(0xFF0D9488),
-                              onSelected: (val) {
-                                setDialogState(() {
-                                  if (val) {
-                                    selectedTags.add(t.name);
-                                  } else {
-                                    selectedTags.remove(t.name);
-                                  }
-                                });
-                              },
-                            );
-                          }).toList(),
+                        TagInputWithSuggestions(
+                          selectedTags: selectedTags,
+                          extraSuggestions: allTags.map((t) => t.name).toList(),
+                          labelText: 'Tags / Marcadores',
+                          hintText: 'Toque em uma sugestão ou digite...',
+                          accentColor: const Color(0xFF0D9488),
+                          onTagsChanged: (next) {
+                            setDialogState(() {
+                              selectedTags
+                                ..clear()
+                                ..addAll(next);
+                            });
+                          },
+                          onTagAdded: (normTag) async {
+                            final repo = ref.read(ticunaRepositoryProvider);
+                            await repo.addTag(normTag);
+                          },
                         ),
                       ],
                     ),

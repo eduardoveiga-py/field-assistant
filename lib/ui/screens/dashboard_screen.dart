@@ -11,6 +11,7 @@ import '../../dashboard/counting_rules.dart';
 import '../../reports/report_export_service.dart';
 import '../providers.dart';
 import '../widgets/managed_text_controllers.dart';
+import '../widgets/searchable_select.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 import 'person_detail_screen.dart';
 
@@ -108,7 +109,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: DropdownButtonFormField<String>(
+                          child: SearchableDropdownFormField<String>(
                             initialValue: selectedModality,
                             decoration: const InputDecoration(
                               labelText: 'Modalidade',
@@ -1594,11 +1595,12 @@ $header
                         color: headingColor,
                       ),
                     ),
-                    DropdownButton<int>(
+                    SearchableDropdownButton<int>(
                       value: [15, 30, 50, 100].contains(_personalHourGoal)
                           ? _personalHourGoal
                           : 50,
                       underline: const SizedBox.shrink(),
+                      menuTitle: 'Meta Pessoal de Horas',
                       items: const [
                         DropdownMenuItem(
                           value: 15,

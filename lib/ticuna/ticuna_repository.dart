@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
+import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
 import 'models/ticuna_models.dart';
 import 'ticuna_unicode_helper.dart';
@@ -244,13 +245,13 @@ class TicunaRepository {
 
     // Tags padrão
     final defaultTags = [
-      'Ministério',
-      'Saudações',
-      'Bíblia',
-      'Deus',
-      'Família',
-      'Perguntas',
-      'Revisita',
+      'ministerio',
+      'saudacoes',
+      'biblia',
+      'deus',
+      'familia',
+      'perguntas',
+      'revisita',
     ];
     for (final tag in defaultTags) {
       await db.customInsert(
@@ -274,7 +275,7 @@ class TicunaRepository {
         exampleSentence: 'Taemãẽ Tupana',
         exampleTranslation: 'Obrigado a Deus',
         notes: 'Expressão de gratidão universal.',
-        tags: const ['Saudações', 'Ministério'],
+        tags: const ['saudacoes', 'ministerio'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -288,7 +289,7 @@ class TicunaRepository {
         exampleSentence: 'Tamaü! Ku meã pe\'ĩ?',
         exampleTranslation: 'Olá! Tudo bem com você?',
         notes: 'Saudação respeitosa comum ao bater de porta em porta.',
-        tags: const ['Saudações', 'Ministério'],
+        tags: const ['saudacoes', 'ministerio'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -302,7 +303,7 @@ class TicunaRepository {
         exampleSentence: 'Tupana ngi\'ũ meã',
         exampleTranslation: 'Deus é bom',
         notes: 'Nome empregado para se referir ao Criador e a Jeová.',
-        tags: const ['Deus', 'Bíblia'],
+        tags: const ['deus', 'biblia'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -316,7 +317,7 @@ class TicunaRepository {
         exampleSentence: 'Bíblia nangü ye\'ẽ',
         exampleTranslation: 'A Bíblia diz isso',
         notes: 'Referência às Sagradas Escrituras.',
-        tags: const ['Bíblia', 'Ministério'],
+        tags: const ['biblia', 'ministerio'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -330,7 +331,7 @@ class TicunaRepository {
         exampleSentence: 'Yegorü meã ga Tupana arü Reino',
         exampleTranslation: 'Boas novas do Reino de Deus',
         notes: 'Termo central para a pregação do evangelho.',
-        tags: const ['Ministério', 'Bíblia'],
+        tags: const ['ministerio', 'biblia'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -344,7 +345,7 @@ class TicunaRepository {
         exampleSentence: 'Duü̃ meã',
         exampleTranslation: 'Pessoas boas / Gente bondosa',
         notes: 'Refere-se ao ser humano ou povo.',
-        tags: const ['Ministério'],
+        tags: const ['ministerio'],
         createdAt: now,
         updatedAt: now,
       ),
@@ -357,7 +358,7 @@ class TicunaRepository {
         exampleSentence: 'Nügũ meã',
         exampleTranslation: 'Meu irmão / meu amigo',
         notes: 'Forma cordial e fraterna de tratamento.',
-        tags: const ['Família', 'Saudações'],
+        tags: const ['familia', 'saudacoes'],
         createdAt: now,
         updatedAt: now,
       ),
@@ -370,7 +371,7 @@ class TicunaRepository {
         exampleSentence: 'Naãnetü meã',
         exampleTranslation: 'De coração puro e bom',
         notes: 'Usado para falar sobre sentimentos e fé íntima.',
-        tags: const ['Bíblia'],
+        tags: const ['biblia'],
         createdAt: now,
         updatedAt: now,
       ),
@@ -383,7 +384,7 @@ class TicunaRepository {
         exampleSentence: 'Tupana arü taü̃',
         exampleTranslation: 'A palavra de Deus',
         notes: 'Refere-se ao que foi dito ou escrito.',
-        tags: const ['Deus', 'Bíblia'],
+        tags: const ['deus', 'biblia'],
         createdAt: now,
         updatedAt: now,
       ),
@@ -396,7 +397,7 @@ class TicunaRepository {
         exampleSentence: 'Meã nangü',
         exampleTranslation: 'Está tudo bem / É bom',
         notes: 'Um dos adjetivos mais utilizados no cotidiano.',
-        tags: const ['Saudações'],
+        tags: const ['saudacoes'],
         createdAt: now,
         updatedAt: now,
       ),
@@ -409,7 +410,7 @@ class TicunaRepository {
         exampleSentence: 'Ü̃́ Tupana arü duü̃',
         exampleTranslation: 'Aquele servo de Deus',
         notes: 'Pronome de terceira pessoa com acento alto nasal.',
-        tags: const ['Bíblia'],
+        tags: const ['biblia'],
         createdAt: now,
         updatedAt: now,
       ),
@@ -422,7 +423,7 @@ class TicunaRepository {
         exampleSentence: 'Ũma ngĩ',
         exampleTranslation: 'Não é assim',
         notes: 'Advérbio de negação.',
-        tags: const ['Perguntas'],
+        tags: const ['perguntas'],
         createdAt: now,
         updatedAt: now,
       ),
@@ -441,7 +442,7 @@ class TicunaRepository {
         category: 'Saudação & Conversa',
         phonetics: 'ta-ma-ü! ku me-ã pe-ĩ?',
         notes: 'Saudação inicial ao chegar na residência.',
-        tags: const ['Saudações', 'Ministério'],
+        tags: const ['saudacoes', 'ministerio'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -453,7 +454,7 @@ class TicunaRepository {
         category: 'Ministério de Casa em Casa',
         phonetics: 'tu-pa-na ü̃́ me-ã ngi-ũ com du-ü̃.',
         notes: 'Frase de impacto para início de testemunho.',
-        tags: const ['Ministério', 'Deus'],
+        tags: const ['ministerio', 'deus'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -465,7 +466,7 @@ class TicunaRepository {
         category: 'Ministério de Casa em Casa',
         phonetics: 'ye-go-rü me-ã ga tu-pa-na a-rü rei-no.',
         notes: 'Apresentação do tema principal da pregação.',
-        tags: const ['Ministério', 'Bíblia'],
+        tags: const ['ministerio', 'biblia'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -477,7 +478,7 @@ class TicunaRepository {
         category: 'Leitura Bíblica',
         phonetics: 'bí-bli-a na-ngü ye-ẽ...',
         notes: 'Convite para ler um versículo na Bíblia.',
-        tags: const ['Bíblia', 'Ministério'],
+        tags: const ['biblia', 'ministerio'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -489,7 +490,7 @@ class TicunaRepository {
         category: 'Perguntas de Ponto de Vista',
         phonetics: 'ku na-ngü ta-a-cü bí-bli-a ni-xũ?',
         notes: 'Pergunta amigável de ponto de vista.',
-        tags: const ['Perguntas', 'Ministério'],
+        tags: const ['perguntas', 'ministerio'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -502,7 +503,7 @@ class TicunaRepository {
         category: 'Oferecer Estudo',
         phonetics: 'pa ga to-ra...',
         notes: 'Oferta de estudo do manual Seja Feliz Para Sempre!.',
-        tags: const ['Ministério'],
+        tags: const ['ministerio'],
         createdAt: now,
         updatedAt: now,
       ),
@@ -513,7 +514,7 @@ class TicunaRepository {
         category: 'Saudação & Conversa',
         phonetics: 'ka-wa-ne nü-gũ rü ta-e-mã-ẽ.',
         notes: 'Despedida cordial após a conversa.',
-        tags: const ['Saudações'],
+        tags: const ['saudacoes'],
         isFavorite: true,
         createdAt: now,
         updatedAt: now,
@@ -659,7 +660,7 @@ class TicunaRepository {
           ? null
           : exampleTranslation!.trim(),
       notes: notes?.trim().isEmpty ?? true ? null : notes!.trim(),
-      tags: tags,
+      tags: TagNormalizer.normalizeList(tags),
       isFavorite: isFavorite,
       reviewLevel: 0,
       reviewCount: 0,
@@ -749,7 +750,9 @@ class TicunaRepository {
           ),
           Variable.withString(item.exampleTranslation?.trim() ?? ''),
           Variable.withString(item.notes?.trim() ?? ''),
-          Variable.withString(jsonEncode(item.tags)),
+          Variable.withString(
+            jsonEncode(TagNormalizer.normalizeList(item.tags)),
+          ),
           Variable.withInt(item.isFavorite ? 1 : 0),
           Variable.withInt(item.reviewLevel),
           Variable.withInt(item.reviewCount),
@@ -981,7 +984,7 @@ class TicunaRepository {
       category: category?.trim().isEmpty ?? true ? null : category!.trim(),
       phonetics: phonetics?.trim().isEmpty ?? true ? null : phonetics!.trim(),
       notes: notes?.trim().isEmpty ?? true ? null : notes!.trim(),
-      tags: tags,
+      tags: TagNormalizer.normalizeList(tags),
       isFavorite: isFavorite,
       audioPath: audioPath,
       audioDurationSeconds: audioDurationSeconds,
@@ -1053,7 +1056,9 @@ class TicunaRepository {
           Variable.withString(item.category?.trim() ?? ''),
           Variable.withString(item.phonetics?.trim() ?? ''),
           Variable.withString(item.notes?.trim() ?? ''),
-          Variable.withString(jsonEncode(item.tags)),
+          Variable.withString(
+            jsonEncode(TagNormalizer.normalizeList(item.tags)),
+          ),
           Variable.withInt(item.isFavorite ? 1 : 0),
           Variable.withString(item.audioPath ?? ''),
           Variable.withInt(item.audioDurationSeconds ?? 0),
@@ -1172,7 +1177,10 @@ class TicunaRepository {
 
   Future<TicunaTag> addTag(String name) async {
     await _initTables();
-    final trimmed = name.trim();
+    final trimmed = TagNormalizer.normalize(name);
+    if (trimmed.isEmpty) {
+      throw ArgumentError('Informe uma tag válida.');
+    }
     final id = _uuid.v4();
     final now = DateTime.now();
 
@@ -1271,11 +1279,13 @@ class TicunaRepository {
       int tagsImported = 0;
 
       for (final tag in data.tags) {
+        final normTag = TagNormalizer.normalize(tag.name);
+        if (normTag.isEmpty) continue;
         await db.customInsert(
           'INSERT OR IGNORE INTO ticuna_tags (id, name, created_at) VALUES (?, ?, ?)',
           variables: [
             Variable.withString(tag.id.isEmpty ? _uuid.v4() : tag.id),
-            Variable.withString(tag.name.trim()),
+            Variable.withString(normTag),
             Variable.withString(tag.createdAt.toIso8601String()),
           ],
         );
@@ -1400,11 +1410,7 @@ class TicunaRepository {
           final exampleTranslation = parts.length > 5 ? parts[5].trim() : null;
           final notes = parts.length > 6 ? parts[6].trim() : null;
           final tags = parts.length > 7
-              ? parts[7]
-                    .split(RegExp(r'[;,]'))
-                    .map((s) => s.trim())
-                    .where((s) => s.isNotEmpty)
-                    .toList()
+              ? TagNormalizer.normalizeList(parts[7].split(RegExp(r'[;,]')))
               : <String>[];
 
           if (word.isNotEmpty && translation.isNotEmpty) {
@@ -1439,11 +1445,7 @@ class TicunaRepository {
           final phonetics = parts.length > 3 ? parts[3].trim() : null;
           final notes = parts.length > 4 ? parts[4].trim() : null;
           final tags = parts.length > 5
-              ? parts[5]
-                    .split(RegExp(r'[;,]'))
-                    .map((s) => s.trim())
-                    .where((s) => s.isNotEmpty)
-                    .toList()
+              ? TagNormalizer.normalizeList(parts[5].split(RegExp(r'[;,]')))
               : <String>[];
 
           if (phrase.isNotEmpty && translation.isNotEmpty) {

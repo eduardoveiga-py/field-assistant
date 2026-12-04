@@ -4,6 +4,7 @@ import '../../appointments/availability_engine.dart';
 import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
 import '../../database/app_database.dart';
+import 'searchable_select.dart';
 
 /// Seção visual reutilizável de agendamento global com verificação de disponibilidade,
 /// visualização clara dos compromissos já agendados na data selecionada e sugestões de horários livres.
@@ -301,7 +302,7 @@ class GlobalAppointmentSchedulingSection extends StatelessWidget {
             const SizedBox(height: 10),
 
             // Seletor de Duração Prevista
-            DropdownButtonFormField<int>(
+            SearchableDropdownFormField<int>(
               initialValue: durationMinutes,
               decoration: const InputDecoration(
                 labelText: 'Duração prevista',

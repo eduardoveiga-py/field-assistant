@@ -1315,9 +1315,10 @@ class _EncryptedMediaDriveStoragePanelState
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),
-                  DropdownButton<MediaDownloadPolicy>(
+                  SearchableDropdownButton<MediaDownloadPolicy>(
                     key: ValueKey('media_policy_dropdown_${cat.name}'),
                     isDense: true,
+                    menuTitle: 'Política de download',
                     value: _policies[cat] ?? MediaDownloadPolicy.autoAlways,
                     items: MediaDownloadPolicy.values
                         .map(

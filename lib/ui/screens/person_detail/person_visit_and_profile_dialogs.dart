@@ -127,7 +127,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                     ),
 
                     const SizedBox(height: 14),
-                    DropdownButtonFormField<String>(
+                    SearchableDropdownFormField<String>(
                       initialValue: selectedReason,
                       isExpanded: true,
                       decoration: const InputDecoration(
@@ -443,7 +443,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                                   keyboardType: TextInputType.phone,
                                 ),
                                 const SizedBox(height: 12),
-                                DropdownButtonFormField<String>(
+                                SearchableDropdownFormField<String>(
                                   initialValue: currentStatus,
                                   decoration: const InputDecoration(
                                     labelText: 'Situação / Classificação',
@@ -1200,7 +1200,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                           ),
                         ),
                       ],
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedType,
                         decoration: const InputDecoration(
                           labelText: 'Tipo de Contato',
@@ -1321,7 +1321,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                                 ],
                               ),
                               const SizedBox(height: 10),
-                              DropdownButtonFormField<String>(
+                              SearchableDropdownFormField<String>(
                                 initialValue: selectedPublicationId,
                                 isExpanded: true,
                                 decoration: const InputDecoration(
@@ -1945,7 +1945,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                       ),
                       const SizedBox(height: 14),
                       if (!isCustom) ...[
-                        DropdownButtonFormField<String>(
+                        SearchableDropdownFormField<String>(
                           initialValue: selectedDay,
                           decoration: const InputDecoration(
                             labelText: 'Dia da Semana',

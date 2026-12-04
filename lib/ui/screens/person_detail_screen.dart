@@ -20,6 +20,7 @@ import '../../publications/publication_link_resolver.dart';
 import '../../dashboard/counting_rules.dart';
 import '../providers.dart';
 import '../widgets/global_appointment_scheduling_section.dart';
+import '../widgets/emoji_picker_sheet.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../../media/person_photos_manager.dart';
 import '../../media/media_picker_helper.dart';
@@ -43,6 +44,8 @@ import '../widgets/doorstep_return_booking_dialog.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
+import '../widgets/tag_input_with_suggestions.dart';
 import '../../core/feature_registry.dart';
 
 import '../widgets/person_detail/person_unified_timeline_section.dart';

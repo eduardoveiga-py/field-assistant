@@ -12,4 +12,19 @@ class GoogleMapsWebLoader {
     String apiKey, {
     Duration timeout = const Duration(seconds: 8),
   }) => impl.ensureGoogleMapsWebLoaded(apiKey, timeout: timeout);
+
+  static void setPointerEventsEnabled(bool enabled) =>
+      impl.setGoogleMapsWebPointerEventsEnabled(enabled);
+
+  /// Executa [action] (ex.: `showDialog`) com escudo de ponteiro sobre Google Maps Web.
+  static Future<T?> runWithPointerShield<T>(
+    Future<T?> Function() action,
+  ) async {
+    setPointerEventsEnabled(false);
+    try {
+      return await action();
+    } finally {
+      setPointerEventsEnabled(true);
+    }
+  }
 }

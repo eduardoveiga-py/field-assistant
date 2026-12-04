@@ -68,6 +68,7 @@ import '../widgets/settings/backup_and_pin_dialogs.dart';
 import '../widgets/settings/offline_library_dialog.dart';
 import '../widgets/settings/sync_queue_management_sheet.dart';
 import '../widgets/settings/sync_status_summary.dart';
+import '../widgets/searchable_select.dart';
 import '../../bible/nwt_bible_service.dart';
 import '../../publications/imported_publications_service.dart';
 
@@ -120,6 +121,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   String? _lastEffectiveUserId;
   int _importedBiblesCount = 0;
   int _importedPublicationsCount = 0;
+  Timer? _deferredBackupTimer;
+  bool _manualBackupInProgress = false;
+  bool _backgroundBackupRunning = false;
 
   Future<({bool installed, WebKeyUnlockMode webMode})> _getE2eeFuture(
     String effectiveUserId,
@@ -141,18 +145,63 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     super.initState();
     final backupSvc = ref.read(backupServiceProvider);
     _lastSilentBackupFuture = backupSvc.getLastSilentBackupDate();
+    // Carrega painéis leves sem bloquear a transição de abertura no iPad/iOS.
     Future.microtask(() async {
-      await backupSvc.performSilentBackupIfNeeded();
+      await _loadJwEmailConfig();
+      await _loadPinStatus();
+      await _loadOfflineLibraryCounts();
+      await _loadGoogleStatus();
+    });
+    // Adia o backup silencioso para após o primeiro frame assentado, evitando congelamento de UI ao abrir Ajustes.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _deferredBackupTimer?.cancel();
+      _deferredBackupTimer = Timer(const Duration(milliseconds: 650), () {
+        if (!mounted) return;
+        unawaited(_triggerSilentBackup(force: false));
+      });
+    });
+  }
+
+  Future<bool> _triggerSilentBackup({required bool force}) async {
+    if (force) {
+      if (_manualBackupInProgress) return false;
       if (mounted) {
+        setState(() => _manualBackupInProgress = true);
+      } else {
+        _manualBackupInProgress = true;
+      }
+    } else {
+      if (_backgroundBackupRunning || _manualBackupInProgress) return false;
+      _backgroundBackupRunning = true;
+    }
+    try {
+      final backupSvc = ref.read(backupServiceProvider);
+      final ran = await backupSvc.performSilentBackupIfNeeded(force: force);
+      if (mounted && (ran || force)) {
         setState(() {
           _lastSilentBackupFuture = backupSvc.getLastSilentBackupDate();
         });
       }
-      await _loadGoogleStatus();
-      await _loadJwEmailConfig();
-      await _loadPinStatus();
-      await _loadOfflineLibraryCounts();
-    });
+      return ran;
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha não-bloqueante ao disparar backup em Ajustes',
+        e,
+        st,
+      );
+      return false;
+    } finally {
+      if (force) {
+        if (mounted) {
+          setState(() => _manualBackupInProgress = false);
+        } else {
+          _manualBackupInProgress = false;
+        }
+      } else {
+        _backgroundBackupRunning = false;
+      }
+    }
   }
 
   Future<void> _loadOfflineLibraryCounts() async {
@@ -224,6 +273,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   @override
   void dispose() {
+    _deferredBackupTimer?.cancel();
     _exchangeEmailCtrl.dispose();
     _exchangePasswordCtrl.dispose();
     _exchangeHostCtrl.dispose();
@@ -239,9 +289,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _loadGoogleStatus() async {
     try {
       final coordinator = ref.read(calendarSyncCoordinatorProvider);
-      final isAuth = await coordinator.googleProvider.isAuthorized();
-      final account = await coordinator.googleProvider
-          .getConnectedAccountName();
+      final isAuth = await coordinator.googleProvider.isAuthorized().timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => false,
+      );
+      final account = isAuth
+          ? await coordinator.googleProvider.getConnectedAccountName().timeout(
+              const Duration(seconds: 3),
+              onTimeout: () => null,
+            )
+          : null;
       if (mounted) {
         setState(() {
           _isGoogleConnected = isAuth;
@@ -256,20 +313,31 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _loadJwEmailConfig() async {
     try {
       final db = ref.read(repositoryProvider).db;
-      final email = await (db.select(
+      const kvKeys = [
+        'jw_imap_email',
+        'jw_imap_password',
+        'jw_eas_email',
+        'jw_eas_host',
+        'jw_imap_host',
+        'jw_imap_port',
+        'jw_smtp_host',
+        'jw_smtp_port',
+        'jw_smtp_security',
+      ];
+      final kvRows = await (db.select(
         db.appKvStore,
-      )..where((t) => t.key.equals('jw_imap_email'))).getSingleOrNull();
+      )..where((t) => t.key.isIn(kvKeys))).get();
+      final kvMap = <String, String>{for (final r in kvRows) r.key: r.value};
+
       const secureStorage = FlutterSecureStorage();
       String? pass = await secureStorage.read(key: 'jw_imap_password');
 
       // Migração automática retroativa: se a senha ainda estava em texto puro no SQLite,
       // migra com segurança para o Keychain/KeyStore e elimina do banco relacional
       if (pass == null || pass.isEmpty) {
-        final legacyPass = await (db.select(
-          db.appKvStore,
-        )..where((t) => t.key.equals('jw_imap_password'))).getSingleOrNull();
-        if (legacyPass != null && legacyPass.value.isNotEmpty) {
-          pass = legacyPass.value;
+        final legacyPass = kvMap['jw_imap_password'];
+        if (legacyPass != null && legacyPass.isNotEmpty) {
+          pass = legacyPass;
           await secureStorage.write(key: 'jw_imap_password', value: pass);
           await (db.delete(
             db.appKvStore,
@@ -277,54 +345,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         }
       }
 
-      final easEmail = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_eas_email'))).getSingleOrNull();
-      final easHost = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_eas_host'))).getSingleOrNull();
+      final easEmail = kvMap['jw_eas_email'];
+      final easHost = kvMap['jw_eas_host'];
       final easPassword = await secureStorage.read(key: 'jw_eas_password');
-      final host = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_imap_host'))).getSingleOrNull();
-      final port = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_imap_port'))).getSingleOrNull();
-      final smtpHost = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_smtp_host'))).getSingleOrNull();
-      final smtpPort = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_smtp_port'))).getSingleOrNull();
-      final smtpSecurity = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_smtp_security'))).getSingleOrNull();
+      final email = kvMap['jw_imap_email'];
+      final host = kvMap['jw_imap_host'];
+      final port = kvMap['jw_imap_port'];
+      final smtpHost = kvMap['jw_smtp_host'];
+      final smtpPort = kvMap['jw_smtp_port'];
+      final smtpSecurity = kvMap['jw_smtp_security'];
 
       if (mounted) {
         setState(() {
-          if (easEmail != null) _exchangeEmailCtrl.text = easEmail.value;
-          if (easHost != null) _exchangeHostCtrl.text = easHost.value;
+          if (easEmail != null) _exchangeEmailCtrl.text = easEmail;
+          if (easHost != null) _exchangeHostCtrl.text = easHost;
           if (easPassword != null) _exchangePasswordCtrl.text = easPassword;
-          if (email != null) _jwEmailCtrl.text = email.value;
+          if (email != null) _jwEmailCtrl.text = email;
           if (pass != null) _jwPasswordCtrl.text = pass;
-          if (host != null && host.value.isNotEmpty) {
-            _jwHostCtrl.text = host.value;
+          if (host != null && host.isNotEmpty) {
+            _jwHostCtrl.text = host;
           }
-          if (port != null && port.value.isNotEmpty) {
-            _jwPortCtrl.text = port.value;
+          if (port != null && port.isNotEmpty) {
+            _jwPortCtrl.text = port;
           }
-          if (smtpHost != null && smtpHost.value.isNotEmpty) {
-            _jwSmtpHostCtrl.text = smtpHost.value;
-          } else if (host != null && host.value.isNotEmpty) {
-            _jwSmtpHostCtrl.text = host.value;
+          if (smtpHost != null && smtpHost.isNotEmpty) {
+            _jwSmtpHostCtrl.text = smtpHost;
+          } else if (host != null && host.isNotEmpty) {
+            _jwSmtpHostCtrl.text = host;
           }
-          if (smtpPort != null && smtpPort.value.isNotEmpty) {
-            _jwSmtpPortCtrl.text = smtpPort.value;
+          if (smtpPort != null && smtpPort.isNotEmpty) {
+            _jwSmtpPortCtrl.text = smtpPort;
           }
           if (smtpSecurity != null &&
-              (smtpSecurity.value == 'starttls' ||
-                  smtpSecurity.value == 'ssl')) {
-            _jwSmtpSecurity = smtpSecurity.value;
+              (smtpSecurity == 'starttls' || smtpSecurity == 'ssl')) {
+            _jwSmtpSecurity = smtpSecurity;
           }
         });
       }
@@ -380,7 +434,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                       ),
                       const SizedBox(height: 14),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedType,
                         isExpanded: true,
                         decoration: const InputDecoration(
@@ -1067,33 +1121,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                             ),
-                            icon: const Icon(Icons.sync, size: 14),
-                            label: const Text(
-                              'Executar Agora',
-                              style: TextStyle(fontSize: 11),
-                            ),
-                            onPressed: () async {
-                              final backupSvc = ref.read(backupServiceProvider);
-                              final success = await backupSvc
-                                  .performSilentBackupIfNeeded(force: true);
-                              if (mounted) {
-                                setState(() {
-                                  _lastSilentBackupFuture = backupSvc
-                                      .getLastSilentBackupDate();
-                                });
-                              }
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      success
-                                          ? 'Backup silencioso concluído com sucesso!'
-                                          : 'Erro ao gerar backup silencioso.',
+                            icon: _manualBackupInProgress
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
                                     ),
-                                  ),
-                                );
-                              }
-                            },
+                                  )
+                                : const Icon(Icons.sync, size: 14),
+                            label: Text(
+                              _manualBackupInProgress
+                                  ? 'Executando...'
+                                  : 'Executar Agora',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            onPressed: _manualBackupInProgress
+                                ? null
+                                : () async {
+                                    final success = await _triggerSilentBackup(
+                                      force: true,
+                                    );
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                success
+                                                    ? 'Backup silencioso concluído com sucesso!'
+                                                    : 'Erro ao gerar backup silencioso.',
+                                              ),
+                                            ),
+                                          );
+                                    }
+                                  },
                           ),
                         ],
                       );

@@ -11,12 +11,15 @@ import '../../experiences/experience_manager.dart';
 import '../../media/media_picker_helper.dart';
 import '../providers.dart';
 import '../widgets/adaptive_ministry_sheet.dart';
+import '../widgets/emoji_picker_sheet.dart';
 import '../widgets/knowledge_item_reader_dialog.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/notion/notion_collection_views.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
+import '../widgets/tag_input_with_suggestions.dart';
 import '../widgets/universal_attachment_viewer.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 
@@ -186,7 +189,6 @@ class _ExperiencesScreenState extends ConsumerState<ExperiencesScreen> {
         builder: (ctx, ctrls) {
           final titleController = ctrls[0];
           final contentController = ctrls[1];
-          final tagInputController = ctrls[2];
 
           return StatefulBuilder(
             builder: (ctx, setDialogState) {
@@ -216,6 +218,9 @@ class _ExperiencesScreenState extends ConsumerState<ExperiencesScreen> {
                               hintText: 'Ex: Conversa marcante sobre o consolo bíblico',
                               isDense: keyboardOpen,
                               border: const OutlineInputBorder(),
+                              suffixIcon: EmojiFieldButton(
+                                controller: titleController,
+                              ),
                             ),
                             autofocus: existing == null,
                           ),
@@ -378,7 +383,7 @@ class _ExperiencesScreenState extends ConsumerState<ExperiencesScreen> {
                                 ],
                               ),
                               const SizedBox(height: 10),
-                              DropdownButtonFormField<String>(
+                              SearchableDropdownFormField<String>(
                                 initialValue: selectedModality,
                                 decoration: const InputDecoration(
                                   labelText: 'Modalidade / Local',
@@ -416,55 +421,18 @@ class _ExperiencesScreenState extends ConsumerState<ExperiencesScreen> {
                                 },
                               ),
                               const SizedBox(height: 10),
-                              if (tags.isNotEmpty)
-                                Wrap(
-                                  spacing: 6,
-                                  children: tags.map((t) {
-                                    return Chip(
-                                      label: Text(
-                                        t,
-                                        style: const TextStyle(fontSize: 11),
-                                      ),
-                                      deleteIcon: const Icon(
-                                        Icons.close,
-                                        size: 14,
-                                      ),
-                                      onDeleted: () =>
-                                          setDialogState(() => tags.remove(t)),
-                                      visualDensity: VisualDensity.compact,
-                                    );
-                                  }).toList(),
-                                ),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: tagInputController,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Nova tag',
-                                        hintText: 'Ex: jovem, oração, folheto',
-                                        isDense: true,
-                                      ),
-                                    ),
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(
-                                      Icons.add_circle,
-                                      color: AppTheme.accentTeal,
-                                    ),
-                                    onPressed: () {
-                                      final text = tagInputController.text
-                                          .trim();
-                                      if (text.isNotEmpty &&
-                                          !tags.contains(text)) {
-                                        setDialogState(() {
-                                          tags.add(text);
-                                          tagInputController.clear();
-                                        });
-                                      }
-                                    },
-                                  ),
-                                ],
+                              TagInputWithSuggestions(
+                                selectedTags: tags,
+                                labelText: 'Nova tag',
+                                hintText: 'Ex: jovem, oracao, folheto',
+                                accentColor: AppTheme.accentTeal,
+                                onTagsChanged: (next) {
+                                  setDialogState(() {
+                                    tags
+                                      ..clear()
+                                      ..addAll(next);
+                                  });
+                                },
                               ),
                             ],
                           ),
@@ -1027,7 +995,8 @@ class _ExperiencesScreenState extends ConsumerState<ExperiencesScreen> {
                                         ],
                                       ),
                                     ),
-                                    PopupMenuButton<String>(
+                                    SearchablePopupMenuButton<String>(
+                                      menuTitle: 'Ações da Experiência',
                                       padding: EdgeInsets.zero,
                                       onSelected: (val) async {
                                         if (val == 'edit') {

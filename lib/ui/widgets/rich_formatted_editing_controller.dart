@@ -1,18 +1,63 @@
 import 'package:flutter/material.dart';
 
+import '../../core/spellcheck/pt_br_spellcheck_service.dart';
+import '../../knowledge/inline_image_config.dart';
+import '../../knowledge/smart_paste_markdown_parser.dart';
 import 'highlight_text_helper.dart';
 
 /// Estilos de bloco por linha mantidos internamente sem exibir `#` ou `>`.
 enum RichBlockStyle { h1, h2, h3, quote }
 
-/// Imagem incorporada em um editor rico (exibida visualmente fora do texto cru).
+/// Opções de fontes offline embutidas disponíveis no editor rico.
+class EditorFontOption {
+  final String? family;
+  final String label;
+
+  const EditorFontOption({required this.family, required this.label});
+}
+
+const List<EditorFontOption> kEditorFontOptions = [
+  EditorFontOption(family: null, label: 'Padrão do Sistema'),
+  EditorFontOption(family: 'PTSans', label: 'PT Sans (Moderna)'),
+  EditorFontOption(family: 'PTSerif', label: 'PT Serif (Editorial)'),
+  EditorFontOption(family: 'Lato', label: 'Lato (Limpa)'),
+  EditorFontOption(family: 'Caladea', label: 'Caladea (Clássica)'),
+  EditorFontOption(family: 'CrimsonText', label: 'Crimson Text (Literária)'),
+  EditorFontOption(family: 'Courgette', label: 'Courgette (Manuscrita)'),
+  EditorFontOption(family: 'Sacramento', label: 'Sacramento (Caligrafia)'),
+];
+
+/// Imagem incorporada em um editor rico (exibida visualmente fora do texto cru),
+/// com suporte a largura, alinhamento/adaptação de texto, recorte e posição no texto.
 class RichInlineImage {
   final String alt;
   final String src;
+  final InlineImageConfig config;
+  final int? anchorLine;
 
-  const RichInlineImage({required this.alt, required this.src});
+  const RichInlineImage({
+    required this.alt,
+    required this.src,
+    this.config = const InlineImageConfig(),
+    this.anchorLine,
+  });
 
-  String toMarkup() => '![$alt]($src)';
+  RichInlineImage copyWith({
+    String? alt,
+    String? src,
+    InlineImageConfig? config,
+    int? anchorLine,
+    bool clearAnchor = false,
+  }) {
+    return RichInlineImage(
+      alt: alt ?? this.alt,
+      src: src ?? this.src,
+      config: config ?? this.config,
+      anchorLine: clearAnchor ? null : (anchorLine ?? this.anchorLine),
+    );
+  }
+
+  String toMarkup() => '![$alt](${config.toMarkdownTarget(src)})';
 }
 
 /// Span de estilização em linha mapeado exatamente para os offsets de texto visível.
@@ -27,6 +72,7 @@ class RichStyleSpan {
   final String? highlightHex;
   final String? textColorHex;
   final double? fontSize;
+  final String? fontFamily;
   final String? linkUrl;
 
   const RichStyleSpan({
@@ -40,6 +86,7 @@ class RichStyleSpan {
     this.highlightHex,
     this.textColorHex,
     this.fontSize,
+    this.fontFamily,
     this.linkUrl,
   });
 
@@ -52,6 +99,7 @@ class RichStyleSpan {
       highlightHex == null &&
       textColorHex == null &&
       fontSize == null &&
+      fontFamily == null &&
       linkUrl == null;
 
   RichStyleSpan copyWith({
@@ -68,6 +116,8 @@ class RichStyleSpan {
     bool clearTextColor = false,
     double? fontSize,
     bool clearFontSize = false,
+    String? fontFamily,
+    bool clearFontFamily = false,
     String? linkUrl,
     bool clearLink = false,
   }) {
@@ -82,6 +132,7 @@ class RichStyleSpan {
       highlightHex: clearHighlight ? null : (highlightHex ?? this.highlightHex),
       textColorHex: clearTextColor ? null : (textColorHex ?? this.textColorHex),
       fontSize: clearFontSize ? null : (fontSize ?? this.fontSize),
+      fontFamily: clearFontFamily ? null : (fontFamily ?? this.fontFamily),
       linkUrl: clearLink ? null : (linkUrl ?? this.linkUrl),
     );
   }
@@ -90,12 +141,16 @@ class RichStyleSpan {
 /// Controlador WYSIWYG baseado em [TextEditingController]:
 /// - Armazena internamente em `text` APENAS texto limpo legível (zero `**`, `###`,
 ///   `[rótulo](url)`, `<u style=...>`, ou `![alt](src)` visíveis ao digitar);
-/// - Renderiza negrito, itálico, títulos, citações, marcação colorida JW Library e
-///   links em tempo real via [buildTextSpan] mantendo contagem exata 1:1 com o cursor;
+/// - Interpreta instantaneamente colagens Markdown (estilo ChatGPT) diferenciando
+///   quando caracteres não são formatação;
+/// - Suporta fontes offline, listas numeradas, margem/recuo, alinhamento de parágrafo,
+///   corretor ortográfico automático offline PT-BR e posicionamento/formatação de imagens;
 /// - Serializa de volta para Markdown/HTML compatível via [toMarkup].
 class RichFormattedEditingController extends TextEditingController {
   final List<RichStyleSpan> _spans = [];
   final Map<int, RichBlockStyle> _lineStyles = {};
+  final Map<int, int> _lineIndents = {};
+  final Map<int, TextAlign> _lineAligns = {};
   final List<RichInlineImage> _inlineImages = [];
 
   bool _pendingBold = false;
@@ -106,6 +161,18 @@ class RichFormattedEditingController extends TextEditingController {
   String? _pendingHighlightHex;
   String? _pendingTextColorHex;
   double? _pendingFontSize;
+  String? _pendingFontFamily;
+
+  bool _spellCheckEnabled = true;
+  bool _smartPasteEnabled = true;
+  bool _suppressReconcile = false;
+
+  String? _cachedSpellText;
+  int _cachedSpellVersion = -1;
+  List<SpellcheckIssue> _cachedSpellIssues = const [];
+
+  ({TextEditingValue prevValue, TextEditingValue rawPastedValue})?
+  _lastSmartPasteBackup;
 
   RichFormattedEditingController({super.text});
 
@@ -113,21 +180,80 @@ class RichFormattedEditingController extends TextEditingController {
     required String visibleText,
     required List<RichStyleSpan> spans,
     required Map<int, RichBlockStyle> lineStyles,
+    required Map<int, int> lineIndents,
+    required Map<int, TextAlign> lineAligns,
     required List<RichInlineImage> inlineImages,
   }) : super(text: visibleText) {
     _spans.addAll(spans);
     _lineStyles.addAll(lineStyles);
+    _lineIndents.addAll(lineIndents);
+    _lineAligns.addAll(lineAligns);
     _inlineImages.addAll(inlineImages);
   }
 
   List<RichStyleSpan> get spans => List.unmodifiable(_spans);
   List<RichInlineImage> get inlineImages => List.unmodifiable(_inlineImages);
   Map<int, RichBlockStyle> get lineStyles => Map.unmodifiable(_lineStyles);
+  Map<int, int> get lineIndents => Map.unmodifiable(_lineIndents);
+  Map<int, TextAlign> get lineAligns => Map.unmodifiable(_lineAligns);
 
   bool get pendingBold => _pendingBold;
   bool get pendingItalic => _pendingItalic;
   bool get pendingCode => _pendingCode;
   String? get pendingHighlightHex => _pendingHighlightHex;
+  String? get pendingFontFamily => _pendingFontFamily;
+  bool get spellCheckEnabled => _spellCheckEnabled;
+  bool get smartPasteEnabled => _smartPasteEnabled;
+  bool get canRevertLastSmartPaste => _lastSmartPasteBackup != null;
+
+  void setSpellCheckEnabled(bool enabled) {
+    if (_spellCheckEnabled == enabled) return;
+    _spellCheckEnabled = enabled;
+    _cachedSpellText = null;
+    notifyListeners();
+  }
+
+  void setSmartPasteEnabled(bool enabled) {
+    _smartPasteEnabled = enabled;
+  }
+
+  String? get activeFontFamily {
+    final sel = selection;
+    if (!sel.isValid || sel.isCollapsed) {
+      if (_pendingFontFamily != null) return _pendingFontFamily;
+      if (sel.isValid && sel.baseOffset > 0) {
+        final st = _mergedStyleAt(
+          (sel.baseOffset - 1).clamp(0, text.length),
+          sel.baseOffset.clamp(0, text.length),
+        );
+        return st.fontFamily;
+      }
+      return null;
+    }
+    return _mergedStyleAt(
+      sel.start.clamp(0, text.length),
+      sel.end.clamp(0, text.length),
+    ).fontFamily;
+  }
+
+  int get currentLineIndent => _lineIndents[_cursorLineIndex] ?? 0;
+
+  TextAlign get currentLineAlign =>
+      _lineAligns[_cursorLineIndex] ?? TextAlign.left;
+
+  TextAlign get dominantTextAlign {
+    if (_lineAligns.isEmpty) return TextAlign.left;
+    return currentLineAlign;
+  }
+
+  int get _cursorLineIndex {
+    final sel = selection;
+    final cursor = (sel.isValid ? sel.start : text.length).clamp(
+      0,
+      text.length,
+    );
+    return '\n'.allMatches(text.substring(0, cursor)).length;
+  }
 
   bool isStyleAtCursor({
     bool bold = false,
@@ -151,14 +277,71 @@ class RichFormattedEditingController extends TextEditingController {
   }
 
   bool isBlockStyleAtCursor(RichBlockStyle style) {
-    final sel = selection;
-    final cursor = (sel.isValid ? sel.start : text.length).clamp(
-      0,
-      text.length,
-    );
-    final lineIndex = '\n'.allMatches(text.substring(0, cursor)).length;
-    return _lineStyles[lineIndex] == style;
+    return _lineStyles[_cursorLineIndex] == style;
   }
+
+  bool get isOrderedListAtCursor {
+    final lines = text.split('\n');
+    final idx = _cursorLineIndex.clamp(0, lines.isEmpty ? 0 : lines.length - 1);
+    if (idx >= lines.length) return false;
+    return RegExp(r'^\d+\.\s+').hasMatch(lines[idx]);
+  }
+
+  /// Retorna o problema ortográfico sob ou adjacente ao cursor atual, se houver.
+  List<SpellcheckIssue> get currentSpellcheckIssues {
+    if (!_spellCheckEnabled || text.isEmpty) return const [];
+    final dictVer = PtBrSpellcheckService.instance.dictVersion;
+    if (_cachedSpellText == text && _cachedSpellVersion == dictVer) {
+      return _cachedSpellIssues;
+    }
+    final ignored = <({int start, int end})>[];
+    for (final s in _spans) {
+      if (s.code || s.linkUrl != null) {
+        ignored.add((start: s.start, end: s.end));
+      }
+    }
+    _cachedSpellText = text;
+    _cachedSpellVersion = dictVer;
+    _cachedSpellIssues = PtBrSpellcheckService.instance.findMisspellings(
+      text,
+      ignoredRanges: ignored,
+    );
+    return _cachedSpellIssues;
+  }
+
+  SpellcheckIssue? get issueAtCursor {
+    if (!_spellCheckEnabled) return null;
+    final sel = selection;
+    if (!sel.isValid) return null;
+    final pos = sel.baseOffset.clamp(0, text.length);
+    for (final issue in currentSpellcheckIssues) {
+      if (pos >= issue.start && pos <= issue.end) {
+        return issue;
+      }
+    }
+    return null;
+  }
+
+  void replaceSpellcheckIssue(SpellcheckIssue issue, String replacement) {
+    if (issue.start < 0 || issue.end > text.length || issue.end < issue.start) {
+      return;
+    }
+    final nextText = text.replaceRange(issue.start, issue.end, replacement);
+    _suppressReconcile = true;
+    _reconcileTextChange(text, nextText, applyPendingOnInsert: false);
+    super.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(
+        offset: issue.start + replacement.length,
+      ),
+    );
+    _suppressReconcile = false;
+    _cachedSpellText = null;
+    notifyListeners();
+  }
+
+  static int? _parseAnchorLine(String beforeMatch) =>
+      '\n'.allMatches(beforeMatch).length;
 
   /// Constrói o controlador já populado a partir de texto salvo em Markdown/HTML.
   factory RichFormattedEditingController.fromMarkup(String rawMarkup) {
@@ -167,29 +350,35 @@ class RichFormattedEditingController extends TextEditingController {
     }
 
     final images = <RichInlineImage>[];
-    // Extrai imagens `![alt](src)` e referências visuais do Banco de Gravuras
-    // `[🖼️ legenda](app://ref/picture/<id>)` (incluindo tags <u> legadas) para exibição visual fora do campo de texto.
-    final mediaRegex = RegExp(
-      r'!\[([^\]]*)\]\(([^\)]+)\)|(?:<u\b[^>]*>)?\[([^\]]*)\]\((app://ref/picture/[^)\s]+)\)(?:</u>)?',
-      multiLine: true,
-      caseSensitive: false,
+    // Extrai imagens `![alt](src)` / `![alt](src "imgcfg:...")` e gravuras `app://ref/picture/<id>`
+    // preservando o parágrafo aproximado para movimentação dentro do texto.
+    final withoutImages = rawMarkup.replaceAllMapped(
+      InlineImageConfig.imageRegex,
+      (m) {
+        final rawAlt = m.group(1) ?? m.group(3) ?? '';
+        final cleanAlt = HighlightTextHelper.stripHighlightTags(rawAlt)
+            .replaceFirst(RegExp(r'^🖼️\s*'), '')
+            .trim();
+        final parsed = m.group(1) != null
+            ? InlineImageConfig.parseMarkdownTarget(m.group(2) ?? '')
+            : (
+                src: (m.group(4) ?? '').trim(),
+                config: const InlineImageConfig(),
+              );
+        final lineAnchor = _parseAnchorLine(rawMarkup.substring(0, m.start));
+        if (parsed.src.isNotEmpty) {
+          images.add(
+            RichInlineImage(
+              alt: cleanAlt.isEmpty ? 'Imagem' : cleanAlt,
+              src: parsed.src,
+              config: parsed.config.copyWith(anchorLine: lineAnchor),
+              anchorLine: lineAnchor,
+            ),
+          );
+        }
+        return '';
+      },
     );
-    final withoutImages = rawMarkup.replaceAllMapped(mediaRegex, (m) {
-      final rawAlt = m.group(1) ?? m.group(3) ?? '';
-      final cleanAlt = HighlightTextHelper.stripHighlightTags(rawAlt)
-          .replaceFirst(RegExp(r'^🖼️\s*'), '')
-          .trim();
-      final src = (m.group(2) ?? m.group(4) ?? '').trim();
-      if (src.isNotEmpty) {
-        images.add(
-          RichInlineImage(
-            alt: cleanAlt.isEmpty ? 'Imagem' : cleanAlt,
-            src: src,
-          ),
-        );
-      }
-      return '';
-    });
 
     final sanitizedBlocks = withoutImages
         .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
@@ -209,12 +398,40 @@ class RichFormattedEditingController extends TextEditingController {
     final outBuf = StringBuffer();
     final spans = <RichStyleSpan>[];
     final lineStyles = <int, RichBlockStyle>{};
+    final lineIndents = <int, int>{};
+    final lineAligns = <int, TextAlign>{};
 
     final lines = sanitizedBlocks.replaceAll('\r\n', '\n').split('\n');
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
       if (i > 0) outBuf.write('\n');
       final lineStart = outBuf.length;
+
+      // Extrai <p style="text-align:...;margin-left:...px">...</p> mantendo texto visível limpo
+      final pMatch = RegExp(
+        r'^<p\b([^>]*)>([\s\S]*)</p>\s*$',
+        caseSensitive: false,
+      ).firstMatch(line);
+      if (pMatch != null) {
+        final attrs = pMatch.group(1) ?? '';
+        final alignM = RegExp(
+          r'text-align\s*:\s*(left|center|right|justify)',
+          caseSensitive: false,
+        ).firstMatch(attrs);
+        if (alignM != null) {
+          lineAligns[i] = _parseTextAlign(alignM.group(1)!);
+        }
+        final indentM = RegExp(
+          r'margin-left\s*:\s*(\d+)px',
+          caseSensitive: false,
+        ).firstMatch(attrs);
+        if (indentM != null) {
+          final px = int.tryParse(indentM.group(1)!) ?? 0;
+          final lvl = (px / 24).round().clamp(0, 4);
+          if (lvl > 0) lineIndents[i] = lvl;
+        }
+        line = pMatch.group(2) ?? '';
+      }
 
       final headingMatch = RegExp(r'^(#{1,6})\s+').firstMatch(line);
       if (headingMatch != null) {
@@ -264,8 +481,37 @@ class RichFormattedEditingController extends TextEditingController {
       visibleText: cleanVisible,
       spans: clippedSpans,
       lineStyles: lineStyles,
+      lineIndents: lineIndents,
+      lineAligns: lineAligns,
       inlineImages: images,
     );
+  }
+
+  static TextAlign _parseTextAlign(String raw) {
+    switch (raw.trim().toLowerCase()) {
+      case 'center':
+        return TextAlign.center;
+      case 'right':
+        return TextAlign.right;
+      case 'justify':
+        return TextAlign.justify;
+      case 'left':
+      default:
+        return TextAlign.left;
+    }
+  }
+
+  static String _textAlignName(TextAlign align) {
+    switch (align) {
+      case TextAlign.center:
+        return 'center';
+      case TextAlign.right:
+        return 'right';
+      case TextAlign.justify:
+        return 'justify';
+      default:
+        return 'left';
+    }
   }
 
   /// Lê com segurança o conteúdo serializado (funciona tanto para [RichFormattedEditingController]
@@ -277,7 +523,6 @@ class RichFormattedEditingController extends TextEditingController {
     return ctrl.text;
   }
 
-  /// Serializa qualquer texto via [RichFormattedEditingController.fromMarkup] se necessário.
   static void _parseInlineMarkupIntoBuffer(
     String input, {
     required int baseOffset,
@@ -301,7 +546,6 @@ class RichFormattedEditingController extends TextEditingController {
       }
 
       if (m.group(2) != null) {
-        // <u style="color:#hex">inner</u> -> highlight colorido; <u>inner</u> -> sublinhado
         final rawHex = m.group(1);
         final hex = rawHex == null
             ? null
@@ -317,7 +561,6 @@ class RichFormattedEditingController extends TextEditingController {
               : inherited.copyWith(underline: true),
         );
       } else if (m.group(4) != null) {
-        // <mark style="background:#hex">inner</mark>
         final rawHex = m.group(3) ?? '#EAB308';
         final hex = rawHex.startsWith('#') ? rawHex : '#$rawHex';
         final inner = m.group(4) ?? '';
@@ -329,7 +572,6 @@ class RichFormattedEditingController extends TextEditingController {
           inherited: inherited.copyWith(highlightHex: hex),
         );
       } else if (m.group(5) != null) {
-        // ***bold+italic***
         _parseInlineMarkupIntoBuffer(
           m.group(5)!,
           baseOffset: baseOffset,
@@ -338,7 +580,6 @@ class RichFormattedEditingController extends TextEditingController {
           inherited: inherited.copyWith(bold: true, italic: true),
         );
       } else if (m.group(6) != null) {
-        // **bold**
         _parseInlineMarkupIntoBuffer(
           m.group(6)!,
           baseOffset: baseOffset,
@@ -347,7 +588,6 @@ class RichFormattedEditingController extends TextEditingController {
           inherited: inherited.copyWith(bold: true),
         );
       } else if (m.group(7) != null) {
-        // *italic*
         _parseInlineMarkupIntoBuffer(
           m.group(7)!,
           baseOffset: baseOffset,
@@ -356,7 +596,6 @@ class RichFormattedEditingController extends TextEditingController {
           inherited: inherited.copyWith(italic: true),
         );
       } else if (m.group(8) != null) {
-        // ___bold+italic___
         _parseInlineMarkupIntoBuffer(
           m.group(8)!,
           baseOffset: baseOffset,
@@ -365,7 +604,6 @@ class RichFormattedEditingController extends TextEditingController {
           inherited: inherited.copyWith(bold: true, italic: true),
         );
       } else if (m.group(9) != null) {
-        // __underline/bold__
         _parseInlineMarkupIntoBuffer(
           m.group(9)!,
           baseOffset: baseOffset,
@@ -374,7 +612,6 @@ class RichFormattedEditingController extends TextEditingController {
           inherited: inherited.copyWith(underline: true),
         );
       } else if (m.group(10) != null) {
-        // _italic_
         _parseInlineMarkupIntoBuffer(
           m.group(10)!,
           baseOffset: baseOffset,
@@ -383,7 +620,6 @@ class RichFormattedEditingController extends TextEditingController {
           inherited: inherited.copyWith(italic: true),
         );
       } else if (m.group(11) != null) {
-        // `code`
         final inner = HighlightTextHelper.stripHighlightTags(m.group(11)!);
         final start = outBuf.length;
         outBuf.write(inner);
@@ -391,7 +627,6 @@ class RichFormattedEditingController extends TextEditingController {
           inherited.copyWith(start: start, end: outBuf.length, code: true),
         );
       } else if (m.group(12) != null) {
-        // ~~strike~~
         _parseInlineMarkupIntoBuffer(
           m.group(12)!,
           baseOffset: baseOffset,
@@ -400,7 +635,6 @@ class RichFormattedEditingController extends TextEditingController {
           inherited: inherited.copyWith(strikethrough: true),
         );
       } else if (m.group(13) != null && m.group(14) != null) {
-        // [label](url) — limpa inclusive eventuais `<u style="...">` legados dentro de label
         final labelRaw = m.group(13)!;
         final url = m.group(14)!;
         _parseInlineMarkupIntoBuffer(
@@ -409,6 +643,48 @@ class RichFormattedEditingController extends TextEditingController {
           outBuf: outBuf,
           outSpans: outSpans,
           inherited: inherited.copyWith(linkUrl: url),
+        );
+      } else if (m.group(15) != null && m.group(16) != null) {
+        final css = m.group(15)!;
+        final inner = m.group(16)!;
+        var nextStyle = inherited;
+        final fontM = RegExp(
+          r'font-family\s*:\s*([^;"]+)',
+          caseSensitive: false,
+        ).firstMatch(css);
+        if (fontM != null) {
+          final fam = fontM
+              .group(1)!
+              .split(',')
+              .first
+              .replaceAll("'", '')
+              .replaceAll('"', '')
+              .trim();
+          if (fam.isNotEmpty) nextStyle = nextStyle.copyWith(fontFamily: fam);
+        }
+        final colorM = RegExp(
+          r'(?:^|;)\s*color\s*:\s*(#[a-fA-F0-9]{6})',
+          caseSensitive: false,
+        ).firstMatch(css);
+        if (colorM != null) {
+          nextStyle = nextStyle.copyWith(textColorHex: colorM.group(1));
+        }
+        final sizeM = RegExp(
+          r'font-size\s*:\s*(\d+(?:\.\d+)?)px',
+          caseSensitive: false,
+        ).firstMatch(css);
+        if (sizeM != null) {
+          final sz = double.tryParse(sizeM.group(1)!);
+          if (sz != null && sz > 6) {
+            nextStyle = nextStyle.copyWith(fontSize: sz);
+          }
+        }
+        _parseInlineMarkupIntoBuffer(
+          inner,
+          baseOffset: baseOffset,
+          outBuf: outBuf,
+          outSpans: outSpans,
+          inherited: nextStyle,
         );
       }
       lastEnd = m.end;
@@ -432,13 +708,84 @@ class RichFormattedEditingController extends TextEditingController {
   set value(TextEditingValue newValue) {
     final oldText = value.text;
     final newText = newValue.text;
-    if (oldText != newText) {
+    if (!_suppressReconcile && oldText != newText) {
+      final diff = _computeChangeSlice(oldText, newText);
+      final insertedSlice = newText.substring(diff.prefix, diff.newSuffix);
+      final insertedCount = diff.newSuffix - diff.prefix;
+
+      // Interpretação instantânea ao colar Markdown do ChatGPT (multi-caractere)
+      if (_smartPasteEnabled &&
+          insertedCount >= 4 &&
+          SmartPasteMarkdownParser.looksLikeFormattedPaste(insertedSlice)) {
+        final lineAtChange = '\n'
+            .allMatches(oldText.substring(0, diff.prefix))
+            .length;
+        final parsed = SmartPasteMarkdownParser.parse(
+          insertedSlice,
+          baseOffset: diff.prefix,
+          baseLineIdx: lineAtChange,
+        );
+        if (parsed.didTransform) {
+          _lastSmartPasteBackup = (prevValue: value, rawPastedValue: newValue);
+          final finalFullText = newText.replaceRange(
+            diff.prefix,
+            diff.newSuffix,
+            parsed.visibleText,
+          );
+          _reconcileTextChange(
+            oldText,
+            finalFullText,
+            applyPendingOnInsert: false,
+          );
+          _spans.addAll(parsed.spans);
+          _lineStyles.addAll(parsed.lineStyles);
+          _lineIndents.addAll(parsed.lineIndents);
+          _inlineImages.addAll(parsed.images);
+          _normalizeSpans(finalFullText.length);
+          _cachedSpellText = null;
+          super.value = TextEditingValue(
+            text: finalFullText,
+            selection: TextSelection.collapsed(
+              offset: diff.prefix + parsed.visibleText.length,
+            ),
+          );
+          return;
+        }
+      }
+
+      _lastSmartPasteBackup = null;
       _reconcileTextChange(oldText, newText);
+      _cachedSpellText = null;
     }
     super.value = newValue;
   }
 
-  void _reconcileTextChange(String oldText, String newText) {
+  void revertLastSmartPasteToPlain() {
+    final backup = _lastSmartPasteBackup;
+    if (backup == null) return;
+    _lastSmartPasteBackup = null;
+    final prev = backup.prevValue;
+    final raw = backup.rawPastedValue;
+    _suppressReconcile = true;
+    _reconcileTextChange(value.text, raw.text, applyPendingOnInsert: false);
+    super.value = TextEditingValue(
+      text: raw.text,
+      selection: raw.selection.isValid
+          ? raw.selection
+          : TextSelection.collapsed(
+              offset: (prev.text.length + (raw.text.length - prev.text.length))
+                  .clamp(0, raw.text.length),
+            ),
+    );
+    _suppressReconcile = false;
+    _cachedSpellText = null;
+    notifyListeners();
+  }
+
+  static ({int prefix, int oldSuffix, int newSuffix}) _computeChangeSlice(
+    String oldText,
+    String newText,
+  ) {
     var prefix = 0;
     final minLen = oldText.length < newText.length
         ? oldText.length
@@ -457,12 +804,22 @@ class RichFormattedEditingController extends TextEditingController {
       oldSuffix--;
       newSuffix--;
     }
+    return (prefix: prefix, oldSuffix: oldSuffix, newSuffix: newSuffix);
+  }
 
+  void _reconcileTextChange(
+    String oldText,
+    String newText, {
+    bool applyPendingOnInsert = true,
+  }) {
+    final diff = _computeChangeSlice(oldText, newText);
+    final prefix = diff.prefix;
+    final oldSuffix = diff.oldSuffix;
+    final newSuffix = diff.newSuffix;
     final deletedCount = oldSuffix - prefix;
     final insertedCount = newSuffix - prefix;
     final delta = insertedCount - deletedCount;
 
-    // Atualiza índices de linha quando há quebra de linha adicionada/removida
     if (deletedCount > 0 || insertedCount > 0) {
       final lineAtChange = '\n'.allMatches(oldText.substring(0, prefix)).length;
       final deletedNewlines = '\n'
@@ -473,17 +830,32 @@ class RichFormattedEditingController extends TextEditingController {
           .length;
       final lineDelta = insertedNewlines - deletedNewlines;
       if (lineDelta != 0) {
-        final updatedLines = <int, RichBlockStyle>{};
-        for (final entry in _lineStyles.entries) {
-          if (entry.key <= lineAtChange) {
-            updatedLines[entry.key] = entry.value;
-          } else if (entry.key > lineAtChange + deletedNewlines) {
-            updatedLines[entry.key + lineDelta] = entry.value;
+        void shiftMap<V>(Map<int, V> target) {
+          final updated = <int, V>{};
+          for (final entry in target.entries) {
+            if (entry.key <= lineAtChange) {
+              updated[entry.key] = entry.value;
+            } else if (entry.key > lineAtChange + deletedNewlines) {
+              updated[entry.key + lineDelta] = entry.value;
+            }
+          }
+          target
+            ..clear()
+            ..addAll(updated);
+        }
+
+        shiftMap(_lineStyles);
+        shiftMap(_lineIndents);
+        shiftMap(_lineAligns);
+
+        for (var i = 0; i < _inlineImages.length; i++) {
+          final anchor = _inlineImages[i].anchorLine;
+          if (anchor != null && anchor > lineAtChange + deletedNewlines) {
+            _inlineImages[i] = _inlineImages[i].copyWith(
+              anchorLine: (anchor + lineDelta).clamp(0, 100000),
+            );
           }
         }
-        _lineStyles
-          ..clear()
-          ..addAll(updatedLines);
       }
     }
 
@@ -503,7 +875,6 @@ class RichFormattedEditingController extends TextEditingController {
         }
         continue;
       }
-      // Sobreposição com o trecho alterado
       if (st < prefix && en > oldSuffix) {
         en += delta;
       } else if (st < prefix) {
@@ -519,7 +890,8 @@ class RichFormattedEditingController extends TextEditingController {
       }
     }
 
-    if (insertedCount > 0 &&
+    if (applyPendingOnInsert &&
+        insertedCount > 0 &&
         (_pendingBold ||
             _pendingItalic ||
             _pendingUnderline ||
@@ -527,7 +899,8 @@ class RichFormattedEditingController extends TextEditingController {
             _pendingCode ||
             _pendingHighlightHex != null ||
             _pendingTextColorHex != null ||
-            _pendingFontSize != null)) {
+            _pendingFontSize != null ||
+            _pendingFontFamily != null)) {
       updated.add(
         RichStyleSpan(
           start: prefix,
@@ -540,6 +913,7 @@ class RichFormattedEditingController extends TextEditingController {
           highlightHex: _pendingHighlightHex,
           textColorHex: _pendingTextColorHex,
           fontSize: _pendingFontSize,
+          fontFamily: _pendingFontFamily,
         ),
       );
     }
@@ -654,7 +1028,6 @@ class RichFormattedEditingController extends TextEditingController {
     return false;
   }
 
-  /// Aplica ou remove cor de destaque estilo JW Library sobre a seleção atual.
   void applyHighlightColor(String? colorHex, {String? defaultText}) {
     final sel = selection;
     if (!sel.isValid || sel.isCollapsed) {
@@ -693,12 +1066,13 @@ class RichFormattedEditingController extends TextEditingController {
     notifyListeners();
   }
 
-  /// Aplica cor de fonte e/ou tamanho visual sobre a seleção atual (usado em assinaturas HTML WYSIWYG).
   void applyTextDecoration({
     String? textColorHex,
     bool clearTextColor = false,
     double? fontSize,
     bool clearFontSize = false,
+    String? fontFamily,
+    bool clearFontFamily = false,
   }) {
     final sel = selection;
     if (!sel.isValid || sel.isCollapsed) {
@@ -711,6 +1085,11 @@ class RichFormattedEditingController extends TextEditingController {
         _pendingFontSize = null;
       } else if (fontSize != null) {
         _pendingFontSize = fontSize;
+      }
+      if (clearFontFamily) {
+        _pendingFontFamily = null;
+      } else if (fontFamily != null) {
+        _pendingFontFamily = fontFamily;
       }
       notifyListeners();
       return;
@@ -726,11 +1105,105 @@ class RichFormattedEditingController extends TextEditingController {
       clearTextColor: clearTextColor,
       fontSize: fontSize,
       clearFontSize: clearFontSize,
+      fontFamily: fontFamily,
+      clearFontFamily: clearFontFamily,
     );
     notifyListeners();
   }
 
-  /// Insere link ou referência mantendo apenas [label] legível (sem URI visível).
+  void applyFontFamily(String? fontFamily) {
+    applyTextDecoration(
+      fontFamily: fontFamily,
+      clearFontFamily: fontFamily == null,
+    );
+  }
+
+  ({int startLine, int endLine}) _selectedLineRange() {
+    final sel = selection;
+    final startOff = (sel.isValid ? sel.start : text.length).clamp(
+      0,
+      text.length,
+    );
+    final endOff = (sel.isValid ? sel.end : startOff).clamp(
+      startOff,
+      text.length,
+    );
+    final startLine = '\n'.allMatches(text.substring(0, startOff)).length;
+    final endLine = '\n'.allMatches(text.substring(0, endOff)).length;
+    return (startLine: startLine, endLine: endLine);
+  }
+
+  void adjustIndent(int delta) {
+    final range = _selectedLineRange();
+    for (var l = range.startLine; l <= range.endLine; l++) {
+      final current = _lineIndents[l] ?? 0;
+      final next = (current + delta).clamp(0, 4);
+      if (next == 0) {
+        _lineIndents.remove(l);
+      } else {
+        _lineIndents[l] = next;
+      }
+    }
+    notifyListeners();
+  }
+
+  void setLineAlignment(TextAlign align) {
+    final range = _selectedLineRange();
+    for (var l = range.startLine; l <= range.endLine; l++) {
+      if (align == TextAlign.left || align == TextAlign.start) {
+        _lineAligns.remove(l);
+      } else {
+        _lineAligns[l] = align;
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Alterna marcadores numerados (`1. `, `2. `, `3. `) nas linhas selecionadas ou na linha do cursor.
+  void toggleNumberedList() {
+    final lines = text.split('\n');
+    final range = _selectedLineRange();
+    final startLine = range.startLine.clamp(0, lines.length - 1);
+    final endLine = range.endLine.clamp(startLine, lines.length - 1);
+
+    final numRegex = RegExp(r'^\d+\.\s+');
+    var allAlreadyNumbered = true;
+    for (var l = startLine; l <= endLine; l++) {
+      if (!numRegex.hasMatch(lines[l])) {
+        allAlreadyNumbered = false;
+        break;
+      }
+    }
+
+    var seq = 1;
+    for (var l = startLine; l <= endLine; l++) {
+      if (allAlreadyNumbered) {
+        lines[l] = lines[l].replaceFirst(numRegex, '');
+      } else {
+        final stripped = lines[l]
+            .replaceFirst(numRegex, '')
+            .replaceFirst(RegExp(r'^(?:•|☐|☑)\s+'), '');
+        lines[l] = '${seq++}. $stripped';
+      }
+    }
+    final nextText = lines.join('\n');
+    final cursorEnd = nextText.length;
+    _suppressReconcile = true;
+    _reconcileTextChange(text, nextText, applyPendingOnInsert: false);
+    super.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(
+        offset: (selection.isValid ? selection.baseOffset : cursorEnd).clamp(
+          0,
+          nextText.length,
+        ),
+      ),
+    );
+    _suppressReconcile = false;
+    _cachedSpellText = null;
+    notifyListeners();
+  }
+
   void insertLink({required String label, required String url}) {
     final cleanLabel = label.trim().isEmpty ? url : label.trim();
     final sel = selection;
@@ -747,14 +1220,8 @@ class RichFormattedEditingController extends TextEditingController {
     notifyListeners();
   }
 
-  /// Alterna o estilo visual de parágrafo (Título H1/H2 ou Citação) sem prefixos `#` ou `>`.
   void toggleBlockStyle(RichBlockStyle style) {
-    final sel = selection;
-    final cursor = (sel.isValid ? sel.start : text.length).clamp(
-      0,
-      text.length,
-    );
-    final lineIndex = '\n'.allMatches(text.substring(0, cursor)).length;
+    final lineIndex = _cursorLineIndex;
     if (_lineStyles[lineIndex] == style) {
       _lineStyles.remove(lineIndex);
     } else {
@@ -763,7 +1230,6 @@ class RichFormattedEditingController extends TextEditingController {
     notifyListeners();
   }
 
-  /// Insere marcador limpo visual (`• ` ou `☐ `) no início da linha atual.
   void insertVisualLinePrefix(String cleanPrefix) {
     final sel = selection;
     final cursor = (sel.isValid ? sel.baseOffset : text.length).clamp(
@@ -780,8 +1246,6 @@ class RichFormattedEditingController extends TextEditingController {
     notifyListeners();
   }
 
-  /// Insere um bloco de citação transcrita (Bíblia ou Publicação) com estilo visual de citação
-  /// e cabeçalho em negrito, evitando marcações cruas `>` ou `**` durante a edição.
   void insertQuotedTranscript({String? header, required List<String> lines}) {
     final cleanHeader = header?.trim() ?? '';
     final cleanLines = lines
@@ -800,7 +1264,7 @@ class RichFormattedEditingController extends TextEditingController {
       ...cleanLines,
     ];
     final bodyText = allLines.join('\n');
-    final trailingNl = '\n';
+    const trailingNl = '\n';
     final inserted = '$leadingNl$bodyText$trailingNl';
     final nextText = cur.replaceRange(cursor, cursor, inserted);
     final contentStart = cursor + leadingNl.length;
@@ -826,14 +1290,50 @@ class RichFormattedEditingController extends TextEditingController {
     notifyListeners();
   }
 
-  void addInlineImage({required String alt, required String src}) {
+  void addInlineImage({
+    required String alt,
+    required String src,
+    InlineImageConfig config = const InlineImageConfig(),
+    int? anchorLine,
+  }) {
     final cleanSrc = src.trim();
     if (cleanSrc.isEmpty) return;
     _inlineImages.add(
       RichInlineImage(
         alt: alt.trim().isEmpty ? 'Imagem' : alt.trim(),
         src: cleanSrc,
+        config: config,
+        anchorLine: anchorLine,
       ),
+    );
+    notifyListeners();
+  }
+
+  void updateInlineImageAt(
+    int index, {
+    required InlineImageConfig config,
+    required int anchorLine,
+    String? alt,
+  }) {
+    if (index < 0 || index >= _inlineImages.length) return;
+    final cur = _inlineImages[index];
+    _inlineImages[index] = cur.copyWith(
+      alt: alt ?? cur.alt,
+      config: config.copyWith(anchorLine: anchorLine),
+      anchorLine: anchorLine,
+    );
+    notifyListeners();
+  }
+
+  void moveInlineImage(int index, int deltaLine) {
+    if (index < 0 || index >= _inlineImages.length) return;
+    final totalLines = text.split('\n').length;
+    final cur = _inlineImages[index];
+    final currentLine = cur.anchorLine ?? totalLines;
+    final nextLine = (currentLine + deltaLine).clamp(0, totalLines);
+    _inlineImages[index] = cur.copyWith(
+      anchorLine: nextLine,
+      config: cur.config.copyWith(anchorLine: nextLine),
     );
     notifyListeners();
   }
@@ -859,6 +1359,8 @@ class RichFormattedEditingController extends TextEditingController {
     bool clearTextColor = false,
     double? fontSize,
     bool clearFontSize = false,
+    String? fontFamily,
+    bool clearFontFamily = false,
     String? linkUrl,
   }) {
     if (end <= start) return;
@@ -890,6 +1392,8 @@ class RichFormattedEditingController extends TextEditingController {
               clearTextColor: clearTextColor,
               fontSize: fontSize,
               clearFontSize: clearFontSize,
+              fontFamily: fontFamily,
+              clearFontFamily: clearFontFamily,
               linkUrl: linkUrl,
             )
           : base.copyWith(start: a, end: b);
@@ -919,6 +1423,7 @@ class RichFormattedEditingController extends TextEditingController {
     String? highlightHex;
     String? textColorHex;
     double? fontSize;
+    String? fontFamily;
     String? linkUrl;
     for (final s in _spans) {
       if (s.end <= start || s.start >= end) continue;
@@ -930,6 +1435,7 @@ class RichFormattedEditingController extends TextEditingController {
       if (s.highlightHex != null) highlightHex = s.highlightHex;
       if (s.textColorHex != null) textColorHex = s.textColorHex;
       if (s.fontSize != null) fontSize = s.fontSize;
+      if (s.fontFamily != null) fontFamily = s.fontFamily;
       if (s.linkUrl != null) linkUrl = s.linkUrl;
     }
     return RichStyleSpan(
@@ -943,6 +1449,7 @@ class RichFormattedEditingController extends TextEditingController {
       highlightHex: highlightHex,
       textColorHex: textColorHex,
       fontSize: fontSize,
+      fontFamily: fontFamily,
       linkUrl: linkUrl,
     );
   }
@@ -956,6 +1463,7 @@ class RichFormattedEditingController extends TextEditingController {
       a.highlightHex == b.highlightHex &&
       a.textColorHex == b.textColorHex &&
       a.fontSize == b.fontSize &&
+      a.fontFamily == b.fontFamily &&
       a.linkUrl == b.linkUrl;
 
   @override
@@ -971,6 +1479,10 @@ class RichFormattedEditingController extends TextEditingController {
     }
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final spellIssues = _spellCheckEnabled
+        ? currentSpellcheckIssues
+        : const <SpellcheckIssue>[];
+
     final boundaries = <int>{0, plain.length};
     for (var i = 0; i < plain.length; i++) {
       if (plain.codeUnitAt(i) == 10) {
@@ -982,7 +1494,18 @@ class RichFormattedEditingController extends TextEditingController {
       boundaries.add(s.start.clamp(0, plain.length));
       boundaries.add(s.end.clamp(0, plain.length));
     }
+    for (final issue in spellIssues) {
+      boundaries.add(issue.start.clamp(0, plain.length));
+      boundaries.add(issue.end.clamp(0, plain.length));
+    }
     final sorted = boundaries.toList()..sort();
+
+    bool isMisspelledSlice(int a, int b) {
+      for (final issue in spellIssues) {
+        if (a < issue.end && b > issue.start) return true;
+      }
+      return false;
+    }
 
     final children = <InlineSpan>[];
     var lineIdx = 0;
@@ -1029,8 +1552,9 @@ class RichFormattedEditingController extends TextEditingController {
         sliceStyle = sliceStyle.copyWith(fontStyle: FontStyle.italic);
       }
 
+      final hasSpellError = isMisspelledSlice(a, b);
       final decorations = <TextDecoration>[];
-      if (run.underline || run.linkUrl != null) {
+      if (run.underline || run.linkUrl != null || hasSpellError) {
         decorations.add(TextDecoration.underline);
       }
       if (run.strikethrough) {
@@ -1039,6 +1563,14 @@ class RichFormattedEditingController extends TextEditingController {
       if (decorations.isNotEmpty) {
         sliceStyle = sliceStyle.copyWith(
           decoration: TextDecoration.combine(decorations),
+          decorationStyle:
+              hasSpellError && !run.underline && run.linkUrl == null
+              ? TextDecorationStyle.wavy
+              : null,
+          decorationColor:
+              hasSpellError && !run.underline && run.linkUrl == null
+              ? Colors.redAccent
+              : null,
         );
       }
       if (run.linkUrl != null) {
@@ -1054,6 +1586,8 @@ class RichFormattedEditingController extends TextEditingController {
               ? const Color(0xFF334155)
               : const Color(0xFFE2E8F0),
         );
+      } else if (run.fontFamily != null) {
+        sliceStyle = sliceStyle.copyWith(fontFamily: run.fontFamily);
       }
       if (run.fontSize != null) {
         sliceStyle = sliceStyle.copyWith(fontSize: run.fontSize);
@@ -1076,18 +1610,50 @@ class RichFormattedEditingController extends TextEditingController {
     return TextSpan(style: baseStyle, children: children);
   }
 
-  /// Serializa texto visível + formatação + destaques JW + links + imagens em Markdown/HTML válido.
+  /// Serializa texto visível + formatação + fontes + alinhamento + margens + imagens em Markdown/HTML.
   String toMarkup() {
     final plain = text;
     final lines = plain.split('\n');
     final buf = StringBuffer();
     var offset = 0;
 
+    final imagesByLine = <int, List<RichInlineImage>>{};
+    final tailImages = <RichInlineImage>[];
+    for (final img in _inlineImages) {
+      final anchor = img.anchorLine;
+      if (anchor != null && anchor >= 0 && anchor < lines.length) {
+        imagesByLine.putIfAbsent(anchor, () => []).add(img);
+      } else {
+        tailImages.add(img);
+      }
+    }
+
     for (var lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       if (lineIdx > 0) buf.write('\n');
+
+      final anchoredBefore = imagesByLine[lineIdx];
+      if (anchoredBefore != null) {
+        for (final img in anchoredBefore) {
+          buf.writeln(img.toMarkup());
+        }
+      }
+
       final line = lines[lineIdx];
       final lineStart = offset;
       final lineEnd = lineStart + line.length;
+
+      final lineAlign = _lineAligns[lineIdx];
+      final lineIndent = _lineIndents[lineIdx] ?? 0;
+      final hasParagraphBox =
+          (lineAlign != null && lineAlign != TextAlign.left) || lineIndent > 0;
+      if (hasParagraphBox) {
+        final css = <String>[
+          if (lineAlign != null && lineAlign != TextAlign.left)
+            'text-align:${_textAlignName(lineAlign)}',
+          if (lineIndent > 0) 'margin-left:${lineIndent * 24}px',
+        ].join(';');
+        buf.write('<p style="$css">');
+      }
 
       final bStyle = _lineStyles[lineIdx];
       if (bStyle == RichBlockStyle.h1) {
@@ -1111,20 +1677,23 @@ class RichFormattedEditingController extends TextEditingController {
       if (lineToSerialize == line) {
         _writeFormattedSlice(buf, plain, lineStart, lineEnd);
       } else {
-        // Ajusta offset após prefixo visual (`• ` / `☐ ` -> `- ` / `- [ ] `)
         final diff = lineToSerialize.length - line.length;
         buf.write(lineToSerialize.substring(0, 2 + diff));
         _writeFormattedSlice(buf, plain, lineStart + 2, lineEnd);
       }
 
+      if (hasParagraphBox) {
+        buf.write('</p>');
+      }
+
       offset = lineEnd + 1;
     }
 
-    if (_inlineImages.isNotEmpty) {
+    if (tailImages.isNotEmpty) {
       if (buf.isNotEmpty && !buf.toString().endsWith('\n')) {
         buf.write('\n');
       }
-      for (final img in _inlineImages) {
+      for (final img in tailImages) {
         buf.writeln(img.toMarkup());
       }
     }
@@ -1147,7 +1716,6 @@ class RichFormattedEditingController extends TextEditingController {
     }
     final sorted = cuts.toList()..sort();
 
-    // Agrupa trechos adjacentes com o mesmo linkUrl para não quebrar `[label](url)`
     var i = 0;
     while (i < sorted.length - 1) {
       final a = sorted[i];
@@ -1194,6 +1762,16 @@ class RichFormattedEditingController extends TextEditingController {
       }
       if (firstStyle.highlightHex != null) {
         chunk = '<u style="color:${firstStyle.highlightHex}">$chunk</u>';
+      }
+      final spanStyles = <String>[
+        if (firstStyle.fontFamily != null)
+          'font-family:${firstStyle.fontFamily}',
+        if (firstStyle.textColorHex != null) 'color:${firstStyle.textColorHex}',
+        if (firstStyle.fontSize != null)
+          'font-size:${firstStyle.fontSize!.toInt()}px',
+      ];
+      if (spanStyles.isNotEmpty) {
+        chunk = '<span style="${spanStyles.join(';')}">$chunk</span>';
       }
       buf.write(chunk);
       i++;
@@ -1254,6 +1832,7 @@ class RichFormattedEditingController extends TextEditingController {
           strikethrough: s.strikethrough ? true : null,
           textColorHex: s.textColorHex,
           fontSize: s.fontSize,
+          fontFamily: s.fontFamily,
           linkUrl: s.linkUrl,
         );
       }
@@ -1309,12 +1888,22 @@ class RichFormattedEditingController extends TextEditingController {
           final colorM = RegExp(r'color\s*:\s*(#[0-9a-fA-F]{6})')
               .firstMatch(rawTag);
           final sizeM = RegExp(r'font-size\s*:\s*(\d+)px').firstMatch(rawTag);
+          final fontM = RegExp(
+            r'font-family\s*:\s*([^;"]+)',
+            caseSensitive: false,
+          ).firstMatch(rawTag);
           stack.add(
             RichStyleSpan(
               start: 0,
               end: 0,
               textColorHex: colorM?.group(1),
               fontSize: sizeM != null ? double.tryParse(sizeM.group(1)!) : null,
+              fontFamily: fontM
+                  ?.group(1)
+                  ?.split(',')
+                  .first
+                  .replaceAll("'", '')
+                  .trim(),
             ),
           );
         } else {
@@ -1349,11 +1938,13 @@ class RichFormattedEditingController extends TextEditingController {
       visibleText: clean,
       spans: clipped,
       lineStyles: const {},
+      lineIndents: const {},
+      lineAligns: const {},
       inlineImages: images,
     );
   }
 
-  /// Serializa texto visível + formatação + links + imagens como HTML limpo (ideal para assinaturas).
+  /// Serializa texto visível + formatação + fontes + links + imagens como HTML limpo.
   String toHtml({String imageStyle = 'max-height:64px; height:auto;'}) {
     final plain = text;
     final buf = StringBuffer();
@@ -1390,6 +1981,9 @@ class RichFormattedEditingController extends TextEditingController {
           if (st.textColorHex != null) styles.add('color: ${st.textColorHex};');
           if (st.fontSize != null) {
             styles.add('font-size: ${st.fontSize!.toInt()}px;');
+          }
+          if (st.fontFamily != null) {
+            styles.add('font-family: ${st.fontFamily};');
           }
           if (styles.isNotEmpty) {
             chunk = '<span style="${styles.join(' ')}">$chunk</span>';

@@ -199,7 +199,7 @@ Future<void> _runInboxComposeModalSheet({
                       ],
                       if (accounts.isNotEmpty) ...[
                         const SizedBox(height: 10),
-                        DropdownButtonFormField<EmailAccount>(
+                        SearchableDropdownFormField<EmailAccount>(
                           key: const ValueKey('compose_account_selector'),
                           initialValue: selectedAccount,
                           decoration: const InputDecoration(

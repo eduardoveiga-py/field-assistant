@@ -28012,6 +28012,17 @@ class $KnowledgeAreasTable extends KnowledgeAreas
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _coverJsonMeta = const VerificationMeta(
+    'coverJson',
+  );
+  @override
+  late final GeneratedColumn<String> coverJson = GeneratedColumn<String>(
+    'cover_json',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _sortOrderMeta = const VerificationMeta(
     'sortOrder',
   );
@@ -28091,6 +28102,7 @@ class $KnowledgeAreasTable extends KnowledgeAreas
     description,
     iconName,
     colorHex,
+    coverJson,
     sortOrder,
     isArchived,
     createdAt,
@@ -28142,6 +28154,12 @@ class $KnowledgeAreasTable extends KnowledgeAreas
       context.handle(
         _colorHexMeta,
         colorHex.isAcceptableOrUnknown(data['color_hex']!, _colorHexMeta),
+      );
+    }
+    if (data.containsKey('cover_json')) {
+      context.handle(
+        _coverJsonMeta,
+        coverJson.isAcceptableOrUnknown(data['cover_json']!, _coverJsonMeta),
       );
     }
     if (data.containsKey('sort_order')) {
@@ -28213,6 +28231,10 @@ class $KnowledgeAreasTable extends KnowledgeAreas
         DriftSqlType.string,
         data['${effectivePrefix}color_hex'],
       ),
+      coverJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cover_json'],
+      ),
       sortOrder: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}sort_order'],
@@ -28253,6 +28275,7 @@ class KnowledgeAreaEntry extends DataClass
   final String? description;
   final String? iconName;
   final String? colorHex;
+  final String? coverJson;
   final int sortOrder;
   final bool isArchived;
   final DateTime createdAt;
@@ -28265,6 +28288,7 @@ class KnowledgeAreaEntry extends DataClass
     this.description,
     this.iconName,
     this.colorHex,
+    this.coverJson,
     required this.sortOrder,
     required this.isArchived,
     required this.createdAt,
@@ -28285,6 +28309,9 @@ class KnowledgeAreaEntry extends DataClass
     }
     if (!nullToAbsent || colorHex != null) {
       map['color_hex'] = Variable<String>(colorHex);
+    }
+    if (!nullToAbsent || coverJson != null) {
+      map['cover_json'] = Variable<String>(coverJson);
     }
     map['sort_order'] = Variable<int>(sortOrder);
     map['is_archived'] = Variable<bool>(isArchived);
@@ -28310,6 +28337,9 @@ class KnowledgeAreaEntry extends DataClass
       colorHex: colorHex == null && nullToAbsent
           ? const Value.absent()
           : Value(colorHex),
+      coverJson: coverJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(coverJson),
       sortOrder: Value(sortOrder),
       isArchived: Value(isArchived),
       createdAt: Value(createdAt),
@@ -28332,6 +28362,7 @@ class KnowledgeAreaEntry extends DataClass
       description: serializer.fromJson<String?>(json['description']),
       iconName: serializer.fromJson<String?>(json['iconName']),
       colorHex: serializer.fromJson<String?>(json['colorHex']),
+      coverJson: serializer.fromJson<String?>(json['coverJson']),
       sortOrder: serializer.fromJson<int>(json['sortOrder']),
       isArchived: serializer.fromJson<bool>(json['isArchived']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
@@ -28349,6 +28380,7 @@ class KnowledgeAreaEntry extends DataClass
       'description': serializer.toJson<String?>(description),
       'iconName': serializer.toJson<String?>(iconName),
       'colorHex': serializer.toJson<String?>(colorHex),
+      'coverJson': serializer.toJson<String?>(coverJson),
       'sortOrder': serializer.toJson<int>(sortOrder),
       'isArchived': serializer.toJson<bool>(isArchived),
       'createdAt': serializer.toJson<DateTime>(createdAt),
@@ -28364,6 +28396,7 @@ class KnowledgeAreaEntry extends DataClass
     Value<String?> description = const Value.absent(),
     Value<String?> iconName = const Value.absent(),
     Value<String?> colorHex = const Value.absent(),
+    Value<String?> coverJson = const Value.absent(),
     int? sortOrder,
     bool? isArchived,
     DateTime? createdAt,
@@ -28376,6 +28409,7 @@ class KnowledgeAreaEntry extends DataClass
     description: description.present ? description.value : this.description,
     iconName: iconName.present ? iconName.value : this.iconName,
     colorHex: colorHex.present ? colorHex.value : this.colorHex,
+    coverJson: coverJson.present ? coverJson.value : this.coverJson,
     sortOrder: sortOrder ?? this.sortOrder,
     isArchived: isArchived ?? this.isArchived,
     createdAt: createdAt ?? this.createdAt,
@@ -28392,6 +28426,7 @@ class KnowledgeAreaEntry extends DataClass
           : this.description,
       iconName: data.iconName.present ? data.iconName.value : this.iconName,
       colorHex: data.colorHex.present ? data.colorHex.value : this.colorHex,
+      coverJson: data.coverJson.present ? data.coverJson.value : this.coverJson,
       sortOrder: data.sortOrder.present ? data.sortOrder.value : this.sortOrder,
       isArchived: data.isArchived.present
           ? data.isArchived.value
@@ -28411,6 +28446,7 @@ class KnowledgeAreaEntry extends DataClass
           ..write('description: $description, ')
           ..write('iconName: $iconName, ')
           ..write('colorHex: $colorHex, ')
+          ..write('coverJson: $coverJson, ')
           ..write('sortOrder: $sortOrder, ')
           ..write('isArchived: $isArchived, ')
           ..write('createdAt: $createdAt, ')
@@ -28428,6 +28464,7 @@ class KnowledgeAreaEntry extends DataClass
     description,
     iconName,
     colorHex,
+    coverJson,
     sortOrder,
     isArchived,
     createdAt,
@@ -28444,6 +28481,7 @@ class KnowledgeAreaEntry extends DataClass
           other.description == this.description &&
           other.iconName == this.iconName &&
           other.colorHex == this.colorHex &&
+          other.coverJson == this.coverJson &&
           other.sortOrder == this.sortOrder &&
           other.isArchived == this.isArchived &&
           other.createdAt == this.createdAt &&
@@ -28458,6 +28496,7 @@ class KnowledgeAreasCompanion extends UpdateCompanion<KnowledgeAreaEntry> {
   final Value<String?> description;
   final Value<String?> iconName;
   final Value<String?> colorHex;
+  final Value<String?> coverJson;
   final Value<int> sortOrder;
   final Value<bool> isArchived;
   final Value<DateTime> createdAt;
@@ -28471,6 +28510,7 @@ class KnowledgeAreasCompanion extends UpdateCompanion<KnowledgeAreaEntry> {
     this.description = const Value.absent(),
     this.iconName = const Value.absent(),
     this.colorHex = const Value.absent(),
+    this.coverJson = const Value.absent(),
     this.sortOrder = const Value.absent(),
     this.isArchived = const Value.absent(),
     this.createdAt = const Value.absent(),
@@ -28485,6 +28525,7 @@ class KnowledgeAreasCompanion extends UpdateCompanion<KnowledgeAreaEntry> {
     this.description = const Value.absent(),
     this.iconName = const Value.absent(),
     this.colorHex = const Value.absent(),
+    this.coverJson = const Value.absent(),
     this.sortOrder = const Value.absent(),
     this.isArchived = const Value.absent(),
     required DateTime createdAt,
@@ -28502,6 +28543,7 @@ class KnowledgeAreasCompanion extends UpdateCompanion<KnowledgeAreaEntry> {
     Expression<String>? description,
     Expression<String>? iconName,
     Expression<String>? colorHex,
+    Expression<String>? coverJson,
     Expression<int>? sortOrder,
     Expression<bool>? isArchived,
     Expression<DateTime>? createdAt,
@@ -28516,6 +28558,7 @@ class KnowledgeAreasCompanion extends UpdateCompanion<KnowledgeAreaEntry> {
       if (description != null) 'description': description,
       if (iconName != null) 'icon_name': iconName,
       if (colorHex != null) 'color_hex': colorHex,
+      if (coverJson != null) 'cover_json': coverJson,
       if (sortOrder != null) 'sort_order': sortOrder,
       if (isArchived != null) 'is_archived': isArchived,
       if (createdAt != null) 'created_at': createdAt,
@@ -28532,6 +28575,7 @@ class KnowledgeAreasCompanion extends UpdateCompanion<KnowledgeAreaEntry> {
     Value<String?>? description,
     Value<String?>? iconName,
     Value<String?>? colorHex,
+    Value<String?>? coverJson,
     Value<int>? sortOrder,
     Value<bool>? isArchived,
     Value<DateTime>? createdAt,
@@ -28546,6 +28590,7 @@ class KnowledgeAreasCompanion extends UpdateCompanion<KnowledgeAreaEntry> {
       description: description ?? this.description,
       iconName: iconName ?? this.iconName,
       colorHex: colorHex ?? this.colorHex,
+      coverJson: coverJson ?? this.coverJson,
       sortOrder: sortOrder ?? this.sortOrder,
       isArchived: isArchived ?? this.isArchived,
       createdAt: createdAt ?? this.createdAt,
@@ -28573,6 +28618,9 @@ class KnowledgeAreasCompanion extends UpdateCompanion<KnowledgeAreaEntry> {
     }
     if (colorHex.present) {
       map['color_hex'] = Variable<String>(colorHex.value);
+    }
+    if (coverJson.present) {
+      map['cover_json'] = Variable<String>(coverJson.value);
     }
     if (sortOrder.present) {
       map['sort_order'] = Variable<int>(sortOrder.value);
@@ -28606,6 +28654,7 @@ class KnowledgeAreasCompanion extends UpdateCompanion<KnowledgeAreaEntry> {
           ..write('description: $description, ')
           ..write('iconName: $iconName, ')
           ..write('colorHex: $colorHex, ')
+          ..write('coverJson: $coverJson, ')
           ..write('sortOrder: $sortOrder, ')
           ..write('isArchived: $isArchived, ')
           ..write('createdAt: $createdAt, ')
@@ -44653,6 +44702,7 @@ typedef $$KnowledgeAreasTableCreateCompanionBuilder =
       Value<String?> description,
       Value<String?> iconName,
       Value<String?> colorHex,
+      Value<String?> coverJson,
       Value<int> sortOrder,
       Value<bool> isArchived,
       required DateTime createdAt,
@@ -44668,6 +44718,7 @@ typedef $$KnowledgeAreasTableUpdateCompanionBuilder =
       Value<String?> description,
       Value<String?> iconName,
       Value<String?> colorHex,
+      Value<String?> coverJson,
       Value<int> sortOrder,
       Value<bool> isArchived,
       Value<DateTime> createdAt,
@@ -44708,6 +44759,11 @@ class $$KnowledgeAreasTableFilterComposer
 
   ColumnFilters<String> get colorHex => $composableBuilder(
     column: $table.colorHex,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get coverJson => $composableBuilder(
+    column: $table.coverJson,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -44776,6 +44832,11 @@ class $$KnowledgeAreasTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get coverJson => $composableBuilder(
+    column: $table.coverJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get sortOrder => $composableBuilder(
     column: $table.sortOrder,
     builder: (column) => ColumnOrderings(column),
@@ -44832,6 +44893,9 @@ class $$KnowledgeAreasTableAnnotationComposer
 
   GeneratedColumn<String> get colorHex =>
       $composableBuilder(column: $table.colorHex, builder: (column) => column);
+
+  GeneratedColumn<String> get coverJson =>
+      $composableBuilder(column: $table.coverJson, builder: (column) => column);
 
   GeneratedColumn<int> get sortOrder =>
       $composableBuilder(column: $table.sortOrder, builder: (column) => column);
@@ -44896,6 +44960,7 @@ class $$KnowledgeAreasTableTableManager
                 Value<String?> description = const Value.absent(),
                 Value<String?> iconName = const Value.absent(),
                 Value<String?> colorHex = const Value.absent(),
+                Value<String?> coverJson = const Value.absent(),
                 Value<int> sortOrder = const Value.absent(),
                 Value<bool> isArchived = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
@@ -44909,6 +44974,7 @@ class $$KnowledgeAreasTableTableManager
                 description: description,
                 iconName: iconName,
                 colorHex: colorHex,
+                coverJson: coverJson,
                 sortOrder: sortOrder,
                 isArchived: isArchived,
                 createdAt: createdAt,
@@ -44924,6 +44990,7 @@ class $$KnowledgeAreasTableTableManager
                 Value<String?> description = const Value.absent(),
                 Value<String?> iconName = const Value.absent(),
                 Value<String?> colorHex = const Value.absent(),
+                Value<String?> coverJson = const Value.absent(),
                 Value<int> sortOrder = const Value.absent(),
                 Value<bool> isArchived = const Value.absent(),
                 required DateTime createdAt,
@@ -44937,6 +45004,7 @@ class $$KnowledgeAreasTableTableManager
                 description: description,
                 iconName: iconName,
                 colorHex: colorHex,
+                coverJson: coverJson,
                 sortOrder: sortOrder,
                 isArchived: isArchived,
                 createdAt: createdAt,

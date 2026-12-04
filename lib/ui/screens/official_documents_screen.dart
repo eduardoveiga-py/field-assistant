@@ -23,6 +23,7 @@ import '../widgets/official_docs/official_doc_preview_widget.dart';
 import '../widgets/official_docs/official_doc_profiles_dialog.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 
 /// Tela e workspace completo de Documentos Oficiais:
@@ -995,8 +996,9 @@ class _OfficialDocumentsScreenState
                           visualDensity: VisualDensity.compact,
                           onPressed: () => _openFullScreen(d, bundle, isDark),
                         ),
-                        PopupMenuButton<String>(
+                        SearchablePopupMenuButton<String>(
                           iconSize: 18,
+                          menuTitle: 'Ações do Documento',
                           onSelected: (action) async {
                             if (action == 'pin') {
                               await _manager.togglePinDocument(d.id);
@@ -1111,7 +1113,7 @@ class _OfficialDocumentsScreenState
               icon: const Icon(Icons.mail_outline, size: 17),
               label: const Text('Enviar por E-mail'),
             ),
-            PopupMenuButton<String>(
+            SearchablePopupMenuButton<String>(
               key: const Key('btn_official_doc_export_menu'),
               tooltip: 'Exportar / Baixar / Arquivar',
               onSelected: (fmt) {
@@ -1197,7 +1199,7 @@ class _OfficialDocumentsScreenState
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
+              child: SearchableDropdownFormField<String>(
                 key: const Key('dropdown_official_style'),
                 isExpanded: true,
                 initialValue: style.id,
@@ -1251,7 +1253,7 @@ class _OfficialDocumentsScreenState
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
+              child: SearchableDropdownFormField<String>(
                 key: const Key('dropdown_official_header'),
                 isExpanded: true,
                 initialValue:
@@ -1450,7 +1452,7 @@ class _OfficialDocumentsScreenState
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
+              child: SearchableDropdownFormField<String>(
                 key: const Key('dropdown_official_signature'),
                 isExpanded: true,
                 initialValue:
@@ -1624,7 +1626,7 @@ class _OfficialDocumentsScreenState
     );
     return SizedBox(
       width: 230,
-      child: DropdownButtonFormField<String>(
+      child: SearchableDropdownFormField<String>(
         isExpanded: true,
         initialValue: options.any((o) => o.id == norm)
             ? norm

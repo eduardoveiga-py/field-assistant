@@ -120,8 +120,18 @@ extension _InboxEmailMutations on _InboxScreenState {
       final db = ref.read(repositoryProvider).db;
       OAuthTokenBundle? newBundle;
       if (acc.isGmailApi) {
-        final res = await GmailOAuthService().authenticateUser();
-        newBundle = res?.tokenBundle;
+        final primary =
+            await GoogleMasterAccountService.resolvePrimaryGoogleAccount(
+              db,
+              persistAutoSelection: false,
+            );
+        final useUnified = primary == null || primary.id == acc.id;
+        newBundle = await GmailOAuthService().reauthorizeAccountScopes(
+          accountId: acc.id,
+          scopes: useUnified
+              ? GoogleMasterAccountService.unifiedPrimaryScopes
+              : GmailOAuthService.defaultScopes,
+        );
       } else if (acc.isMicrosoftGraph) {
         final res = await connectMicrosoftAccountWithFlow(
           context,
@@ -131,6 +141,12 @@ extension _InboxEmailMutations on _InboxScreenState {
       }
       if (newBundle == null) return;
       await const OAuthTokenStore().saveTokenBundle(acc.id, newBundle);
+      if (acc.isGmailApi) {
+        await GoogleMasterAccountService.mirrorPrimaryBundleToCalendarIfPermitted(
+          account: acc,
+          bundle: newBundle,
+        );
+      }
       _lastAuthWarnAt.remove(acc.id);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -174,6 +190,9 @@ extension _InboxEmailMutations on _InboxScreenState {
         lower.contains('expirad') ||
         lower.contains('autentica') ||
         lower.contains('reconectar') ||
+        lower.contains('reautorizar') ||
+        lower.contains('escopo') ||
+        lower.contains('403') ||
         lower.contains('401') ||
         lower.contains('token');
 
@@ -217,7 +236,12 @@ extension _InboxEmailMutations on _InboxScreenState {
         duration: duration,
         action: matchedOAuthAcc != null
             ? SnackBarAction(
-                label: 'Reconectar',
+                label:
+                    (lower.contains('403') ||
+                        lower.contains('escopo') ||
+                        lower.contains('reautorizar'))
+                    ? 'Reautorizar'
+                    : 'Reconectar',
                 textColor: Colors.white,
                 onPressed: () => _reconnectAccountFromInbox(matchedOAuthAcc!),
               )

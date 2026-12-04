@@ -310,14 +310,14 @@ void main() {
         await tester.pumpWidget(createSubject());
         await tester.pumpAndSettle();
 
-        // Barra horizontal de etiquetas exibida com "Todas" e as tags cadastradas
+        // Barra horizontal de etiquetas exibida com "Todas" e as tags cadastradas padronizadas
         expect(find.byKey(const Key('tag_filter_all')), findsOneWidget);
-        expect(find.byKey(const Key('tag_filter_Anciãos')), findsOneWidget);
-        expect(find.byKey(const Key('tag_filter_Congregação')), findsOneWidget);
-        expect(find.byKey(const Key('tag_filter_Família')), findsOneWidget);
+        expect(find.byKey(const Key('tag_filter_anciaos')), findsOneWidget);
+        expect(find.byKey(const Key('tag_filter_congregacao')), findsOneWidget);
+        expect(find.byKey(const Key('tag_filter_familia')), findsOneWidget);
 
-        // Seleciona etiqueta "Família"
-        await tester.tap(find.byKey(const Key('tag_filter_Família')));
+        // Seleciona etiqueta "familia"
+        await tester.tap(find.byKey(const Key('tag_filter_familia')));
         await tester.pumpAndSettle();
 
         expect(find.text('Lucia Silva'), findsOneWidget);
@@ -329,7 +329,7 @@ void main() {
         expect(find.text('Pedro Ancião'), findsOneWidget);
         expect(find.text('Lucia Silva'), findsOneWidget);
 
-        // Busca textual sem acento deve casar com a tag "Congregação"
+        // Busca textual sem acento deve casar com a tag "congregacao"
         await tester.enterText(
           find.byKey(const Key('search_contacts_field')),
           'congregacao',
@@ -339,7 +339,7 @@ void main() {
         expect(find.text('Lucia Silva'), findsNothing);
 
         // Combina filtro de etiqueta + busca sem correspondência -> estado vazio + limpar filtros
-        await tester.tap(find.byKey(const Key('tag_filter_Família')));
+        await tester.tap(find.byKey(const Key('tag_filter_familia')));
         await tester.pumpAndSettle();
         expect(
           find.byKey(const Key('btn_clear_contact_filters')),
@@ -370,9 +370,9 @@ void main() {
           'mateus@pioneiro.org',
         );
 
-        // Seleciona etiqueta padrão "Congregação"
+        // Seleciona etiqueta padrão "congregacao"
         final congChip = find.byKey(
-          const ValueKey('contact_dialog_tag_Congregação'),
+          const ValueKey('contact_dialog_tag_congregacao'),
         );
         await tester.ensureVisible(congChip);
         await tester.tap(congChip);
@@ -392,17 +392,17 @@ void main() {
 
         expect(find.text('Contato salvo com sucesso!'), findsOneWidget);
         expect(find.text('Mateus Pioneiro'), findsOneWidget);
-        expect(find.byKey(const Key('tag_filter_Pioneiros')), findsOneWidget);
-        expect(find.byKey(const Key('tag_filter_Circuito')), findsOneWidget);
+        expect(find.byKey(const Key('tag_filter_pioneiros')), findsOneWidget);
+        expect(find.byKey(const Key('tag_filter_circuito')), findsOneWidget);
 
-        // Edita o contato: remove 'Circuito', testa deduplicação case-insensitive de 'família' -> 'Família'
+        // Edita o contato: remove 'circuito', testa normalização case/acento de 'família' -> 'familia'
         await tester.tap(
           find.byKey(const ValueKey('btn_edit_contact_mateus@pioneiro.org')),
         );
         await tester.pumpAndSettle();
 
         final circuitoChip = find.byKey(
-          const ValueKey('contact_dialog_tag_Circuito'),
+          const ValueKey('contact_dialog_tag_circuito'),
         );
         await tester.ensureVisible(circuitoChip);
         await tester.tap(circuitoChip);
@@ -423,7 +423,7 @@ void main() {
         final mateus = saved.firstWhere(
           (c) => c.email == 'mateus@pioneiro.org',
         );
-        expect(mateus.tags, equals(['Congregação', 'Pioneiros', 'Família']));
+        expect(mateus.tags, equals(['congregacao', 'pioneiros', 'familia']));
       },
     );
   });

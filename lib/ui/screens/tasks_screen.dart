@@ -10,12 +10,14 @@ import '../../projects/project_manager.dart';
 import '../../tasks/task_manager.dart';
 import '../providers.dart';
 import '../widgets/adaptive_ministry_sheet.dart';
+import '../widgets/emoji_picker_sheet.dart';
 import '../widgets/knowledge_item_reader_dialog.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/notion/notion_collection_views.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
 import '../widgets/universal_attachment_viewer.dart';
 import 'person_detail_screen.dart';
 import 'project_detail_screen.dart';
@@ -1247,8 +1249,9 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                     ),
                   ),
                 ),
-                PopupMenuButton<String>(
+                SearchablePopupMenuButton<String>(
                   icon: const Icon(Icons.more_vert, size: 20),
+                  menuTitle: 'Opções do Projeto',
                   onSelected: (val) {
                     if (val == 'edit') _showEditProjectModal(project);
                     if (val == 'delete') _confirmDeleteProject(project);
@@ -1723,7 +1726,8 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
             ],
           ],
         ),
-        trailing: PopupMenuButton<String>(
+        trailing: SearchablePopupMenuButton<String>(
+          menuTitle: 'Opções da Tarefa',
           icon: const Icon(Icons.more_vert, size: 20),
           onSelected: (val) {
             if (val == 'edit') _showEditTaskModal(task);
@@ -1864,7 +1868,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                         Row(
                           children: [
                             Expanded(
-                              child: DropdownButtonFormField<String>(
+                              child: SearchableDropdownFormField<String>(
                                 initialValue: priority,
                                 decoration: const InputDecoration(
                                   labelText: 'Prioridade',
@@ -1896,7 +1900,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: DropdownButtonFormField<String>(
+                              child: SearchableDropdownFormField<String>(
                                 initialValue: recurrence,
                                 decoration: const InputDecoration(
                                   labelText: 'Recorrência',
@@ -2084,7 +2088,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                         Row(
                           children: [
                             Expanded(
-                              child: DropdownButtonFormField<String>(
+                              child: SearchableDropdownFormField<String>(
                                 initialValue: priority,
                                 decoration: const InputDecoration(
                                   labelText: 'Prioridade',
@@ -2116,7 +2120,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: DropdownButtonFormField<String>(
+                              child: SearchableDropdownFormField<String>(
                                 initialValue:
                                     [
                                       'none',
@@ -2299,9 +2303,10 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                     TextField(
                       controller: nameCtrl,
                       autofocus: true,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Nome do Projeto',
-                        border: OutlineInputBorder(),
+                        border: const OutlineInputBorder(),
+                        suffixIcon: EmojiFieldButton(controller: nameCtrl),
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -2335,7 +2340,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                           ),
                         ),
                         const SizedBox(height: 10),
-                        DropdownButtonFormField<String>(
+                        SearchableDropdownFormField<String>(
                           initialValue: category,
                           decoration: const InputDecoration(
                             labelText: 'Categoria',
@@ -2371,7 +2376,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                                 : null;
                             return Padding(
                               padding: const EdgeInsets.only(bottom: 10),
-                              child: DropdownButtonFormField<String?>(
+                              child: SearchableDropdownFormField<String?>(
                                 initialValue: validArea,
                                 decoration: const InputDecoration(
                                   labelText: 'Área P.A.R.A. (Segundo Cérebro)',
@@ -2515,9 +2520,10 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                   children: [
                     TextField(
                       controller: nameCtrl,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Nome do Projeto',
-                        border: OutlineInputBorder(),
+                        border: const OutlineInputBorder(),
+                        suffixIcon: EmojiFieldButton(controller: nameCtrl),
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -2550,7 +2556,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                           ),
                         ),
                         const SizedBox(height: 10),
-                        DropdownButtonFormField<String>(
+                        SearchableDropdownFormField<String>(
                           initialValue:
                               [
                                 'ministry',
@@ -2593,7 +2599,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                                 : null;
                             return Padding(
                               padding: const EdgeInsets.only(bottom: 10),
-                              child: DropdownButtonFormField<String?>(
+                              child: SearchableDropdownFormField<String?>(
                                 initialValue: validArea,
                                 decoration: const InputDecoration(
                                   labelText: 'Área P.A.R.A. (Segundo Cérebro)',

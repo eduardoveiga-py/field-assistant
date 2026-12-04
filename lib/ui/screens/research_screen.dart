@@ -4,14 +4,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_theme.dart';
+import '../../core/tag_normalizer.dart';
 import '../../media/media_picker_helper.dart';
 import '../../reports/web_downloader.dart';
 import '../../research/research_manager.dart';
 import '../providers.dart';
+import '../widgets/emoji_picker_sheet.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
+import '../widgets/tag_input_with_suggestions.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 
 class ResearchScreen extends ConsumerStatefulWidget {
@@ -78,17 +82,19 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
                             const SizedBox(width: 8),
                             ElevatedButton(
                               onPressed: () async {
-                                final text = newTagController.text.trim();
-                                if (text.isNotEmpty) {
+                                final normalized = TagNormalizer.normalize(
+                                  newTagController.text,
+                                );
+                                if (normalized.isNotEmpty) {
                                   final mgr = ref.read(researchManagerProvider);
-                                  await mgr.addTag(text);
+                                  await mgr.addTag(normalized);
                                   newTagController.clear();
                                   if (ctx.mounted) Navigator.pop(ctx);
                                   if (context.mounted) {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
                                         content: Text(
-                                          'Categoria "$text" criada com sucesso!',
+                                          'Categoria "#$normalized" criada com sucesso!',
                                         ),
                                       ),
                                     );
@@ -653,7 +659,6 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
           final titleController = ctrls[0];
           final summaryController = ctrls[1];
           final contentController = ctrls[2];
-          final tagInputController = ctrls[3];
 
           return StatefulBuilder(
             builder: (ctx, setDialogState) {
@@ -722,9 +727,12 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
                                 const SizedBox(height: 12),
                                 TextField(
                                   controller: titleController,
-                                  decoration: const InputDecoration(
+                                  decoration: InputDecoration(
                                     labelText: 'Título do Assunto *',
                                     hintText: 'Ex: Como provar que a Bíblia é a palavra de Deus',
+                                    suffixIcon: EmojiFieldButton(
+                                      controller: titleController,
+                                    ),
                                   ),
                                   autofocus: existing == null,
                                 ),
@@ -762,65 +770,27 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 6),
-                                if (availableTags.isNotEmpty)
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 6,
-                                    children: availableTags.map((t) {
-                                      final isSelected = tags.contains(t.name);
-                                      return FilterChip(
-                                        label: Text(
-                                          t.name,
-                                          style: const TextStyle(fontSize: 11),
-                                        ),
-                                        selected: isSelected,
-                                        onSelected: (val) {
-                                          setDialogState(() {
-                                            if (val) {
-                                              tags.add(t.name);
-                                            } else {
-                                              tags.remove(t.name);
-                                            }
-                                          });
-                                        },
-                                      );
-                                    }).toList(),
-                                  ),
-                                const SizedBox(height: 6),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: TextField(
-                                        controller: tagInputController,
-                                        decoration: const InputDecoration(
-                                          labelText: 'Ou criar nova tag',
-                                          hintText: 'Ex: profecias, trindade',
-                                          isDense: true,
-                                        ),
-                                      ),
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(
-                                        Icons.add_circle,
-                                        color: AppTheme.primaryBlue,
-                                      ),
-                                      onPressed: () async {
-                                        final text = tagInputController.text
-                                            .trim();
-                                        if (text.isNotEmpty &&
-                                            !tags.contains(text)) {
-                                          final mgr = ref.read(
-                                            researchManagerProvider,
-                                          );
-                                          await mgr.addTag(text);
-                                          setDialogState(() {
-                                            tags.add(text);
-                                            tagInputController.clear();
-                                          });
-                                        }
-                                      },
-                                    ),
-                                  ],
+                                TagInputWithSuggestions(
+                                  selectedTags: tags,
+                                  extraSuggestions: availableTags
+                                      .map((t) => t.name)
+                                      .toList(),
+                                  labelText: 'Tags / Categorias',
+                                  hintText: 'Ex: profecias, trindade',
+                                  accentColor: AppTheme.primaryBlue,
+                                  onTagsChanged: (next) {
+                                    setDialogState(() {
+                                      tags
+                                        ..clear()
+                                        ..addAll(next);
+                                    });
+                                  },
+                                  onTagAdded: (normTag) async {
+                                    final mgr = ref.read(
+                                      researchManagerProvider,
+                                    );
+                                    await mgr.addTag(normTag);
+                                  },
                                 ),
 
                                 const SizedBox(height: 12),
@@ -1234,7 +1204,8 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
                                       ],
                                     ),
                                   ),
-                                  PopupMenuButton<String>(
+                                  SearchablePopupMenuButton<String>(
+                                    menuTitle: 'Ações da Pesquisa',
                                     padding: EdgeInsets.zero,
                                     onSelected: (val) async {
                                       if (val == 'edit') {
@@ -1670,8 +1641,9 @@ Olá! Gostaria de compartilhar uma breve reflexão:
                 children: [
                   TextField(
                     controller: titleCtrl,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Tema / Título da Apresentação',
+                      suffixIcon: EmojiFieldButton(controller: titleCtrl),
                     ),
                   ),
                   const SizedBox(height: 8),

@@ -837,6 +837,7 @@ class KnowledgeAreas extends Table {
   TextColumn get description => text().nullable()();
   TextColumn get iconName => text().nullable().named('icon_name')();
   TextColumn get colorHex => text().nullable().named('color_hex')();
+  TextColumn get coverJson => text().nullable().named('cover_json')();
   IntColumn get sortOrder =>
       integer().named('sort_order').withDefault(const Constant(0))();
   BoolColumn get isArchived =>

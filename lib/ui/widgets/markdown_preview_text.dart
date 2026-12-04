@@ -1,10 +1,12 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../../knowledge/inline_image_config.dart';
 import 'app_inline_image_view.dart';
 import 'app_reference_viewer.dart';
 import 'highlight_text_helper.dart';
 import 'jw_highlight_floating_toolbar.dart';
+import 'wrapped_image_text_block.dart';
 
 /// Widget de exibição de texto formatado para pré-visualização e leitura em cards e painéis.
 /// Suporta sublinhado colorido estilo JW Library (`<u style="color:#hex">`), marca-texto `<mark>`,
@@ -249,12 +251,9 @@ class _MarkdownPreviewTextState extends State<MarkdownPreviewText> {
     // Em visualizações sem corte de linhas (maxLines == null), extrai imagens Markdown e referências
     // de gravura (app://ref/picture/<id>) para exibir a foto real inline.
     if (widget.maxLines == null) {
-      final mediaRegex = RegExp(
-        r'!\[([^\]]*)\]\(([^\)]+)\)|(?:<u\b[^>]*>)?\[([^\]]*)\]\((app://ref/picture/[^)\s]+)\)(?:</u>)?',
-        multiLine: true,
-        caseSensitive: false,
-      );
-      final mediaMatches = mediaRegex.allMatches(_liveText).toList();
+      final mediaMatches = InlineImageConfig.imageRegex
+          .allMatches(_liveText)
+          .toList();
       if (mediaMatches.isNotEmpty) {
         final children = <Widget>[];
         var cursor = 0;
@@ -367,7 +366,9 @@ class _MarkdownPreviewTextState extends State<MarkdownPreviewText> {
           }
         }
 
-        for (final m in mediaMatches) {
+        for (var i = 0; i < mediaMatches.length; i++) {
+          final m = mediaMatches[i];
+          if (m.start < cursor) continue;
           if (m.start > cursor) {
             addTextSegment(cursor, m.start);
           }
@@ -375,22 +376,72 @@ class _MarkdownPreviewTextState extends State<MarkdownPreviewText> {
           final cleanAlt = HighlightTextHelper.stripHighlightTags(rawAlt)
               .replaceFirst(RegExp(r'^🖼️\s*'), '')
               .trim();
-          final src = m.group(2) ?? m.group(4) ?? '';
-          children.add(
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: AppInlineImageView(
-                src: src,
-                alt: cleanAlt.isEmpty ? 'Imagem' : cleanAlt,
-                maxHeight: 220,
-              ),
-            ),
-          );
+          final target = m.group(1) != null
+              ? InlineImageConfig.parseMarkdownTarget(m.group(2) ?? '')
+              : (
+                  src: (m.group(4) ?? '').trim(),
+                  config: const InlineImageConfig(),
+                );
+          final safeAlt = cleanAlt.isEmpty ? 'Imagem' : cleanAlt;
           cursor = m.end;
           while (cursor < _liveText.length &&
               (_liveText[cursor] == '\n' || _liveText[cursor] == '\r')) {
             cursor++;
           }
+
+          if (target.config.wrapMode == InlineImageWrapMode.left ||
+              target.config.wrapMode == InlineImageWrapMode.right) {
+            final nextImgStart = (i + 1 < mediaMatches.length)
+                ? mediaMatches[i + 1].start
+                : _liveText.length;
+            final adjacentSlice = _liveText
+                .substring(cursor, nextImgStart)
+                .trim();
+            if (adjacentSlice.isNotEmpty) {
+              children.add(
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: WrappedImageTextBlock(
+                    src: target.src,
+                    alt: safeAlt,
+                    config: target.config,
+                    adjacentMarkdown: adjacentSlice,
+                    style: effectiveStyle,
+                    allowHighlights: widget.allowHighlights,
+                    onLinkTap: handleTap,
+                    onContentUpdated: widget.onContentUpdated == null
+                        ? null
+                        : (updatedAdj) async {
+                            final full = _liveText.replaceRange(
+                              cursor,
+                              nextImgStart,
+                              updatedAdj,
+                            );
+                            if (mounted) setState(() => _liveText = full);
+                            await widget.onContentUpdated!(full);
+                          },
+                  ),
+                ),
+              );
+              cursor = nextImgStart;
+              continue;
+            }
+          }
+
+          final imgCard = AppInlineImageView(
+            src: target.src,
+            alt: safeAlt,
+            config: target.config,
+            maxHeight: 220,
+          );
+          children.add(
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: target.config.wrapMode == InlineImageWrapMode.center
+                  ? Center(child: imgCard)
+                  : imgCard,
+            ),
+          );
         }
         if (cursor < _liveText.length) {
           addTextSegment(cursor, _liveText.length);

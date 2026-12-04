@@ -180,7 +180,7 @@ extension _InboxEmailCard on _InboxScreenState {
                               : Colors.grey,
                         ),
                       ),
-                      PopupMenuButton<String>(
+                      SearchablePopupMenuButton<String>(
                         icon: const Icon(Icons.more_vert, size: 16),
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),

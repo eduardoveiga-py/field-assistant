@@ -112,7 +112,7 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         isExpanded: true,
                         initialValue: appointmentCategory,
                         decoration: const InputDecoration(
@@ -197,12 +197,15 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                           hintText: appointmentCategory == 'Pessoal'
                               ? 'Ex: Consulta médica ou Banco'
                               : 'Ex: Revisita ou Estudo Bíblico',
+                          suffixIcon: EmojiFieldButton(
+                            controller: titleController,
+                          ),
                         ),
                         autofocus: true,
                       ),
                       const SizedBox(height: 12),
                       if (people.isNotEmpty) ...[
-                        DropdownButtonFormField<String?>(
+                        SearchableDropdownFormField<String?>(
                           isExpanded: true,
                           initialValue: selectedPersonId,
                           decoration: const InputDecoration(
@@ -281,7 +284,7 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<int>(
+                      SearchableDropdownFormField<int>(
                         isExpanded: true,
                         initialValue: durationMinutes,
                         decoration: const InputDecoration(
@@ -317,7 +320,7 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         isExpanded: true,
                         initialValue: recurrence,
                         decoration: const InputDecoration(
@@ -357,7 +360,7 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                       ),
                       if (recurrence != 'Único') ...[
                         const SizedBox(height: 12),
-                        DropdownButtonFormField<int>(
+                        SearchableDropdownFormField<int>(
                           isExpanded: true,
                           initialValue: recurrenceCount,
                           decoration: const InputDecoration(
@@ -1183,7 +1186,7 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         isExpanded: true,
                         initialValue: modality,
                         decoration: const InputDecoration(
@@ -1257,7 +1260,7 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<int>(
+                      SearchableDropdownFormField<int>(
                         isExpanded: true,
                         initialValue: durationMinutes,
                         decoration: const InputDecoration(
@@ -1292,7 +1295,7 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         isExpanded: true,
                         initialValue: recurrence,
                         decoration: const InputDecoration(
@@ -1324,7 +1327,7 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                       ),
                       if (recurrence != 'Único') ...[
                         const SizedBox(height: 12),
-                        DropdownButtonFormField<int>(
+                        SearchableDropdownFormField<int>(
                           isExpanded: true,
                           initialValue: recurrenceCount,
                           decoration: const InputDecoration(

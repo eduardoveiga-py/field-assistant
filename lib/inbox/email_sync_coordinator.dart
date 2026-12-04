@@ -219,7 +219,14 @@ class EmailSyncCoordinator {
 
   /// Formata exceções de sincronização em mensagens amigáveis e orientativas
   static String friendlyErrorMessage(Object e, [EmailAccount? acc]) {
-    final msg = e.toString().toLowerCase();
+    if (e is GmailScopeAuthorizationRequiredException) {
+      return e.message;
+    }
+    final raw = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    final msg = raw.toLowerCase();
+    if (msg.contains('403') || msg.contains('gmail api')) {
+      return raw;
+    }
     final isAuthError =
         e is JwEmailAuthException ||
         msg.contains('401') ||

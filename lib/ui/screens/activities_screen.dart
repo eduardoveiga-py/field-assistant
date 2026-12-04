@@ -13,6 +13,7 @@ import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 
 class ActivitiesScreen extends ConsumerStatefulWidget {
@@ -253,7 +254,7 @@ class _ActivitiesScreenState extends ConsumerState<ActivitiesScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
+                    SearchableDropdownFormField<String>(
                       initialValue: selectedModality,
                       decoration: const InputDecoration(
                         labelText: 'Modalidade',
@@ -508,13 +509,11 @@ class _ActivitiesScreenState extends ConsumerState<ActivitiesScreen> {
                                     constraints: BoxConstraints(
                                       maxWidth: dropdownMaxWidth,
                                     ),
-                                    child: DropdownButton<String>(
+                                    child: SearchableDropdownButton<String>(
                                       isExpanded: true,
                                       value: _timerModality,
                                       underline: const SizedBox.shrink(),
-                                      dropdownColor: isDark
-                                          ? const Color(0xFF1E293B)
-                                          : Colors.white,
+                                      menuTitle: 'Modalidade do cronômetro',
                                       isDense: true,
                                       items: const [
                                         DropdownMenuItem(

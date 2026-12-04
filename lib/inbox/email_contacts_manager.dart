@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart' as drift;
 
+import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
 
 /// Modelo de contato salvo para e-mails teocráticos e externos (JWPUB, Exchange, Google, Hotmail)
@@ -35,13 +36,9 @@ class EmailContact {
     updatedAt: json['updatedAt'] != null
         ? DateTime.tryParse(json['updatedAt'] as String) ?? DateTime.now()
         : DateTime.now(),
-    tags:
-        (json['tags'] as List?)
-            ?.map((e) => e.toString().trim())
-            .where((e) => e.isNotEmpty)
-            .toSet()
-            .toList() ??
-        const [],
+    tags: TagNormalizer.normalizeList(
+      (json['tags'] as List?)?.map((e) => e.toString()) ?? const [],
+    ),
   );
 
   String get displayName => name.trim().isNotEmpty ? '$name <$email>' : email;
@@ -96,7 +93,7 @@ class EmailContactsManager {
         ? parsed.name
         : (map[parsed.email]?.name ?? '');
     final effectiveTags = tags != null
-        ? tags.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet().toList()
+        ? TagNormalizer.normalizeList(tags)
         : (map[parsed.email]?.tags ?? const []);
 
     map[parsed.email] = EmailContact(
@@ -239,10 +236,15 @@ class EmailContactsManager {
     var list = contactsMap.values.toList();
     final q = query.trim().toLowerCase();
     if (q.isNotEmpty) {
+      final qNorm = TagNormalizer.stripAccents(q);
       list = list.where((c) {
-        return c.name.toLowerCase().contains(q) ||
+        return TagNormalizer.stripAccents(c.name.toLowerCase())
+                .contains(qNorm) ||
             c.email.toLowerCase().contains(q) ||
-            c.tags.any((t) => t.toLowerCase().contains(q));
+            c.tags.any(
+              (t) =>
+                  TagNormalizer.stripAccents(t.toLowerCase()).contains(qNorm),
+            );
       }).toList();
     }
 

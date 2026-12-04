@@ -402,11 +402,11 @@ void main() {
       expect(artList.first.title, equals('Artigo de Pesquisa'));
       expect(artList.first.revision, equals(1));
 
-      // Tabela 6: research_tags
+      // Tabela 6: research_tags (normalizada no schema v10)
       final tagList = await appDb.select(appDb.researchTags).get();
       expect(tagList.length, equals(1));
       expect(tagList.first.id, equals('tag_1'));
-      expect(tagList.first.name, equals('Doutrina'));
+      expect(tagList.first.name, equals('doutrina'));
       expect(tagList.first.revision, equals(1));
 
       // Tabela 7: territory_sectors
@@ -799,7 +799,7 @@ void main() {
 
       final appDb = AppDatabase.forTesting(NativeDatabase.opened(sqliteDb));
       final ver = await appDb.customSelect('PRAGMA user_version;').getSingle();
-      expect(ver.read<int>('user_version'), equals(9));
+      expect(ver.read<int>('user_version'), equals(appDb.schemaVersion));
 
       // Valida migração de contas para tabela email_accounts sem senhas + fila sync
       final emailAccs = await appDb.select(appDb.emailAccounts).get();

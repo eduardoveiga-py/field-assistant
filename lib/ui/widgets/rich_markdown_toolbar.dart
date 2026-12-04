@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
@@ -7,16 +8,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../core/app_theme.dart';
+import '../../core/spellcheck/pt_br_spellcheck_service.dart';
 import '../../database/app_database.dart';
 import '../../references/app_reference.dart';
 import '../providers.dart';
 import 'app_inline_image_view.dart';
 import 'app_reference_picker_dialog.dart';
+import 'emoji_picker_sheet.dart';
 import 'highlight_text_helper.dart';
+import 'inline_image_format_dialog.dart';
 import 'jw_highlight_floating_toolbar.dart';
 import 'managed_text_controllers.dart';
 import 'markdown_preview_text.dart';
 import 'rich_formatted_editing_controller.dart';
+import 'searchable_select.dart';
 
 /// Barra de ferramentas de formatação rica e WYSIWYG ágil.
 /// - Quando usada com [RichFormattedEditingController], aplica negrito, itálico,
@@ -148,6 +153,13 @@ class _RichMarkdownToolbarState extends State<RichMarkdownToolbar> {
     super.initState();
     _lastSelection = widget.controller.selection;
     widget.controller.addListener(_onControllerChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final db = _tryReadDb(context);
+      if (db != null) {
+        unawaited(PtBrSpellcheckService.instance.loadCustomDictionary(db));
+      }
+    });
   }
 
   @override
@@ -315,8 +327,21 @@ class _RichMarkdownToolbarState extends State<RichMarkdownToolbar> {
     final cleanCaption = MarkdownPreviewText.cleanMarkdown(caption).trim();
     final safeCaption = cleanCaption.isEmpty ? 'Imagem' : cleanCaption;
     final rich = _richCtrl;
+    final anchorLine = rich != null
+        ? '\n'
+              .allMatches(
+                rich.text.substring(
+                  0,
+                  (rich.selection.isValid
+                          ? rich.selection.baseOffset
+                          : rich.text.length)
+                      .clamp(0, rich.text.length),
+                ),
+              )
+              .length
+        : null;
     if (rich != null) {
-      rich.addInlineImage(alt: safeCaption, src: src);
+      rich.addInlineImage(alt: safeCaption, src: src, anchorLine: anchorLine);
       widget.onChanged?.call();
       return;
     }
@@ -617,6 +642,20 @@ class _RichMarkdownToolbarState extends State<RichMarkdownToolbar> {
                       onTap: () => _insertAtLineStart('- ', '• '),
                     ),
                     _toolbarButton(
+                      key: const Key('btn_toolbar_numbered_list'),
+                      icon: Icons.format_list_numbered,
+                      tooltip: 'Marcadores com Numeração',
+                      isActive: rich?.isOrderedListAtCursor ?? false,
+                      onTap: () {
+                        if (rich != null) {
+                          rich.toggleNumberedList();
+                          widget.onChanged?.call();
+                        } else {
+                          _insertAtLineStart('1. ', '1. ');
+                        }
+                      },
+                    ),
+                    _toolbarButton(
                       icon: Icons.check_box_outlined,
                       tooltip: 'Checklist / Tarefa',
                       onTap: () => _insertAtLineStart('- [ ] ', '☐ '),
@@ -633,6 +672,177 @@ class _RichMarkdownToolbarState extends State<RichMarkdownToolbar> {
                         }
                       },
                     ),
+                    if (rich != null) ...[
+                      _toolbarButton(
+                        key: const Key('btn_toolbar_outdent'),
+                        icon: Icons.format_indent_decrease_rounded,
+                        tooltip: 'Diminuir Margem / Recuo',
+                        isActive: rich.currentLineIndent > 0,
+                        onTap: () {
+                          rich.adjustIndent(-1);
+                          widget.onChanged?.call();
+                        },
+                      ),
+                      _toolbarButton(
+                        key: const Key('btn_toolbar_indent'),
+                        icon: Icons.format_indent_increase_rounded,
+                        tooltip: 'Aumentar Margem / Recuo',
+                        isActive: rich.currentLineIndent > 0,
+                        onTap: () {
+                          rich.adjustIndent(1);
+                          widget.onChanged?.call();
+                        },
+                      ),
+                      Tooltip(
+                        message: 'Alinhamento de Texto',
+                        child: SearchablePopupMenuButton<TextAlign>(
+                          key: const Key('btn_toolbar_alignment'),
+                          tooltip: 'Alinhamento de Texto',
+                          menuTitle: 'Alinhamento do Parágrafo',
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
+                          ),
+                          icon: Icon(
+                            switch (rich.currentLineAlign) {
+                              TextAlign.center => Icons.format_align_center,
+                              TextAlign.right => Icons.format_align_right,
+                              TextAlign.justify => Icons.format_align_justify,
+                              _ => Icons.format_align_left,
+                            },
+                            size: 18,
+                            color: AppTheme.primaryBlue,
+                          ),
+                          onSelected: (align) {
+                            rich.setLineAlignment(align);
+                            widget.onChanged?.call();
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: TextAlign.left,
+                              child: Row(
+                                children: [
+                                  Icon(Icons.format_align_left, size: 17),
+                                  SizedBox(width: 8),
+                                  Text('Alinhar à Esquerda'),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: TextAlign.center,
+                              child: Row(
+                                children: [
+                                  Icon(Icons.format_align_center, size: 17),
+                                  SizedBox(width: 8),
+                                  Text('Centralizar'),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: TextAlign.right,
+                              child: Row(
+                                children: [
+                                  Icon(Icons.format_align_right, size: 17),
+                                  SizedBox(width: 8),
+                                  Text('Alinhar à Direita'),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: TextAlign.justify,
+                              child: Row(
+                                children: [
+                                  Icon(Icons.format_align_justify, size: 17),
+                                  SizedBox(width: 8),
+                                  Text('Justificar'),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Tooltip(
+                        message: 'Alterar Fonte',
+                        child: SearchablePopupMenuButton<String>(
+                          key: const Key('btn_toolbar_font_family'),
+                          tooltip: 'Alterar Fonte',
+                          menuTitle: 'Selecionar Fonte do Texto',
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
+                          ),
+                          onSelected: (val) {
+                            rich.applyFontFamily(
+                              val == '_default' ? null : val,
+                            );
+                            widget.onChanged?.call();
+                          },
+                          itemBuilder: (_) => [
+                            for (final opt in kEditorFontOptions)
+                              PopupMenuItem(
+                                value: opt.family ?? '_default',
+                                child: Text(
+                                  opt.label,
+                                  style: TextStyle(fontFamily: opt.family),
+                                ),
+                              ),
+                          ],
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.font_download_outlined,
+                                size: 17,
+                                color: AppTheme.primaryBlue,
+                              ),
+                              if (rich.activeFontFamily != null) ...[
+                                const SizedBox(width: 3),
+                                Text(
+                                  rich.activeFontFamily!,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.primaryBlue,
+                                  ),
+                                ),
+                              ],
+                              const Icon(
+                                Icons.arrow_drop_down,
+                                size: 15,
+                                color: AppTheme.primaryBlue,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                    _toolbarButton(
+                      key: const Key('btn_toolbar_insert_emoji'),
+                      icon: Icons.emoji_emotions_outlined,
+                      tooltip: 'Inserir Emoji',
+                      onTap: () async {
+                        final picked = await showEmojiPickerDialog(context);
+                        if (picked != null) {
+                          insertEmojiIntoController(
+                            widget.controller,
+                            picked,
+                            onChanged: widget.onChanged,
+                          );
+                        }
+                      },
+                    ),
+                    if (rich != null)
+                      _toolbarButton(
+                        key: const Key('btn_toolbar_spellcheck'),
+                        icon: Icons.spellcheck_rounded,
+                        tooltip: rich.spellCheckEnabled
+                            ? 'Corretor Ortográfico Automático (Ativo)'
+                            : 'Ativar Corretor Ortográfico',
+                        isActive: rich.spellCheckEnabled,
+                        onTap: () {
+                          rich.setSpellCheckEnabled(!rich.spellCheckEnabled);
+                        },
+                      ),
                     const VerticalDivider(width: 16, indent: 8, endIndent: 8),
                     _toolbarButton(
                       key: const Key('btn_toolbar_insert_bible'),
@@ -700,22 +910,159 @@ class _RichMarkdownToolbarState extends State<RichMarkdownToolbar> {
                 ),
               ),
             ),
+            if (rich != null && rich.canRevertLastSmartPaste)
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.auto_fix_high_rounded,
+                      size: 15,
+                      color: Color(0xFF0284C7),
+                    ),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'Formatação colada aplicada automaticamente.',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                    TextButton(
+                      key: const Key('btn_toolbar_revert_smart_paste'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: () {
+                        rich.revertLastSmartPasteToPlain();
+                        widget.onChanged?.call();
+                      },
+                      child: const Text(
+                        'Manter sem formatação',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (rich != null && rich.issueAtCursor != null)
+              Builder(
+                builder: (context) {
+                  final issue = rich.issueAtCursor!;
+                  return Container(
+                    key: const Key('bar_spellcheck_suggestions'),
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.redAccent.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: Colors.redAccent.withValues(alpha: 0.25),
+                      ),
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.spellcheck_rounded,
+                            size: 15,
+                            color: Colors.redAccent,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '"${issue.word}": ',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          for (final sug in issue.suggestions)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ActionChip(
+                                key: Key('chip_spell_suggest_$sug'),
+                                visualDensity: VisualDensity.compact,
+                                label: Text(
+                                  sug,
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                                onPressed: () {
+                                  rich.replaceSpellcheckIssue(issue, sug);
+                                  widget.onChanged?.call();
+                                },
+                              ),
+                            ),
+                          ActionChip(
+                            key: const Key('btn_spell_add_dict'),
+                            visualDensity: VisualDensity.compact,
+                            avatar: const Icon(Icons.add, size: 14),
+                            label: const Text(
+                              'Dicionário',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                            onPressed: () async {
+                              final db = _tryReadDb(context);
+                              await PtBrSpellcheckService.instance
+                                  .addCustomWord(issue.word, db: db);
+                              rich.setSpellCheckEnabled(false);
+                              rich.setSpellCheckEnabled(true);
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
             if (inlineImages.isNotEmpty)
               Container(
                 margin: const EdgeInsets.only(bottom: 8),
-                height: 122,
+                height: 132,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: inlineImages.length,
                   separatorBuilder: (_, _) => const SizedBox(width: 8),
                   itemBuilder: (_, idx) {
                     final img = inlineImages[idx];
+                    final lineCnt = rich?.text.split('\n').length ?? 1;
                     return SizedBox(
-                      width: 160,
+                      width: 175,
                       child: AppInlineImageView(
                         src: img.src,
                         alt: img.alt,
+                        config: img.config,
                         maxHeight: 82,
+                        onEditFormat: rich == null
+                            ? null
+                            : () async {
+                                final res = await showInlineImageFormatDialog(
+                                  context,
+                                  src: img.src,
+                                  initialAlt: img.alt,
+                                  initialConfig: img.config,
+                                  initialAnchorLine: img.anchorLine ?? lineCnt,
+                                  totalLines: lineCnt,
+                                );
+                                if (res == null) return;
+                                rich.updateInlineImageAt(
+                                  idx,
+                                  config: res.config,
+                                  anchorLine: res.anchorLine,
+                                  alt: res.alt,
+                                );
+                                widget.onChanged?.call();
+                              },
                         onRemove: () {
                           rich?.removeInlineImageAt(idx);
                           widget.onChanged?.call();

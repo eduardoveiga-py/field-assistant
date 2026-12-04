@@ -584,7 +584,7 @@ void main() {
       final updatedNote = await km.getNoteById(note.id);
       expect(updatedNote!.tags, contains('research:${article.id}'));
       expect(article.tags, contains('knowledge_note:${note.id}'));
-      expect(article.tags, contains('Nota Vinculada'));
+      expect(article.tags, contains('nota-vinculada'));
     });
 
     test(

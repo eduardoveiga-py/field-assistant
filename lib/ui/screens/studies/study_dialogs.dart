@@ -143,7 +143,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                     ],
 
                     const SizedBox(height: 14),
-                    DropdownButtonFormField<String>(
+                    SearchableDropdownFormField<String>(
                       initialValue: selectedReason,
                       isExpanded: true,
                       decoration: const InputDecoration(
@@ -718,7 +718,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                                 ),
                               ),
                               const SizedBox(height: 10),
-                              DropdownButtonFormField<String>(
+                              SearchableDropdownFormField<String>(
                                 initialValue: failureMotive,
                                 isExpanded: true,
                                 decoration: const InputDecoration(
@@ -818,7 +818,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                             ),
                           ),
                           const SizedBox(height: 14),
-                          DropdownButtonFormField<String>(
+                          SearchableDropdownFormField<String>(
                             initialValue:
                                 allUnits.any((u) => u.id == selectedUnitId)
                                 ? selectedUnitId
@@ -1443,7 +1443,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedStatus,
                         decoration: const InputDecoration(
                           labelText: 'Situação Inicial *',
@@ -1562,7 +1562,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedPublicationId,
                         isExpanded: true,
                         decoration: const InputDecoration(
@@ -1585,7 +1585,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedLanguage,
                         decoration: const InputDecoration(
                           labelText: 'Idioma do estudo',
@@ -1608,7 +1608,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedFrequency,
                         decoration: const InputDecoration(
                           labelText: 'Frequência do estudo',
@@ -1799,8 +1799,11 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                     children: [
                       TextField(
                         controller: titleController,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Título do estudo *',
+                          suffixIcon: EmojiFieldButton(
+                            controller: titleController,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -1814,7 +1817,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedStatus,
                         decoration: const InputDecoration(
                           labelText: 'Situação do Estudo',
@@ -1937,7 +1940,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedPublicationId,
                         isExpanded: true,
                         decoration: const InputDecoration(
@@ -1960,7 +1963,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedLanguage,
                         decoration: const InputDecoration(
                           labelText: 'Idioma do estudo',
@@ -1983,7 +1986,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedFrequency,
                         decoration: const InputDecoration(
                           labelText: 'Frequência do estudo',

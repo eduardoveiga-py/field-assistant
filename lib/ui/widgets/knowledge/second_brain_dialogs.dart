@@ -7,10 +7,12 @@ import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../database/app_database.dart';
 import '../../../knowledge/knowledge_manager.dart';
+import '../../../knowledge/note_cover_config.dart';
 import '../../../knowledge/notion_import_parser.dart';
 import '../../../knowledge/second_brain_review_service.dart';
 import '../../../sync/media_bytes.dart';
 import '../markdown_preview_text.dart';
+import 'note_cover_picker_dialog.dart';
 import 'rich_block_markdown_view.dart';
 
 /// Abre o gerenciador de Áreas P.A.R.A. (criar, editar cor/nome e excluir).
@@ -19,6 +21,7 @@ Future<void> showManageAreasDialog(
   required KnowledgeManager km,
   String? currentAreaId,
   ValueChanged<String?>? onAreaSelected,
+  AppDatabase? pictureBankDb,
 }) async {
   const palette = [
     '#6366F1',
@@ -35,6 +38,7 @@ Future<void> showManageAreasDialog(
       context: context,
       builder: (ctx) {
         var selectedColor = palette.first;
+        NoteCoverConfig? newAreaCover;
         return StatefulBuilder(
           builder: (ctx, setDlgState) => AlertDialog(
             title: const Row(
@@ -77,8 +81,14 @@ Future<void> showManageAreasDialog(
                             await km.createArea(
                               name: name,
                               colorHex: selectedColor,
+                              coverJson: NoteCoverConfig.encodeAreaCoverJson(
+                                newAreaCover,
+                              ),
                             );
                             nameCtrl.clear();
+                            if (ctx.mounted) {
+                              setDlgState(() => newAreaCover = null);
+                            }
                           },
                           icon: const Icon(Icons.add, size: 18),
                           label: const Text('Criar'),
@@ -88,6 +98,8 @@ Future<void> showManageAreasDialog(
                     const SizedBox(height: 10),
                     Wrap(
                       spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         for (final hex in palette)
                           GestureDetector(
@@ -112,6 +124,46 @@ Future<void> showManageAreasDialog(
                               ),
                             ),
                           ),
+                        OutlinedButton.icon(
+                          key: const Key('btn_new_area_cover'),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                          ),
+                          onPressed: () async {
+                            final picked = await showNoteCoverPickerDialog(
+                              ctx,
+                              initialCover: newAreaCover,
+                              isForAreaDefault: true,
+                              pictureBankDb: pictureBankDb,
+                              previewTitle: nameCtrl.text.trim().isEmpty
+                                  ? 'Nova Área'
+                                  : nameCtrl.text.trim(),
+                            );
+                            if (picked != null && ctx.mounted) {
+                              setDlgState(() {
+                                newAreaCover = picked.cleared
+                                    ? null
+                                    : picked.cover;
+                              });
+                            }
+                          },
+                          icon: Icon(
+                            newAreaCover != null
+                                ? Icons.palette
+                                : Icons.palette_outlined,
+                            size: 16,
+                          ),
+                          label: Text(
+                            newAreaCover != null
+                                ? 'Capa padrão definida'
+                                : 'Capa padrão',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 14),
@@ -133,56 +185,119 @@ Future<void> showManageAreasDialog(
                         return Column(
                           children: [
                             for (final area in areas)
-                              ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: CircleAvatar(
-                                  radius: 10,
-                                  backgroundColor: Color(
-                                    int.tryParse(
-                                          'FF${(area.colorHex ?? '#6366F1').replaceFirst('#', '')}',
-                                          radix: 16,
-                                        ) ??
-                                        0xFF6366F1,
-                                  ),
-                                ),
-                                title: Text(
-                                  area.name,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (onAreaSelected != null)
-                                      TextButton(
-                                        onPressed: () {
-                                          onAreaSelected(area.id);
-                                          Navigator.pop(ctx);
-                                        },
-                                        child: Text(
-                                          currentAreaId == area.id
-                                              ? 'Selecionada'
-                                              : 'Filtrar',
-                                        ),
+                              Builder(
+                                builder: (ctx) {
+                                  final areaCover =
+                                      NoteCoverConfig.fromAreaJson(
+                                        area.coverJson,
+                                      );
+                                  return ListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: CircleAvatar(
+                                      radius: 10,
+                                      backgroundColor: Color(
+                                        int.tryParse(
+                                              'FF${(area.colorHex ?? '#6366F1').replaceFirst('#', '')}',
+                                              radix: 16,
+                                            ) ??
+                                            0xFF6366F1,
                                       ),
-                                    IconButton(
-                                      icon: const Icon(
-                                        Icons.delete_outline,
-                                        size: 18,
-                                        color: Colors.redAccent,
-                                      ),
-                                      tooltip: 'Excluir área',
-                                      onPressed: () async {
-                                        await km.softDeleteArea(area.id);
-                                        if (currentAreaId == area.id) {
-                                          onAreaSelected?.call(null);
-                                        }
-                                      },
                                     ),
-                                  ],
-                                ),
+                                    title: Text(
+                                      area.name,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    subtitle: areaCover != null
+                                        ? Text(
+                                            areaCover.resolvedPreset?.label ??
+                                                'Capa padrão personalizada',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color:
+                                                  areaCover
+                                                      .resolvedPreset
+                                                      ?.accentTint ??
+                                                  const Color(0xFF6366F1),
+                                            ),
+                                          )
+                                        : const Text(
+                                            'Sem capa padrão',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: Colors.grey,
+                                            ),
+                                          ),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          key: Key('btn_area_cover_${area.id}'),
+                                          tooltip: 'Capa padrão da Área',
+                                          icon: Icon(
+                                            areaCover != null
+                                                ? Icons.palette
+                                                : Icons.palette_outlined,
+                                            size: 18,
+                                            color: areaCover != null
+                                                ? (areaCover
+                                                          .resolvedPreset
+                                                          ?.accentTint ??
+                                                      const Color(0xFF6366F1))
+                                                : Colors.grey,
+                                          ),
+                                          onPressed: () async {
+                                            final picked =
+                                                await showNoteCoverPickerDialog(
+                                                  ctx,
+                                                  initialCover: areaCover,
+                                                  isForAreaDefault: true,
+                                                  pictureBankDb: pictureBankDb,
+                                                  previewTitle: area.name,
+                                                );
+                                            if (picked == null) return;
+                                            await km.updateArea(
+                                              area.id,
+                                              coverJson:
+                                                  NoteCoverConfig.encodeAreaCoverJson(
+                                                    picked.cover,
+                                                  ),
+                                              clearCoverJson: picked.cleared,
+                                            );
+                                          },
+                                        ),
+                                        if (onAreaSelected != null)
+                                          TextButton(
+                                            onPressed: () {
+                                              onAreaSelected(area.id);
+                                              Navigator.pop(ctx);
+                                            },
+                                            child: Text(
+                                              currentAreaId == area.id
+                                                  ? 'Selecionada'
+                                                  : 'Filtrar',
+                                            ),
+                                          ),
+                                        IconButton(
+                                          icon: const Icon(
+                                            Icons.delete_outline,
+                                            size: 18,
+                                            color: Colors.redAccent,
+                                          ),
+                                          tooltip: 'Excluir área',
+                                          onPressed: () async {
+                                            await km.softDeleteArea(area.id);
+                                            if (currentAreaId == area.id) {
+                                              onAreaSelected?.call(null);
+                                            }
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
                               ),
                           ],
                         );
