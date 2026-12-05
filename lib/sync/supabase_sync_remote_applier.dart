@@ -155,6 +155,9 @@ mixin _SupabaseSyncRemoteApplier on _SupabaseSyncServiceBase {
             );
             return false;
           }
+          if (await _shouldIgnoreDeletedTicunaSeedPull(table, normalized)) {
+            return true;
+          }
           await _insertLocalEntry(table, normalized);
           shouldDownloadMedia = true;
           return true;
@@ -383,5 +386,63 @@ mixin _SupabaseSyncRemoteApplier on _SupabaseSyncServiceBase {
       errors.add('Erro ao aplicar registro remoto em $table ($id): $e');
       return false;
     }
+  }
+
+  /// Impede que sementes iniciais de Ticuna já excluídas pelo usuário ressuscitem via pull de outro aparelho.
+  Future<bool> _shouldIgnoreDeletedTicunaSeedPull(
+    String table,
+    Map<String, dynamic> normalized,
+  ) async {
+    if (table != 'ticuna_words' &&
+        table != 'ticuna_phrases' &&
+        table != 'ticuna_tags') {
+      return false;
+    }
+    final isRemoteTombstone =
+        normalized['deletedAt'] != null || normalized['deleted_at'] != null;
+    if (isRemoteTombstone) return false;
+
+    final skipRow =
+        await (db.select(db.appKvStore)
+              ..where((t) => t.key.equals('ticuna_deleted_seed_keys_v1')))
+            .getSingleOrNull();
+    if (skipRow == null || skipRow.value.trim().isEmpty) return false;
+
+    Set<String> deletedKeys;
+    try {
+      final decoded = jsonDecode(skipRow.value);
+      if (decoded is! List) return false;
+      deletedKeys = decoded
+          .map((e) => e.toString().trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toSet();
+    } catch (_) {
+      return false;
+    }
+    if (deletedKeys.isEmpty) return false;
+
+    if (table == 'ticuna_words') {
+      final audioPath =
+          (normalized['audioPath'] ?? normalized['audio_path'])?.toString() ??
+          '';
+      if (audioPath.trim().isNotEmpty) return false;
+      final word = (normalized['word']?.toString() ?? '').trim().toLowerCase();
+      return word.isNotEmpty && deletedKeys.contains('word:$word');
+    }
+    if (table == 'ticuna_phrases') {
+      final audioPath =
+          (normalized['audioPath'] ?? normalized['audio_path'])?.toString() ??
+          '';
+      if (audioPath.trim().isNotEmpty) return false;
+      final phrase = (normalized['phrase']?.toString() ?? '')
+          .trim()
+          .toLowerCase();
+      return phrase.isNotEmpty && deletedKeys.contains('phrase:$phrase');
+    }
+    if (table == 'ticuna_tags') {
+      final name = (normalized['name']?.toString() ?? '').trim().toLowerCase();
+      return name.isNotEmpty && deletedKeys.contains('tag:$name');
+    }
+    return false;
   }
 }

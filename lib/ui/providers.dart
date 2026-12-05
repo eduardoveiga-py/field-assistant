@@ -9,6 +9,10 @@ import '../projects/project_manager.dart';
 import '../knowledge/knowledge_manager.dart';
 import '../official_docs/official_doc_manager.dart';
 import '../official_docs/official_doc_models.dart';
+import '../official_docs/field_schedule_manager.dart';
+import '../official_docs/field_schedule_models.dart';
+import '../hourglass/hourglass_models.dart';
+import '../hourglass/hourglass_repository.dart';
 import '../core/biometric_auth_service.dart';
 import '../inbox/jw_email_service.dart';
 import '../appointments/availability_engine.dart';
@@ -141,6 +145,29 @@ final officialDocTemplatesStreamProvider =
       final manager = ref.watch(officialDocManagerProvider);
       return manager.watchAllTemplates();
     });
+
+final fieldScheduleManagerProvider = Provider<FieldScheduleManager>((ref) {
+  final db = ref.watch(databaseProvider);
+  return FieldScheduleManager(db: db);
+});
+
+final fieldSchedulesStreamProvider =
+    StreamProvider<List<FieldScheduleDocument>>((ref) {
+      final manager = ref.watch(fieldScheduleManagerProvider);
+      return manager.watchSchedules();
+    });
+
+final hourglassRepositoryProvider = Provider<HourglassRepository>((ref) {
+  final db = ref.watch(databaseProvider);
+  return HourglassRepository(db: db);
+});
+
+final hourglassWorkspaceStreamProvider = StreamProvider<HourglassWorkspace>((
+  ref,
+) {
+  final repo = ref.watch(hourglassRepositoryProvider);
+  return repo.watchWorkspace();
+});
 
 // ==========================================
 // STREAM PROVIDERS REATIVOS EXISTENTES

@@ -15,6 +15,7 @@ import 'package:eas_client/eas_client.dart' as eas;
 
 import '../widgets/email_remote_image.dart';
 
+import '../../picture_bank/picture_entry_model.dart';
 import '../../ticuna/ticuna_providers.dart';
 
 import '../../inbox/exchange_service.dart';
@@ -1697,6 +1698,53 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                       OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFB45309),
+                          side: const BorderSide(color: Color(0xFFB45309)),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 12,
+                          ),
+                        ),
+                        icon: const Icon(
+                          Icons.cleaning_services_outlined,
+                          size: 18,
+                        ),
+                        label: const Text(
+                          'Limpar Residuais (Ticuna/Holder)',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        onPressed: () async {
+                          final db = ref.read(databaseProvider);
+                          final ticunaRepo = ref.read(ticunaRepositoryProvider);
+                          final resTicuna = await ticunaRepo
+                              .purgeBuiltInSeedItems();
+                          final resPics =
+                              await PictureBankManager.purgePlaceholderSeedPictures(
+                                db,
+                              );
+                          ref.invalidate(ticunaWordsStreamProvider);
+                          ref.invalidate(ticunaPhrasesStreamProvider);
+                          ref.invalidate(ticunaTagsStreamProvider);
+                          if (context.mounted) {
+                            final total =
+                                resTicuna.words +
+                                resTicuna.phrases +
+                                resTicuna.tags +
+                                resPics;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  total > 0
+                                      ? 'Removidos e bloqueados na sincronização: ${resTicuna.words} palavras, ${resTicuna.phrases} frases, ${resTicuna.tags} tags e $resPics imagens placeholder.'
+                                      : 'Proteção ativada: itens iniciais Ticuna e gravuras placeholder não voltarão mais.',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
                           foregroundColor: AppTheme.alertRed,
                           side: const BorderSide(color: AppTheme.alertRed),
                           padding: const EdgeInsets.symmetric(
@@ -1745,6 +1793,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 .insertOnConflictUpdate(
                                   AppKvStoreCompanion.insert(
                                     key: 'ticuna_skip_initial_seed',
+                                    value: 'true',
+                                    updatedAt: Value(DateTime.now()),
+                                  ),
+                                );
+                            await db
+                                .into(db.appKvStore)
+                                .insertOnConflictUpdate(
+                                  AppKvStoreCompanion.insert(
+                                    key: 'picture_bank_skip_seed',
                                     value: 'true',
                                     updatedAt: Value(DateTime.now()),
                                   ),

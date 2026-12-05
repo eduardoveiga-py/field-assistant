@@ -225,7 +225,8 @@ class KnowledgeManager {
             (t) =>
                 t.parentNoteId.equals(parentNoteId) &
                 t.deletedAt.isNull() &
-                t.category.like('official_%').not(),
+                t.category.like('official_%').not() &
+                t.category.like('hourglass_%').not(),
           )
           ..orderBy([
             (t) => drift.OrderingTerm(
@@ -474,8 +475,12 @@ class KnowledgeManager {
     if (category != null && category.isNotEmpty && category != 'all') {
       q.where((t) => t.category.equals(category));
     } else {
-      // Categorias internas de documentos oficiais / templates possuem fluxo próprio
-      q.where((t) => t.category.like('official_%').not());
+      // Categorias internas de documentos oficiais / templates / Hourglass possuem fluxo próprio
+      q.where(
+        (t) =>
+            t.category.like('official_%').not() &
+            t.category.like('hourglass_%').not(),
+      );
     }
     if (projectId != null && projectId.isNotEmpty) {
       q.where((t) => t.projectId.equals(projectId));
@@ -739,8 +744,12 @@ class KnowledgeManager {
     if (category != null && category.isNotEmpty && category != 'all') {
       q.where((t) => t.category.equals(category));
     } else {
-      // Categorias internas de documentos oficiais / templates possuem fluxo próprio
-      q.where((t) => t.category.like('official_%').not());
+      // Categorias internas de documentos oficiais / templates / Hourglass possuem fluxo próprio
+      q.where(
+        (t) =>
+            t.category.like('official_%').not() &
+            t.category.like('hourglass_%').not(),
+      );
     }
     if (personId != null && personId.isNotEmpty) {
       q.where((t) => t.personId.equals(personId));
@@ -932,8 +941,12 @@ class KnowledgeManager {
     if (category != null && category.isNotEmpty && category != 'all') {
       q.where((t) => t.category.equals(category));
     } else {
-      // Categorias internas de documentos oficiais / templates possuem fluxo próprio
-      q.where((t) => t.category.like('official_%').not());
+      // Categorias internas de documentos oficiais / templates / Hourglass possuem fluxo próprio
+      q.where(
+        (t) =>
+            t.category.like('official_%').not() &
+            t.category.like('hourglass_%').not(),
+      );
     }
     if (projectId != null && projectId.isNotEmpty) {
       q.where((t) => t.projectId.equals(projectId));
@@ -1132,8 +1145,12 @@ class KnowledgeManager {
     if (category != null && category.isNotEmpty && category != 'all') {
       q.where((t) => t.category.equals(category));
     } else {
-      // Categorias internas de documentos oficiais / templates possuem fluxo próprio
-      q.where((t) => t.category.like('official_%').not());
+      // Categorias internas de documentos oficiais / templates / Hourglass possuem fluxo próprio
+      q.where(
+        (t) =>
+            t.category.like('official_%').not() &
+            t.category.like('hourglass_%').not(),
+      );
     }
     if (areaId != null && areaId.isNotEmpty) {
       q.where((t) => t.areaId.equals(areaId));

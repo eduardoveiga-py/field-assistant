@@ -1,0 +1,1815 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:printing/printing.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../../core/app_logger.dart';
+import '../../../core/app_theme.dart';
+import '../../../official_docs/field_schedule_manager.dart';
+import '../../../official_docs/field_schedule_models.dart';
+import '../../../official_docs/field_schedule_pdf_generator.dart';
+import '../../../official_docs/field_schedule_presets.dart';
+import '../../../reports/binary_file_saver.dart';
+import '../../providers.dart';
+
+/// Workspace integrado dentro de Cartas & Atas para criação, edição,
+/// padronização semanal recorrente, cadastro compacto de territórios e
+/// exportação em PDF (6 estilos visuais) da Programação Mensal de Campo.
+class FieldScheduleWorkspace extends ConsumerStatefulWidget {
+  const FieldScheduleWorkspace({super.key});
+
+  @override
+  ConsumerState<FieldScheduleWorkspace> createState() =>
+      _FieldScheduleWorkspaceState();
+}
+
+class _FieldScheduleWorkspaceState
+    extends ConsumerState<FieldScheduleWorkspace> {
+  final Uuid _uuid = const Uuid();
+  String? _selectedScheduleId;
+  FieldScheduleDocument? _editingSchedule;
+  bool _exporting = false;
+  bool _showPreviewMobile = false;
+  Timer? _autoSaveTimer;
+
+  // Prévia rasterizada opcional do PDF escolhido (atualizada sob demanda)
+  Uint8List? _lastPdfBytes;
+  String? _lastPdfCacheKey;
+
+  final TextEditingController _titleCtrl = TextEditingController();
+  final TextEditingController _headingCtrl = TextEditingController();
+  final TextEditingController _subtitleCtrl = TextEditingController();
+  final TextEditingController _footerCtrl = TextEditingController();
+  bool _suppressCtrlSync = false;
+
+  FieldScheduleManager get _manager => ref.read(fieldScheduleManagerProvider);
+
+  @override
+  void dispose() {
+    _autoSaveTimer?.cancel();
+    _titleCtrl.dispose();
+    _headingCtrl.dispose();
+    _subtitleCtrl.dispose();
+    _footerCtrl.dispose();
+    super.dispose();
+  }
+
+  void _bindSchedule(FieldScheduleDocument doc) {
+    _autoSaveTimer?.cancel();
+    _suppressCtrlSync = true;
+    setState(() {
+      _selectedScheduleId = doc.id;
+      _editingSchedule = doc;
+      _titleCtrl.text = doc.title;
+      _headingCtrl.text = doc.mainHeading;
+      _subtitleCtrl.text = doc.congregationSubtitle;
+      _footerCtrl.text = doc.footerNote;
+      _lastPdfBytes = null;
+      _lastPdfCacheKey = null;
+    });
+    _suppressCtrlSync = false;
+  }
+
+  void _scheduleAutoSave() {
+    if (_suppressCtrlSync || _editingSchedule == null) return;
+    final current = _editingSchedule!.copyWith(
+      title: _titleCtrl.text.trim().isNotEmpty
+          ? _titleCtrl.text.trim()
+          : _editingSchedule!.title,
+      mainHeading: _headingCtrl.text,
+      congregationSubtitle: _subtitleCtrl.text,
+      footerNote: _footerCtrl.text,
+      updatedAt: DateTime.now(),
+    );
+    setState(() {
+      _editingSchedule = current;
+      _lastPdfCacheKey = null;
+    });
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = Timer(const Duration(milliseconds: 500), () async {
+      await _manager.saveSchedule(current);
+    });
+  }
+
+  Future<void> _updateAndSaveSchedule(FieldScheduleDocument next) async {
+    _autoSaveTimer?.cancel();
+    setState(() {
+      _editingSchedule = next;
+      _lastPdfCacheKey = null;
+    });
+    await _manager.saveSchedule(next);
+  }
+
+  Future<void> _openGenerateMonthDialog() async {
+    final now = DateTime.now();
+    final nextMonthDate = DateTime(now.year, now.month + 1, 1);
+    var selMonth = nextMonthDate.month;
+    var selYear = nextMonthDate.year;
+    var selStyle = FieldSchedulePdfStyle.ticunaOfficial.id;
+    var markHolidays = true;
+    var suggestIdleTerritories = false;
+
+    final hgWs = ref.read(hourglassWorkspaceStreamProvider).value;
+    final bundle = await _manager.loadWeeklyTemplate();
+    final defaultSub = hgWs != null && hgWs.congregation.name.trim().isNotEmpty
+        ? hgWs.congregation.name
+        : bundle.congregationSubtitle;
+    final subtitleCtrl = TextEditingController(text: defaultSub);
+
+    try {
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) => AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.auto_awesome, color: AppTheme.primaryBlue),
+                SizedBox(width: 8),
+                Expanded(child: Text('Gerar Programação Mensal de Campo')),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          initialValue: selMonth,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Mês',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: [
+                            for (var m = 1; m <= 12; m++)
+                              DropdownMenuItem(
+                                value: m,
+                                child: Text(
+                                  '$m - ${FieldSchedulePresets.ticunaMonths[m - 1]}',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setDState(() => selMonth = v);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      SizedBox(
+                        width: 118,
+                        child: DropdownButtonFormField<int>(
+                          initialValue: selYear,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Ano',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: [
+                            for (var y = now.year - 1; y <= now.year + 3; y++)
+                              DropdownMenuItem(value: y, child: Text('$y')),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setDState(() => selYear = v);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: selStyle,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Estilo do PDF (6 opções)',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      for (final st in FieldSchedulePdfStyle.values)
+                        DropdownMenuItem(
+                          value: st.id,
+                          child: Text(st.name, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDState(() => selStyle = v);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: subtitleCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Nome / Subtítulo da Congregação',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Detectar feriados e eventos da Agenda'),
+                    subtitle: const Text(
+                      'Destaca automaticamente feriados nacionais e Visita do SC/Assembleias.',
+                    ),
+                    value: markHolidays,
+                    onChanged: (v) => setDState(() => markHolidays = v),
+                  ),
+                  if (hgWs != null && hgWs.territories.isNotEmpty)
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Rodízio automático de territórios (Hourglass)',
+                      ),
+                      subtitle: const Text(
+                        'Preenche saídas de casa em casa priorizando territórios há mais tempo sem trabalhar.',
+                      ),
+                      value: suggestIdleTerritories,
+                      onChanged: (v) =>
+                          setDState(() => suggestIdleTerritories = v),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.calendar_month),
+                label: const Text('Gerar Mês'),
+                onPressed: () => Navigator.pop(dCtx, true),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirmed != true) return;
+
+      final appts = ref.read(appointmentsStreamProvider).value ?? const [];
+      final created = await _manager.generateMonthSchedule(
+        year: selYear,
+        month: selMonth,
+        styleId: selStyle,
+        hourglassWorkspace: hgWs,
+        agendaAppointments: appts,
+        markHolidays: markHolidays,
+        suggestIdleTerritories: suggestIdleTerritories,
+        customCongregationSubtitle: subtitleCtrl.text.trim(),
+      );
+      _bindSchedule(created);
+    } finally {
+      subtitleCtrl.dispose();
+    }
+  }
+
+  Future<void> _duplicateCurrentToNextMonth() async {
+    final cur = _editingSchedule;
+    if (cur == null) return;
+    final targetDate = DateTime(cur.year, cur.month + 1, 1);
+    final appts = ref.read(appointmentsStreamProvider).value ?? const [];
+    final cloned = await _manager.duplicateToMonth(
+      cur,
+      targetYear: targetDate.year,
+      targetMonth: targetDate.month,
+      agendaAppointments: appts,
+    );
+    _bindSchedule(cloned);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Programação clonada para ${cloned.mainHeading} mantendo seus dirigentes e locais!',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _editOrAddRow({FieldScheduleEntry? existing}) async {
+    final schedule = _editingSchedule;
+    if (schedule == null) return;
+
+    final hgWs = ref.read(hourglassWorkspaceStreamProvider).value;
+    final unifiedTerritories = await _manager.loadCompactTerritories(
+      hourglassWorkspace: hgWs,
+    );
+    final bundle = await _manager.loadWeeklyTemplate();
+    if (!mounted) return;
+
+    final baseDate =
+        existing?.parsedDate ?? DateTime(schedule.year, schedule.month, 1);
+    var pickedDate = baseDate;
+    var selectedRegionId = existing?.regionId ?? schedule.regions.first.id;
+    var isSpecial = existing?.isHolidayOrSpecial ?? false;
+
+    final timeCtrl = TextEditingController(text: existing?.time ?? '08:00');
+    final subLabelCtrl = TextEditingController(text: existing?.subLabel ?? '');
+    final actPtCtrl = TextEditingController(
+      text: existing?.activityPt ?? 'Casa em casa',
+    );
+    final actTicCtrl = TextEditingController(
+      text: existing?.activityTicuna ?? 'Ngúpaü̃',
+    );
+    final locPtCtrl = TextEditingController(text: existing?.locationPt ?? '');
+    final locTicCtrl = TextEditingController(
+      text: existing?.locationTicuna ?? '',
+    );
+    final condCtrl = TextEditingController(text: existing?.conductor ?? '');
+    final terCtrl = TextEditingController(text: existing?.territory ?? '');
+    final noteCtrl = TextEditingController(text: existing?.note ?? '');
+    final badgeCtrl = TextEditingController(
+      text: existing?.highlightBadge ?? '',
+    );
+
+    final suggestedConductors = <String>{
+      for (final s in bundle.slots)
+        if (s.conductor.trim().isNotEmpty) s.conductor.trim(),
+      if (hgWs != null) ...hgWs.fieldConductorNames,
+    }.toList()..sort();
+
+    final suggestedLocations = <({String pt, String tic})>[
+      for (final s in bundle.slots)
+        if (s.locationPt.trim().isNotEmpty)
+          (pt: s.locationPt.trim(), tic: s.locationTicuna.trim()),
+    ];
+    final seenLoc = <String>{};
+    final uniqueLocations = suggestedLocations
+        .where((e) => seenLoc.add(e.pt.toLowerCase()))
+        .toList();
+
+    try {
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) => AlertDialog(
+            title: Text(
+              existing == null ? 'Adicionar Saída de Campo' : 'Editar Saída',
+            ),
+            content: SizedBox(
+              width: 560,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.date_range, size: 17),
+                            label: Text(
+                              FieldSchedulePresets.formatDayLabel(pickedDate),
+                            ),
+                            onPressed: () async {
+                              final p = await showDatePicker(
+                                context: dCtx,
+                                initialDate: pickedDate,
+                                firstDate: DateTime(2020),
+                                lastDate: DateTime(2035),
+                              );
+                              if (p != null) setDState(() => pickedDate = p);
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        SizedBox(
+                          width: 110,
+                          child: TextField(
+                            controller: timeCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Horário',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: selectedRegionId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Região / Cor',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            items: [
+                              for (final r in schedule.regions)
+                                DropdownMenuItem(
+                                  value: r.id,
+                                  child: Text(r.name),
+                                ),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) {
+                                setDState(() => selectedRegionId = v);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: actPtCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Atividade (Português)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: actTicCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Atividade (Ticuna)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final preset
+                            in FieldSchedulePresets.commonActivityPresetsPt)
+                          ActionChip(
+                            label: Text(
+                              preset,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              actPtCtrl.text = preset;
+                              final tic = FieldSchedulePresets
+                                  .activityTicunaByPt[preset];
+                              if (tic != null) actTicCtrl.text = tic;
+                              if (preset == 'TPL' &&
+                                  terCtrl.text.trim().isEmpty) {
+                                terCtrl.text = 'TPL';
+                              }
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: locPtCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Local de Saída (Português)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: locTicCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Local (Ticuna)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (uniqueLocations.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final loc in uniqueLocations.take(8))
+                            ActionChip(
+                              label: Text(
+                                loc.pt,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                locPtCtrl.text = loc.pt;
+                                locTicCtrl.text = loc.tic;
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: condCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Dirigente',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: terCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Território (livre ou toque abaixo)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (suggestedConductors.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Dirigentes rápidos:',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final c in suggestedConductors)
+                            ActionChip(
+                              label: Text(
+                                c,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => condCtrl.text = c,
+                            ),
+                        ],
+                      ),
+                    ],
+                    if (unifiedTerritories.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Territórios cadastrados / Hourglass:',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final t in unifiedTerritories.where(
+                            (e) => !e.archived,
+                          ))
+                            ActionChip(
+                              label: Text(
+                                t.lastWorkedIso != null
+                                    ? '${t.code} (${t.lastWorkedIso})'
+                                    : t.code,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                terCtrl.text = t.code;
+                                if (locPtCtrl.text.trim().isEmpty &&
+                                    t.defaultDepartureLocation.isNotEmpty) {
+                                  locPtCtrl.text = t.defaultDepartureLocation;
+                                }
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: subLabelCtrl,
+                            decoration: const InputDecoration(
+                              labelText:
+                                  'Subtítulo do Dia (ex: Feriado, Visita)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: badgeCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Destaque / Badge (ex: Todos Juntos)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: noteCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Nota abaixo do dirigente (ex: junto com a Portuguesa)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Destacar linha (Feriado / Especial)'),
+                      value: isSpecial,
+                      onChanged: (v) => setDState(() => isSpecial = v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dCtx, true),
+                child: const Text('Salvar Linha'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (saved != true) return;
+
+      final region = FieldSchedulePresets.resolveRegion(
+        schedule.regions,
+        selectedRegionId,
+      );
+      final dayIso =
+          '${pickedDate.year}-${pickedDate.month.toString().padLeft(2, '0')}-${pickedDate.day.toString().padLeft(2, '0')}';
+
+      final updatedRow = FieldScheduleEntry(
+        id: existing?.id ?? _uuid.v4(),
+        dateIso: dayIso,
+        dayLabel: FieldSchedulePresets.formatDayLabel(pickedDate),
+        subLabel: subLabelCtrl.text.trim(),
+        time: timeCtrl.text.trim(),
+        regionId: region.id,
+        regionName: region.name,
+        regionColorHex: region.colorHex,
+        activityPt: actPtCtrl.text.trim(),
+        activityTicuna: actTicCtrl.text.trim(),
+        locationPt: locPtCtrl.text.trim(),
+        locationTicuna: locTicCtrl.text.trim(),
+        conductor: condCtrl.text.trim(),
+        territory: terCtrl.text.trim(),
+        note: noteCtrl.text.trim(),
+        highlightBadge: badgeCtrl.text.trim(),
+        isHolidayOrSpecial: isSpecial,
+      );
+
+      final nextEntries = List<FieldScheduleEntry>.from(schedule.entries);
+      if (existing != null) {
+        final idx = nextEntries.indexWhere((e) => e.id == existing.id);
+        if (idx >= 0) {
+          nextEntries[idx] = updatedRow;
+        } else {
+          nextEntries.add(updatedRow);
+        }
+      } else {
+        nextEntries.add(updatedRow);
+      }
+      nextEntries.sort((a, b) {
+        final cmp = a.dateIso.compareTo(b.dateIso);
+        return cmp != 0 ? cmp : a.time.compareTo(b.time);
+      });
+
+      await _updateAndSaveSchedule(schedule.copyWith(entries: nextEntries));
+    } finally {
+      timeCtrl.dispose();
+      subLabelCtrl.dispose();
+      actPtCtrl.dispose();
+      actTicCtrl.dispose();
+      locPtCtrl.dispose();
+      locTicCtrl.dispose();
+      condCtrl.dispose();
+      terCtrl.dispose();
+      noteCtrl.dispose();
+      badgeCtrl.dispose();
+    }
+  }
+
+  Future<void> _openTerritoryRegistryModal() async {
+    final hgWs = ref.read(hourglassWorkspaceStreamProvider).value;
+    var items = await _manager.loadCompactTerritories(hourglassWorkspace: hgWs);
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDState) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.map_outlined, color: AppTheme.primaryBlue),
+              const SizedBox(width: 8),
+              const Expanded(child: Text('Pequeno Cadastro de Territórios')),
+              FilledButton.icon(
+                icon: const Icon(Icons.add, size: 17),
+                label: const Text('Novo'),
+                onPressed: () async {
+                  final edited = await _showCompactTerritoryForm(dCtx);
+                  if (edited != null) {
+                    await _manager.upsertCompactTerritory(edited);
+                    items = await _manager.loadCompactTerritories(
+                      hourglassWorkspace: hgWs,
+                    );
+                    setDState(() {});
+                  }
+                },
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 580,
+            height: 440,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Os territórios salvos aqui aparecem automaticamente nas programações mensais de campo e incorporam territórios importados do Hourglass.',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: ListView.separated(
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, idx) {
+                      final t = items[idx];
+                      return ListTile(
+                        dense: true,
+                        leading: CircleAvatar(
+                          radius: 15,
+                          child: Text(
+                            t.code.isNotEmpty
+                                ? t.code.substring(
+                                    0,
+                                    t.code.length >= 2 ? 2 : 1,
+                                  )
+                                : '#',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                        ),
+                        title: Text(
+                          t.code,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          [
+                            if (t.locality.isNotEmpty) t.locality,
+                            if (t.defaultDepartureLocation.isNotEmpty)
+                              'Saída: ${t.defaultDepartureLocation}',
+                            if (t.lastWorkedIso != null)
+                              'Últ.: ${t.lastWorkedIso}',
+                            if (t.hourglassTerritoryId != null) 'Hourglass',
+                          ].join(' · '),
+                        ),
+                        trailing: Wrap(
+                          spacing: 2,
+                          children: [
+                            IconButton(
+                              tooltip: 'Editar',
+                              icon: const Icon(Icons.edit_outlined, size: 18),
+                              onPressed: () async {
+                                final edited = await _showCompactTerritoryForm(
+                                  dCtx,
+                                  existing: t,
+                                );
+                                if (edited != null) {
+                                  await _manager.upsertCompactTerritory(edited);
+                                  items = await _manager.loadCompactTerritories(
+                                    hourglassWorkspace: hgWs,
+                                  );
+                                  setDState(() {});
+                                }
+                              },
+                            ),
+                            IconButton(
+                              tooltip: 'Excluir',
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                size: 18,
+                                color: Colors.redAccent,
+                              ),
+                              onPressed: () async {
+                                await _manager.deleteCompactTerritory(t.id);
+                                items = await _manager.loadCompactTerritories(
+                                  hourglassWorkspace: hgWs,
+                                );
+                                setDState(() {});
+                              },
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx),
+              child: const Text('Fechar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<CompactTerritoryItem?> _showCompactTerritoryForm(
+    BuildContext context, {
+    CompactTerritoryItem? existing,
+  }) async {
+    final codeCtrl = TextEditingController(text: existing?.code ?? '');
+    final locCtrl = TextEditingController(text: existing?.locality ?? '');
+    final depCtrl = TextEditingController(
+      text: existing?.defaultDepartureLocation ?? '',
+    );
+    final notesCtrl = TextEditingController(text: existing?.notes ?? '');
+    var regionId = existing?.regionId ?? 'cidade';
+
+    try {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) => AlertDialog(
+            title: Text(
+              existing == null ? 'Novo Território' : 'Editar ${existing.code}',
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: codeCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Código / Nome (ex: B04 / B05, SAE-01)',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    initialValue: regionId,
+                    decoration: const InputDecoration(labelText: 'Região'),
+                    items: [
+                      for (final r in FieldSchedulePresets.defaultRegions)
+                        DropdownMenuItem(value: r.id, child: Text(r.name)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDState(() => regionId = v);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: locCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Localidade / Bairro',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: depCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Local de Saída Padrão (opcional)',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: notesCtrl,
+                    decoration: const InputDecoration(labelText: 'Notas'),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dCtx, true),
+                child: const Text('Salvar'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (ok != true || codeCtrl.text.trim().isEmpty) return null;
+      return (existing ?? CompactTerritoryItem(id: _uuid.v4(), code: ''))
+          .copyWith(
+            code: codeCtrl.text.trim(),
+            locality: locCtrl.text.trim(),
+            regionId: regionId,
+            defaultDepartureLocation: depCtrl.text.trim(),
+            notes: notesCtrl.text.trim(),
+          );
+    } finally {
+      codeCtrl.dispose();
+      locCtrl.dispose();
+      depCtrl.dispose();
+      notesCtrl.dispose();
+    }
+  }
+
+  Future<void> _openWeeklyTemplateEditor() async {
+    var bundle = await _manager.loadWeeklyTemplate();
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDState) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.repeat_rounded, color: AppTheme.primaryBlue),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text('Modelo Semanal Recorrente (Base do PDF)'),
+              ),
+              TextButton(
+                onPressed: () async {
+                  bundle = FieldScheduleTemplateBundle.defaults();
+                  await _manager.saveWeeklyTemplate(bundle);
+                  setDState(() {});
+                },
+                child: const Text('Restaurar Padrão PDF'),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 640,
+            height: 460,
+            child: ListView.builder(
+              itemCount: bundle.slots.length,
+              itemBuilder: (_, idx) {
+                final slot = bundle.slots[idx];
+                final dayName = FieldSchedulePresets
+                    .ptWeekdaysShort[(slot.weekday - 1).clamp(0, 6)];
+                return Card(
+                  child: ListTile(
+                    dense: true,
+                    leading: Switch(
+                      value: slot.isActive,
+                      onChanged: (v) async {
+                        final nextSlots = List<FieldScheduleTemplateSlot>.from(
+                          bundle.slots,
+                        );
+                        nextSlots[idx] = slot.copyWith(isActive: v);
+                        bundle = bundle.copyWith(slots: nextSlots);
+                        await _manager.saveWeeklyTemplate(bundle);
+                        setDState(() {});
+                      },
+                    ),
+                    title: Text(
+                      '$dayName · ${slot.time} · ${slot.activityPt}',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    subtitle: Text(
+                      '${slot.locationPt} · Dir.: ${slot.conductor} · Terr.: ${slot.defaultTerritory.isEmpty ? "-" : slot.defaultTerritory}',
+                    ),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      onPressed: () async {
+                        final edited = await _editTemplateSlotDialog(
+                          dCtx,
+                          slot,
+                          bundle.regions,
+                        );
+                        if (edited != null) {
+                          final nextSlots =
+                              List<FieldScheduleTemplateSlot>.from(
+                                bundle.slots,
+                              );
+                          nextSlots[idx] = edited;
+                          bundle = bundle.copyWith(slots: nextSlots);
+                          await _manager.saveWeeklyTemplate(bundle);
+                          setDState(() {});
+                        }
+                      },
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          actions: [
+            FilledButton.icon(
+              icon: const Icon(Icons.add),
+              label: const Text('Nova Regra Semanal'),
+              onPressed: () async {
+                final created = await _editTemplateSlotDialog(
+                  dCtx,
+                  FieldScheduleTemplateSlot(
+                    id: _uuid.v4(),
+                    weekday: DateTime.saturday,
+                    time: '08:00',
+                    regionId: bundle.regions.first.id,
+                    activityPt: 'Casa em casa',
+                    activityTicuna: 'Ngúpaü̃',
+                    locationPt: 'Salão do Reino',
+                    locationTicuna: 'Ngutaque\'epataü̃wa',
+                    conductor: '',
+                  ),
+                  bundle.regions,
+                );
+                if (created != null) {
+                  bundle = bundle.copyWith(slots: [...bundle.slots, created]);
+                  await _manager.saveWeeklyTemplate(bundle);
+                  setDState(() {});
+                }
+              },
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx),
+              child: const Text('Fechar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<FieldScheduleTemplateSlot?> _editTemplateSlotDialog(
+    BuildContext context,
+    FieldScheduleTemplateSlot slot,
+    List<FieldRegionStyle> regions,
+  ) async {
+    var weekday = slot.weekday;
+    var regionId = slot.regionId;
+    final timeCtrl = TextEditingController(text: slot.time);
+    final actPtCtrl = TextEditingController(text: slot.activityPt);
+    final actTicCtrl = TextEditingController(text: slot.activityTicuna);
+    final locPtCtrl = TextEditingController(text: slot.locationPt);
+    final locTicCtrl = TextEditingController(text: slot.locationTicuna);
+    final condCtrl = TextEditingController(text: slot.conductor);
+    final terCtrl = TextEditingController(text: slot.defaultTerritory);
+
+    try {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) => AlertDialog(
+            title: const Text('Editar Regra Recorrente'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<int>(
+                    initialValue: weekday,
+                    decoration: const InputDecoration(
+                      labelText: 'Dia da semana',
+                    ),
+                    items: [
+                      for (var d = 1; d <= 7; d++)
+                        DropdownMenuItem(
+                          value: d,
+                          child: Text(
+                            FieldSchedulePresets.ptWeekdaysShort[d - 1],
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDState(() => weekday = v);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    initialValue: regionId,
+                    decoration: const InputDecoration(labelText: 'Região'),
+                    items: [
+                      for (final r in regions)
+                        DropdownMenuItem(value: r.id, child: Text(r.name)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDState(() => regionId = v);
+                    },
+                  ),
+                  TextField(
+                    controller: timeCtrl,
+                    decoration: const InputDecoration(labelText: 'Horário'),
+                  ),
+                  TextField(
+                    controller: actPtCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Atividade (PT)',
+                    ),
+                  ),
+                  TextField(
+                    controller: actTicCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Atividade (Ticuna)',
+                    ),
+                  ),
+                  TextField(
+                    controller: locPtCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Local Saída (PT)',
+                    ),
+                  ),
+                  TextField(
+                    controller: locTicCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Local Saída (Ticuna)',
+                    ),
+                  ),
+                  TextField(
+                    controller: condCtrl,
+                    decoration: const InputDecoration(labelText: 'Dirigente'),
+                  ),
+                  TextField(
+                    controller: terCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Território Padrão',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dCtx, true),
+                child: const Text('Salvar Regra'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (ok != true) return null;
+      return slot.copyWith(
+        weekday: weekday,
+        regionId: regionId,
+        time: timeCtrl.text.trim(),
+        activityPt: actPtCtrl.text.trim(),
+        activityTicuna: actTicCtrl.text.trim(),
+        locationPt: locPtCtrl.text.trim(),
+        locationTicuna: locTicCtrl.text.trim(),
+        conductor: condCtrl.text.trim(),
+        defaultTerritory: terCtrl.text.trim(),
+      );
+    } finally {
+      timeCtrl.dispose();
+      actPtCtrl.dispose();
+      actTicCtrl.dispose();
+      locPtCtrl.dispose();
+      locTicCtrl.dispose();
+      condCtrl.dispose();
+      terCtrl.dispose();
+    }
+  }
+
+  Future<void> _exportPdf({bool printOrShare = false}) async {
+    final doc = _editingSchedule;
+    if (doc == null || _exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final key = '${doc.id}_${doc.styleId}_${doc.updatedAt.toIso8601String()}';
+      final bytes = (_lastPdfCacheKey == key && _lastPdfBytes != null)
+          ? _lastPdfBytes!
+          : await FieldSchedulePdfGenerator.generatePdfBytes(doc);
+      _lastPdfBytes = bytes;
+      _lastPdfCacheKey = key;
+
+      final safeSlug = doc.title
+          .trim()
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+          .toLowerCase();
+      final fileName =
+          '${safeSlug.isEmpty ? 'programacao_campo' : safeSlug}_${doc.styleId}.pdf';
+
+      if (printOrShare) {
+        await Printing.sharePdf(bytes: bytes, filename: fileName);
+      } else {
+        await BinaryFileSaver.saveBytes(
+          fileName: fileName,
+          bytes: bytes,
+          mimeType: 'application/pdf',
+          dialogTitle: 'Exportar Programação de Campo em PDF',
+        );
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('PDF "$fileName" gerado com sucesso!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.warning('Falha ao exportar PDF da Programação de Campo', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao gerar PDF: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isWide = MediaQuery.of(context).size.width >= 960;
+
+    return Column(
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton.icon(
+                key: const Key('btn_new_field_schedule'),
+                onPressed: _openGenerateMonthDialog,
+                icon: const Icon(Icons.auto_awesome, size: 18),
+                label: const Text('Gerar Mês Automático'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('btn_field_schedule_territories'),
+                onPressed: _openTerritoryRegistryModal,
+                icon: const Icon(Icons.map_outlined, size: 18),
+                label: const Text('Cadastro Territórios'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('btn_field_schedule_template'),
+                onPressed: _openWeeklyTemplateEditor,
+                icon: const Icon(Icons.repeat_rounded, size: 18),
+                label: const Text('Padrão Semanal'),
+              ),
+              if (_editingSchedule != null) ...[
+                OutlinedButton.icon(
+                  onPressed: _duplicateCurrentToNextMonth,
+                  icon: const Icon(Icons.copy_all_outlined, size: 18),
+                  label: const Text('Clonar Próx. Mês'),
+                ),
+                FilledButton.tonalIcon(
+                  key: const Key('btn_field_schedule_export_pdf'),
+                  onPressed: _exporting ? null : () => _exportPdf(),
+                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                  label: Text(_exporting ? 'Gerando...' : 'Exportar PDF'),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: isWide
+              ? Row(
+                  children: [
+                    SizedBox(
+                      width: 260,
+                      child: _buildSchedulesListPane(isDark),
+                    ),
+                    const VerticalDivider(width: 1),
+                    Expanded(
+                      child: _editingSchedule == null
+                          ? _buildEmptyState()
+                          : Row(
+                              children: [
+                                Expanded(
+                                  flex: 6,
+                                  child: _buildScheduleEditorPane(isDark),
+                                ),
+                                const VerticalDivider(width: 1),
+                                Expanded(
+                                  flex: 5,
+                                  child: _buildVisualPreviewPane(isDark),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ],
+                )
+              : (_editingSchedule == null
+                    ? _buildSchedulesListPane(isDark)
+                    : Column(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.arrow_back),
+                                  onPressed: () => setState(() {
+                                    _editingSchedule = null;
+                                    _selectedScheduleId = null;
+                                  }),
+                                ),
+                                Expanded(
+                                  child: SegmentedButton<bool>(
+                                    segments: const [
+                                      ButtonSegment(
+                                        value: false,
+                                        label: Text('Editar'),
+                                      ),
+                                      ButtonSegment(
+                                        value: true,
+                                        label: Text('Estilos & Prévia'),
+                                      ),
+                                    ],
+                                    selected: {_showPreviewMobile},
+                                    onSelectionChanged: (s) => setState(
+                                      () => _showPreviewMobile = s.first,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Divider(height: 1),
+                          Expanded(
+                            child: _showPreviewMobile
+                                ? _buildVisualPreviewPane(isDark)
+                                : _buildScheduleEditorPane(isDark),
+                          ),
+                        ],
+                      )),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmptyState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.calendar_view_month_outlined,
+              size: 56,
+              color: AppTheme.primaryBlue,
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Nenhuma programação selecionada',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Clique em "Gerar Mês Automático" para montar o calendário do mês com o padrão semanal Ticuna/PT, feriados e territórios, e exportar em qualquer dos 6 estilos PDF.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: _openGenerateMonthDialog,
+              icon: const Icon(Icons.auto_awesome),
+              label: const Text('Gerar Primeiro Mês'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSchedulesListPane(bool isDark) {
+    return StreamBuilder<List<FieldScheduleDocument>>(
+      stream: _manager.watchSchedules(),
+      builder: (ctx, snap) {
+        final list = snap.data ?? const [];
+        if (list.isEmpty) return _buildEmptyState();
+        return ListView.separated(
+          padding: const EdgeInsets.all(8),
+          itemCount: list.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 6),
+          itemBuilder: (_, idx) {
+            final s = list[idx];
+            final selected = s.id == _selectedScheduleId;
+            return ListTile(
+              selected: selected,
+              selectedTileColor: AppTheme.primaryBlue.withValues(alpha: 0.12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: BorderSide(
+                  color: selected ? AppTheme.primaryBlue : Colors.grey.shade300,
+                ),
+              ),
+              title: Text(
+                s.mainHeading,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                ),
+              ),
+              subtitle: Text(
+                '${s.entries.length} saídas · ${FieldSchedulePdfStyle.fromId(s.styleId).name}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11),
+              ),
+              trailing: IconButton(
+                tooltip: 'Excluir programação',
+                icon: const Icon(Icons.delete_outline, size: 18),
+                onPressed: () async {
+                  await _manager.deleteSchedule(s.id);
+                  if (_selectedScheduleId == s.id) {
+                    setState(() {
+                      _selectedScheduleId = null;
+                      _editingSchedule = null;
+                    });
+                  }
+                },
+              ),
+              onTap: () => _bindSchedule(s),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildScheduleEditorPane(bool isDark) {
+    final doc = _editingSchedule!;
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: _headingCtrl,
+                  onChanged: (_) => _scheduleAutoSave(),
+                  decoration: const InputDecoration(
+                    labelText: 'Título Principal (ex: TORÜ PURACÜ | DEZẼBRUARÜ 2026 GU)',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _subtitleCtrl,
+                  onChanged: (_) => _scheduleAutoSave(),
+                  decoration: const InputDecoration(
+                    labelText: 'Subtítulo da Congregação',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _footerCtrl,
+                  onChanged: (_) => _scheduleAutoSave(),
+                  decoration: const InputDecoration(
+                    labelText: 'Nota / Rodapé Institucional (opcional)',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            Text(
+              'Saídas Programadas (${doc.entries.length})',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+            ),
+            FilledButton.tonalIcon(
+              key: const Key('btn_add_schedule_row'),
+              onPressed: () => _editOrAddRow(),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Adicionar Saída'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        for (var i = 0; i < doc.entries.length; i++)
+          _buildEditableEntryCard(doc, doc.entries[i], i),
+      ],
+    );
+  }
+
+  Widget _buildEditableEntryCard(
+    FieldScheduleDocument doc,
+    FieldScheduleEntry e,
+    int index,
+  ) {
+    final reg = FieldSchedulePresets.resolveRegion(doc.regions, e.regionId);
+    final hex = e.regionColorHex.replaceFirst('#', '');
+    final colorInt = int.tryParse(hex, radix: 16);
+    final stripeColor = colorInt != null
+        ? Color(0xFF000000 | colorInt)
+        : AppTheme.primaryBlue;
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 7),
+      child: IntrinsicHeight(
+        child: Row(
+          children: [
+            Container(
+              width: 5,
+              decoration: BoxDecoration(
+                color: stripeColor,
+                borderRadius: const BorderRadius.horizontal(
+                  left: Radius.circular(12),
+                ),
+              ),
+            ),
+            Expanded(
+              child: ListTile(
+                dense: true,
+                title: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${e.dayLabel} · ${e.time}',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: stripeColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        reg.name,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: stripeColor,
+                        ),
+                      ),
+                    ),
+                    if (e.isHolidayOrSpecial && e.subLabel.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withValues(alpha: 0.25),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          e.subLabel,
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFFB45309),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                subtitle: Text(
+                  '${e.activityPt} · Saída: ${e.locationPt} · Dir.: ${e.conductor}${e.territory.isNotEmpty ? ' · Terr.: ${e.territory}' : ''}',
+                ),
+                trailing: Wrap(
+                  spacing: 2,
+                  children: [
+                    IconButton(
+                      tooltip: 'Editar saída',
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      onPressed: () => _editOrAddRow(existing: e),
+                    ),
+                    IconButton(
+                      tooltip: 'Excluir saída',
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        size: 18,
+                        color: Colors.redAccent,
+                      ),
+                      onPressed: () async {
+                        final next = List<FieldScheduleEntry>.from(doc.entries)
+                          ..removeAt(index);
+                        await _updateAndSaveSchedule(
+                          doc.copyWith(entries: next),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                onTap: () => _editOrAddRow(existing: e),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVisualPreviewPane(bool isDark) {
+    final doc = _editingSchedule!;
+    final currentStyle = FieldSchedulePdfStyle.fromId(doc.styleId);
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        const Text(
+          'Escolha 1 dos 6 Estilos Visuais para o PDF',
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+        ),
+        const SizedBox(height: 8),
+        for (final style in FieldSchedulePdfStyle.values)
+          Card(
+            margin: const EdgeInsets.only(bottom: 6),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(
+                color: currentStyle.id == style.id
+                    ? AppTheme.primaryBlue
+                    : Colors.grey.shade300,
+              ),
+            ),
+            child: ListTile(
+              dense: true,
+              leading: Icon(
+                currentStyle.id == style.id
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+                color: AppTheme.primaryBlue,
+              ),
+              title: Text(
+                style.name,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              subtitle: Text(
+                style.description,
+                style: const TextStyle(fontSize: 11),
+              ),
+              onTap: () =>
+                  _updateAndSaveSchedule(doc.copyWith(styleId: style.id)),
+            ),
+          ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.icon(
+              onPressed: _exporting ? null : () => _exportPdf(),
+              icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+              label: const Text('Baixar PDF'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _exporting
+                  ? null
+                  : () => _exportPdf(printOrShare: true),
+              icon: const Icon(Icons.share_outlined, size: 18),
+              label: const Text('Compartilhar / Imprimir'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final bytes = await FieldSchedulePdfGenerator.generatePdfBytes(
+                  doc,
+                );
+                if (!mounted) return;
+                setState(() {
+                  _lastPdfBytes = bytes;
+                  _lastPdfCacheKey =
+                      '${doc.id}_${doc.styleId}_${doc.updatedAt.toIso8601String()}';
+                });
+              },
+              icon: const Icon(Icons.refresh, size: 18),
+              label: const Text('Gerar Prévia Real A4'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (_lastPdfBytes != null)
+          FutureBuilder<List<Uint8List>>(
+            future: FieldSchedulePdfGenerator.renderPngPages(
+              _lastPdfBytes!,
+              dpi: 130,
+            ),
+            builder: (ctx, snap) {
+              if (snap.connectionState == ConnectionState.waiting) {
+                return const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: CircularProgressIndicator(),
+                  ),
+                );
+              }
+              final pages = snap.data ?? const [];
+              return Column(
+                children: [
+                  for (var p = 0; p < pages.length; p++)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.grey.shade300),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.08),
+                            blurRadius: 8,
+                          ),
+                        ],
+                      ),
+                      child: Image.memory(pages[p]),
+                    ),
+                ],
+              );
+            },
+          )
+        else
+          Card(
+            color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    doc.mainHeading,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                  Text(
+                    doc.congregationSubtitle,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final r in doc.regions)
+                        Chip(
+                          label: Text(
+                            r.name,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Estilo selecionado: ${currentStyle.name}\nTotal de saídas: ${doc.entries.length}\nToque em "Gerar Prévia Real A4" ou "Baixar PDF".',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}

@@ -238,6 +238,45 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
             icon: const Icon(Icons.label_outline),
             onPressed: () => _showManageTagsModal(context, allTags),
           ),
+          // Botão Remover Pacote Inicial Ticuna (sem voltar mais na sincronização)
+          IconButton(
+            tooltip: 'Remover Itens Iniciais Padrão',
+            icon: const Icon(Icons.cleaning_services_outlined),
+            onPressed: () async {
+              final confirmed = await showDialog<bool>(
+                context: context,
+                builder: (dCtx) => AlertDialog(
+                  title: const Text('Remover Exemplos Iniciais Ticuna?'),
+                  content: const Text(
+                    'Apaga apenas as palavras, frases e tags iniciais padrão (suas palavras e frases personalizadas permanecem intactas) e bloqueia a volta na sincronização.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dCtx, false),
+                      child: const Text('Cancelar'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(dCtx, true),
+                      child: const Text('Remover Iniciais'),
+                    ),
+                  ],
+                ),
+              );
+              if (confirmed != true) return;
+              final res = await ref
+                  .read(ticunaRepositoryProvider)
+                  .purgeBuiltInSeedItems();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      'Removidos ${res.words} palavras, ${res.phrases} frases e ${res.tags} tags iniciais.',
+                    ),
+                  ),
+                );
+              }
+            },
+          ),
         ],
         bottom: TabBar(
           controller: _tabController,

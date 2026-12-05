@@ -88,6 +88,7 @@ class TodayScreen extends ConsumerWidget {
       case AppFeature.knowledge:
       case AppFeature.pictureBank:
       case AppFeature.officialDocuments:
+      case AppFeature.hourglass:
         return 0;
     }
   }

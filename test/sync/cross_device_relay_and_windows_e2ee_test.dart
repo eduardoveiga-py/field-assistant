@@ -13,6 +13,7 @@ import 'package:ministerio_pessoal/core/spellcheck/pt_br_spellcheck_service.dart
 import 'package:ministerio_pessoal/dashboard/student_priority_engine.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
 import 'package:ministerio_pessoal/database/repository.dart';
+import 'package:ministerio_pessoal/hourglass/hourglass_repository.dart';
 import 'package:ministerio_pessoal/inbox/delegated_email_relay_service.dart';
 import 'package:ministerio_pessoal/inbox/email_account_model.dart';
 import 'package:ministerio_pessoal/inbox/email_contacts_manager.dart';
@@ -20,6 +21,7 @@ import 'package:ministerio_pessoal/inbox/email_sync_coordinator.dart';
 import 'package:ministerio_pessoal/inbox/exchange_service.dart';
 import 'package:ministerio_pessoal/inbox/jw_email_service.dart';
 import 'package:ministerio_pessoal/knowledge/reading_bookmark_service.dart';
+import 'package:ministerio_pessoal/official_docs/field_schedule_manager.dart';
 import 'package:ministerio_pessoal/picture_bank/picture_entry_model.dart';
 import 'package:ministerio_pessoal/settings/app_settings_manager.dart';
 import 'package:ministerio_pessoal/sync/crypto/e2ee_service.dart';
@@ -609,6 +611,82 @@ void main() {
           dev2.db.appKvStore,
         )..where((t) => t.key.equals('jw_imap_password'))).getSingleOrNull();
         expect(leakedSecret, isNull);
+      });
+
+      test('Hourglass, Programação de Campo e exclusão definitiva de residuais Ticuna/Holder convergem via E2EE entre aparelhos', () async {
+        final setupDb = AppDatabase.forTesting(NativeDatabase.memory());
+        final setupE2ee = E2eeService(
+          db: setupDb,
+          keyStore: RecoveryKeyStore(),
+          vaultTransportOverride: cloud.vaultFor(owner),
+          recordTransportOverride: cloud.recordsFor(),
+        );
+        final phrase = await setupE2ee.setupNewVault(owner);
+        await setupDb.close();
+        RecoveryKeyStore.resetForTesting();
+
+        final dev1 = await createDevice(restorePhrase: phrase);
+        addTearDown(dev1.sync.dispose);
+        addTearDown(dev1.db.close);
+
+        final dev2 = await createDevice(restorePhrase: phrase);
+        addTearDown(dev2.sync.dispose);
+        addTearDown(dev2.db.close);
+
+        // Dev1 limpa pacote inicial Ticuna + holder images e importa Hourglass + Programação de Campo
+        final tr1 = TicunaRepository(dev1.db);
+        await tr1.getAllWords();
+        await tr1.purgeBuiltInSeedItems();
+        await PictureBankManager.purgePlaceholderSeedPictures(dev1.db);
+
+        final hg1 = HourglassRepository(db: dev1.db);
+        await hg1.importBackupJson(
+          jsonEncode({
+            'congregation': {'id': 77, 'number': 4455, 'name': 'Cong. Sync'},
+            'publishers': [
+              {
+                'id': 1,
+                'firstname': 'João',
+                'lastname': 'Sync',
+                'status': 'Baptized Publisher',
+              },
+            ],
+            'territories': [
+              {
+                'id': 10,
+                'number': 'SYNC-01',
+                'locality': 'Cidade',
+                'disabled': false,
+                'tags': [],
+              },
+            ],
+            'territoryRecords': [],
+            'territoryAddresses': [],
+          }),
+        );
+        final fs1 = FieldScheduleManager(db: dev1.db);
+        await fs1.generateMonthSchedule(year: 2026, month: 12);
+
+        expect((await dev1.sync.sync()).success, isTrue);
+        expect((await dev2.sync.sync()).success, isTrue);
+
+        // Dev2 recebeu Hourglass + Programação de Campo
+        final hg2 = HourglassRepository(db: dev2.db);
+        final ws2 = await hg2.loadWorkspace();
+        expect(ws2.congregation.name, equals('Cong. Sync'));
+        expect(ws2.territories.single.number, equals('SYNC-01'));
+
+        final schedules2 = await FieldScheduleManager(db: dev2.db)
+            .watchSchedules()
+            .first;
+        expect(schedules2.length, equals(1));
+        expect(schedules2.single.mainHeading, contains('DEZẼBRUARÜ 2026'));
+
+        // Mesmo abrindo TicunaRepository e PictureBank em Dev2 após sync, residuais NÃO voltam
+        final tr2 = TicunaRepository(dev2.db);
+        expect(await tr2.getAllWords(), isEmpty);
+        expect(await tr2.getAllPhrases(), isEmpty);
+        expect(await PictureBankManager.loadPictures(dev2.db), isEmpty);
       });
     },
   );

@@ -32,6 +32,7 @@ import 'screens/tasks_screen.dart';
 import 'screens/knowledge_base_screen.dart';
 import 'screens/official_documents_screen.dart';
 import 'screens/picture_bank_screen.dart';
+import 'screens/hourglass_hub_screen.dart';
 
 class MainNavigationShell extends ConsumerStatefulWidget {
   const MainNavigationShell({super.key});
@@ -350,6 +351,8 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         return const PictureBankScreen();
       case AppFeature.officialDocuments:
         return const OfficialDocumentsScreen();
+      case AppFeature.hourglass:
+        return const HourglassHubScreen();
     }
   }
 
@@ -512,6 +515,10 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         return isSelected ? Icons.task_alt : Icons.task_alt_outlined;
       case AppFeature.knowledge:
         return isSelected ? Icons.menu_book : Icons.menu_book_outlined;
+      case AppFeature.hourglass:
+        return isSelected
+            ? Icons.hourglass_bottom
+            : Icons.hourglass_bottom_outlined;
     }
   }
 
@@ -626,6 +633,8 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         return 'Gravuras';
       case AppFeature.officialDocuments:
         return 'Cartas & Atas';
+      case AppFeature.hourglass:
+        return 'Hourglass';
     }
   }
 

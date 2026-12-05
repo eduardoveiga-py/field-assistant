@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../core/app_logger.dart';
 import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
+import '../sync/synced_kv_bridge.dart';
 import 'models/ticuna_models.dart';
 import 'ticuna_unicode_helper.dart';
 
@@ -28,6 +29,50 @@ class TicunaImportResult {
 
 /// Repositório Offline-First de Dicionário, Frases Úteis e Tags em Língua Ticuna
 class TicunaRepository {
+  static const String skipSeedKvKey = 'ticuna_skip_initial_seed';
+  static const String deletedSeedKeysKvKey = 'ticuna_deleted_seed_keys_v1';
+
+  static const Set<String> builtInSeedTagNames = {
+    'ministerio',
+    'saudacoes',
+    'biblia',
+    'deus',
+    'familia',
+    'perguntas',
+    'revisita',
+  };
+
+  static const Set<String> builtInSeedWordLowerTexts = {
+    'taemãẽ',
+    'tamaü',
+    'tupana',
+    'bíblia',
+    'yegorü',
+    'duü̃',
+    'nügũ',
+    'naãnetü',
+    'taü̃',
+    'meã',
+    'ü̃́',
+    'ũma',
+  };
+
+  static const Set<String> builtInSeedPhraseLowerTexts = {
+    'tamaü! ku meã pe\'ĩ?',
+    'tupana ü̃́ meã ngi\'ũ com duü̃.',
+    'yegorü meã ga tupana arü reino.',
+    'bíblia nangü ye\'ẽ salmo 37:29.',
+    'ku nangü ta\'acü bíblia nixũ?',
+    'pa ga tora gu ü̃ duü̃ rü meã gu bíblia arü estudo.',
+    'kawa\'ne nügũ rü taemãẽ.',
+  };
+
+  static String seedWordKey(String word) => 'word:${word.trim().toLowerCase()}';
+  static String seedPhraseKey(String phrase) =>
+      'phrase:${phrase.trim().toLowerCase()}';
+  static String seedTagKey(String tag) =>
+      'tag:${TagNormalizer.normalize(tag).toLowerCase()}';
+
   final AppDatabase db;
   final Uuid _uuid = const Uuid();
 
@@ -255,7 +300,76 @@ class TicunaRepository {
     }
   }
 
+  Future<void> _setSkipInitialSeedLocal() async {
+    await db
+        .into(db.appKvStore)
+        .insertOnConflictUpdate(
+          AppKvStoreCompanion.insert(
+            key: skipSeedKvKey,
+            value: 'true',
+            updatedAt: Value(DateTime.now().toUtc()),
+          ),
+        );
+  }
+
+  Future<Set<String>> _loadDeletedSeedKeys() async {
+    final row = await (db.select(
+      db.appKvStore,
+    )..where((t) => t.key.equals(deletedSeedKeysKvKey))).getSingleOrNull();
+    if (row == null || row.value.trim().isEmpty) return <String>{};
+    try {
+      final decoded = jsonDecode(row.value);
+      if (decoded is List) {
+        return decoded
+            .map((e) => e.toString().trim().toLowerCase())
+            .where((e) => e.isNotEmpty)
+            .toSet();
+      }
+    } catch (_) {}
+    return <String>{};
+  }
+
+  Future<void> _saveDeletedSeedKeysLocal(Set<String> keys) async {
+    final sorted = keys.map((e) => e.trim().toLowerCase()).toSet().toList()
+      ..sort();
+    await db
+        .into(db.appKvStore)
+        .insertOnConflictUpdate(
+          AppKvStoreCompanion.insert(
+            key: deletedSeedKeysKvKey,
+            value: jsonEncode(sorted),
+            updatedAt: Value(DateTime.now().toUtc()),
+          ),
+        );
+  }
+
+  Future<void> _recordDeletedSeedKeyLocal(String key) async {
+    final existing = await _loadDeletedSeedKeys();
+    if (existing.add(key.trim().toLowerCase())) {
+      await _saveDeletedSeedKeysLocal(existing);
+    }
+  }
+
+  Future<void> _removeDeletedSeedKeyLocal(String key) async {
+    final existing = await _loadDeletedSeedKeys();
+    if (existing.remove(key.trim().toLowerCase())) {
+      await _saveDeletedSeedKeysLocal(existing);
+    }
+  }
+
+  Future<void> _publishSkipAndTombstones() async {
+    await SyncedKvBridge.publishKvChange(db, key: skipSeedKvKey, value: 'true');
+    final keys = await _loadDeletedSeedKeys();
+    final sorted = keys.toList()..sort();
+    await SyncedKvBridge.publishKvChange(
+      db,
+      key: deletedSeedKeysKvKey,
+      value: jsonEncode(sorted),
+    );
+  }
+
   Future<void> _seedInitialData() async {
+    final deletedKeys = await _loadDeletedSeedKeys();
     final now = DateTime.now();
 
     // Tags padrão
@@ -269,8 +383,9 @@ class TicunaRepository {
       'revisita',
     ];
     for (final tag in defaultTags) {
-      final tagId = _uuid.v4();
       final norm = TagNormalizer.normalize(tag);
+      if (deletedKeys.contains(seedTagKey(norm))) continue;
+      final tagId = 'seed-ticuna-tag-$norm';
       final isoNow = now.toIso8601String();
       await db.customInsert(
         'INSERT OR IGNORE INTO ticuna_tags (id, name, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?)',
@@ -295,7 +410,7 @@ class TicunaRepository {
     // Vocabulário padrão autêntico Ticuna (Dicionário / Flashcards)
     final defaultWords = [
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-01',
         word: 'Taemãẽ',
         translation: 'Obrigado / Muito obrigado',
         phonetics: 'ta-e-mã-ẽ',
@@ -309,7 +424,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-02',
         word: 'Tamaü',
         translation: 'Olá / Paz / Bom dia',
         phonetics: 'ta-ma-ü',
@@ -323,7 +438,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-03',
         word: 'Tupana',
         translation: 'Deus / Jeová',
         phonetics: 'tu-pa-na',
@@ -337,7 +452,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-04',
         word: 'Bíblia',
         translation: 'Bíblia / Livro Sagrado',
         phonetics: 'bí-bli-a',
@@ -351,7 +466,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-05',
         word: 'Yegorü',
         translation: 'Boas novas / Mensagem boa',
         phonetics: 'ye-go-rü',
@@ -365,7 +480,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-06',
         word: 'Duü̃',
         translation: 'Pessoa / Pessoas / Gente',
         phonetics: 'du-ü̃ [nasal]',
@@ -378,7 +493,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-07',
         word: 'Nügũ',
         translation: 'Irmão / Amigo',
         phonetics: 'nü-gũ',
@@ -391,7 +506,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-08',
         word: 'Naãnetü',
         translation: 'Coração / Mente sincera',
         phonetics: 'na-ã-ne-tü',
@@ -404,7 +519,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-09',
         word: 'Taü̃',
         translation: 'Palavra / Mensagem / Voz',
         phonetics: 'ta-ü̃',
@@ -417,7 +532,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-10',
         word: 'Meã',
         translation: 'Bom / Bem / Paz',
         phonetics: 'me-ã',
@@ -430,7 +545,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-11',
         word: 'Ü̃́',
         translation: 'Ele / Ela / Aquele(a)',
         phonetics: 'ü̃́ [tom alto]',
@@ -443,7 +558,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaWord(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-word-12',
         word: 'Ũma',
         translation: 'Não / Não há',
         phonetics: 'ũ-ma',
@@ -458,13 +573,14 @@ class TicunaRepository {
     ];
 
     for (final w in defaultWords) {
+      if (deletedKeys.contains(seedWordKey(w.word))) continue;
       await _insertWordDirect(w);
     }
 
     // Frases úteis padrão para o ministério
     final defaultPhrases = [
       TicunaPhrase(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-phrase-01',
         phrase: 'Tamaü! Ku meã pe\'ĩ?',
         translation: 'Olá! Você está bem?',
         category: 'Saudação & Conversa',
@@ -476,7 +592,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaPhrase(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-phrase-02',
         phrase: 'Tupana ü̃́ meã ngi\'ũ com duü̃.',
         translation: 'Deus quer o bem de todas as pessoas.',
         category: 'Ministério de Casa em Casa',
@@ -488,7 +604,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaPhrase(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-phrase-03',
         phrase: 'Yegorü meã ga Tupana arü Reino.',
         translation: 'Boas novas sobre o Reino de Deus.',
         category: 'Ministério de Casa em Casa',
@@ -500,7 +616,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaPhrase(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-phrase-04',
         phrase: 'Bíblia nangü ye\'ẽ Salmo 37:29.',
         translation: 'A Bíblia diz isso no Salmo 37:29.',
         category: 'Leitura Bíblica',
@@ -512,7 +628,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaPhrase(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-phrase-05',
         phrase: 'Ku nangü ta\'acü Bíblia nixũ?',
         translation: 'O que você acha sobre a Bíblia?',
         category: 'Perguntas de Ponto de Vista',
@@ -524,7 +640,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaPhrase(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-phrase-06',
         phrase: 'Pa ga tora gu ü̃ duü̃ rü meã gu Bíblia arü estudo.',
         translation:
             'Gostaríamos de conversar sobre um estudo bíblico gratuito.',
@@ -536,7 +652,7 @@ class TicunaRepository {
         updatedAt: now,
       ),
       TicunaPhrase(
-        id: _uuid.v4(),
+        id: 'seed-ticuna-phrase-07',
         phrase: 'Kawa\'ne nügũ rü taemãẽ.',
         translation: 'Até logo e muito obrigado, meu irmão!',
         category: 'Saudação & Conversa',
@@ -550,8 +666,12 @@ class TicunaRepository {
     ];
 
     for (final p in defaultPhrases) {
+      if (deletedKeys.contains(seedPhraseKey(p.phrase))) continue;
       await _insertPhraseDirect(p);
     }
+
+    // Marca seed concluído localmente para impedir re-semeadura caso o usuário apague depois.
+    await _setSkipInitialSeedLocal();
   }
 
   void _refreshAll() {
@@ -700,6 +820,7 @@ class TicunaRepository {
     );
 
     await db.transaction(() async {
+      await _removeDeletedSeedKeyLocal(seedWordKey(item.word));
       await _insertWordDirect(item);
       await _enqueueSync('ticuna_words', item.id, 'INSERT', item.toMap());
     });
@@ -800,6 +921,18 @@ class TicunaRepository {
   Future<void> deleteWord(String id) async {
     await _initTables();
     await db.transaction(() async {
+      final existing = await db
+          .customSelect(
+            'SELECT id, word FROM ticuna_words WHERE id = ? LIMIT 1',
+            variables: [Variable.withString(id)],
+          )
+          .getSingleOrNull();
+      await _setSkipInitialSeedLocal();
+      final wordText = existing?.data['word']?.toString().trim() ?? '';
+      if (wordText.isNotEmpty &&
+          builtInSeedWordLowerTexts.contains(wordText.toLowerCase())) {
+        await _recordDeletedSeedKeyLocal(seedWordKey(wordText));
+      }
       await db.customUpdate(
         'DELETE FROM ticuna_words WHERE id = ?',
         variables: [Variable.withString(id)],
@@ -1022,6 +1155,7 @@ class TicunaRepository {
     );
 
     await db.transaction(() async {
+      await _removeDeletedSeedKeyLocal(seedPhraseKey(item.phrase));
       await _insertPhraseDirect(item);
       await _enqueueSync('ticuna_phrases', item.id, 'INSERT', item.toMap());
     });
@@ -1140,6 +1274,18 @@ class TicunaRepository {
   Future<void> deletePhrase(String id) async {
     await _initTables();
     await db.transaction(() async {
+      final existing = await db
+          .customSelect(
+            'SELECT id, phrase FROM ticuna_phrases WHERE id = ? LIMIT 1',
+            variables: [Variable.withString(id)],
+          )
+          .getSingleOrNull();
+      await _setSkipInitialSeedLocal();
+      final phraseText = existing?.data['phrase']?.toString().trim() ?? '';
+      if (phraseText.isNotEmpty &&
+          builtInSeedPhraseLowerTexts.contains(phraseText.toLowerCase())) {
+        await _recordDeletedSeedKeyLocal(seedPhraseKey(phraseText));
+      }
       await db.customUpdate(
         'DELETE FROM ticuna_phrases WHERE id = ?',
         variables: [Variable.withString(id)],
@@ -1211,6 +1357,7 @@ class TicunaRepository {
     if (trimmed.isEmpty) {
       throw ArgumentError('Informe uma tag válida.');
     }
+    await _removeDeletedSeedKeyLocal(seedTagKey(trimmed));
     final now = DateTime.now().toUtc();
     final isoNow = now.toIso8601String();
     final existingRows = await db
@@ -1276,6 +1423,7 @@ class TicunaRepository {
 
   Future<void> deleteTag(String id) async {
     await _initTables();
+    await _setSkipInitialSeedLocal();
     final existingRows = await db
         .customSelect(
           'SELECT * FROM ticuna_tags WHERE id = ? LIMIT 1',
@@ -1287,6 +1435,10 @@ class TicunaRepository {
     final isoNow = now.toIso8601String();
     if (existingRows.isNotEmpty) {
       final rowData = existingRows.first.data;
+      final tagName = rowData['name']?.toString().trim().toLowerCase() ?? '';
+      if (builtInSeedTagNames.contains(tagName)) {
+        await _recordDeletedSeedKeyLocal(seedTagKey(tagName));
+      }
       final nextRev = ((rowData['revision'] as num?)?.toInt() ?? 1) + 1;
       await db.customUpdate(
         'UPDATE ticuna_tags SET deleted_at = ?, updated_at = ?, revision = ? WHERE id = ?',
@@ -1376,6 +1528,7 @@ class TicunaRepository {
       final data = TicunaExportData.fromJson(jsonString);
 
       if (replace) {
+        await _setSkipInitialSeedLocal();
         await db.customUpdate('DELETE FROM ticuna_words');
         await db.customUpdate('DELETE FROM ticuna_phrases');
         await db.customUpdate('DELETE FROM ticuna_tags');
@@ -1498,6 +1651,7 @@ class TicunaRepository {
       }
 
       if (replace) {
+        await _setSkipInitialSeedLocal();
         if (type == TicunaEntryType.word) {
           await db.customUpdate('DELETE FROM ticuna_words');
         } else {
@@ -1652,6 +1806,94 @@ class TicunaRepository {
     }
 
     return records;
+  }
+
+  /// Remove definitivamente todas as palavras, frases e tags do pacote inicial
+  /// padrão de Ticuna (inclusive cópias duplicadas com UUIDs antigos) e grava
+  /// tombstones sincronizáveis via E2EE para nunca ressuscitarem em outros aparelhos.
+  Future<({int words, int phrases, int tags})> purgeBuiltInSeedItems() async {
+    await _initTables();
+    var removedWords = 0;
+    var removedPhrases = 0;
+    var removedTags = 0;
+
+    final allWords = await getAllWords();
+    final allPhrases = await getAllPhrases();
+    final allTags = await getAllTags();
+
+    final deletedKeys = await _loadDeletedSeedKeys();
+    for (final w in builtInSeedWordLowerTexts) {
+      deletedKeys.add(seedWordKey(w));
+    }
+    for (final p in builtInSeedPhraseLowerTexts) {
+      deletedKeys.add(seedPhraseKey(p));
+    }
+    for (final t in builtInSeedTagNames) {
+      deletedKeys.add(seedTagKey(t));
+    }
+
+    await db.transaction(() async {
+      await _setSkipInitialSeedLocal();
+      await _saveDeletedSeedKeysLocal(deletedKeys);
+
+      for (final w in allWords) {
+        final isSeed =
+            w.id.startsWith('seed-ticuna-word-') ||
+            builtInSeedWordLowerTexts.contains(w.word.trim().toLowerCase());
+        if (!isSeed) continue;
+        await db.customUpdate(
+          'DELETE FROM ticuna_words WHERE id = ?',
+          variables: [Variable.withString(w.id)],
+        );
+        await _enqueueSync('ticuna_words', w.id, 'DELETE', {'id': w.id});
+        removedWords++;
+      }
+
+      for (final p in allPhrases) {
+        final isSeed =
+            p.id.startsWith('seed-ticuna-phrase-') ||
+            builtInSeedPhraseLowerTexts.contains(p.phrase.trim().toLowerCase());
+        if (!isSeed) continue;
+        await db.customUpdate(
+          'DELETE FROM ticuna_phrases WHERE id = ?',
+          variables: [Variable.withString(p.id)],
+        );
+        await _enqueueSync('ticuna_phrases', p.id, 'DELETE', {'id': p.id});
+        removedPhrases++;
+      }
+
+      final now = DateTime.now().toUtc();
+      final deletedAtMs = now.millisecondsSinceEpoch ~/ 1000;
+      final isoNow = now.toIso8601String();
+      for (final tag in allTags) {
+        final normName = tag.name.trim().toLowerCase();
+        final isSeed =
+            tag.id.startsWith('seed-ticuna-tag-') ||
+            builtInSeedTagNames.contains(normName);
+        if (!isSeed) continue;
+        await db.customUpdate(
+          'UPDATE ticuna_tags SET deleted_at = ?, updated_at = ?, revision = revision + 1 WHERE id = ?',
+          variables: [
+            Variable.withInt(deletedAtMs),
+            Variable.withString(isoNow),
+            Variable.withString(tag.id),
+          ],
+        );
+        await _enqueueSync('ticuna_tags', tag.id, 'DELETE', {
+          'id': tag.id,
+          'name': tag.name,
+          'created_at': tag.createdAt.toUtc().toIso8601String(),
+          'updated_at': isoNow,
+          'deleted_at': isoNow,
+          'revision': 2,
+        });
+        removedTags++;
+      }
+    });
+
+    await _publishSkipAndTombstones();
+    _refreshAll();
+    return (words: removedWords, phrases: removedPhrases, tags: removedTags);
   }
 
   void clearStreamsOnReset() {

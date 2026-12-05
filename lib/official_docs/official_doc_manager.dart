@@ -32,7 +32,8 @@ class OfficialDocManager {
     return category == categoryDoc ||
         category == categoryTemplate ||
         category == categoryBundle ||
-        category.startsWith('official_');
+        category.startsWith('official_') ||
+        category.startsWith('hourglass_');
   }
 
   // ===========================================================================

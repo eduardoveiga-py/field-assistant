@@ -28,6 +28,10 @@ class SyncedKvBridge {
 
   static const Set<String> _exactSyncableKeys = {
     'picture_bank_entries_v1',
+    'picture_bank_skip_seed',
+    'picture_bank_deleted_ids_v1',
+    'ticuna_skip_initial_seed',
+    'ticuna_deleted_seed_keys_v1',
     'email_contacts_registry',
     'spellcheck_custom_dict_v1',
     'reading_bookmarks_v1',
@@ -240,6 +244,41 @@ class SyncedKvBridge {
     final remoteIsNewer =
         localUpdated == null || !remoteUpdatedAt.toUtc().isBefore(localUpdated);
 
+    final deletedPictureIds = await _readDeletedSet(
+      db,
+      'picture_bank_deleted_ids_v1',
+    );
+    if (key == 'picture_bank_entries_v1') {
+      final filteredRemote = _filterPictureBankList(
+        remoteValueJson,
+        deletedPictureIds,
+      );
+      final filteredLocal = localValue == null
+          ? null
+          : _filterPictureBankList(localValue, deletedPictureIds);
+      final mergedRaw = _mergeDomainValue(
+        key: key,
+        localValue: filteredLocal,
+        remoteValue: filteredRemote,
+        preferRemote: remoteIsNewer,
+      );
+      final cleanedMerged = _filterPictureBankList(
+        mergedRaw,
+        deletedPictureIds,
+      );
+      await _persistMergedKv(
+        db,
+        key: key,
+        mergedValue: cleanedMerged,
+        remoteUpdatedAt: remoteUpdatedAt,
+        localUpdated: localUpdated,
+        remoteRevision: remoteRevision,
+        localSynced: localSynced,
+        now: now,
+      );
+      return;
+    }
+
     final mergedValue = _mergeDomainValue(
       key: key,
       localValue: localValue,
@@ -247,6 +286,32 @@ class SyncedKvBridge {
       preferRemote: remoteIsNewer,
     );
 
+    await _persistMergedKv(
+      db,
+      key: key,
+      mergedValue: mergedValue,
+      remoteUpdatedAt: remoteUpdatedAt,
+      localUpdated: localUpdated,
+      remoteRevision: remoteRevision,
+      localSynced: localSynced,
+      now: now,
+    );
+
+    if (key == 'picture_bank_deleted_ids_v1') {
+      await _pruneLocalPictureBankWithTombstones(db, mergedValue);
+    }
+  }
+
+  static Future<void> _persistMergedKv(
+    AppDatabase db, {
+    required String key,
+    required String mergedValue,
+    required DateTime remoteUpdatedAt,
+    required DateTime? localUpdated,
+    required int remoteRevision,
+    required SyncedKvEntry? localSynced,
+    required DateTime now,
+  }) async {
     final effectiveUpdatedAt =
         localUpdated != null && localUpdated.isAfter(remoteUpdatedAt.toUtc())
         ? localUpdated
@@ -279,6 +344,67 @@ class SyncedKvBridge {
     _notifyKeyApplied(key);
   }
 
+  static Future<Set<String>> _readDeletedSet(AppDatabase db, String key) async {
+    try {
+      final row = await (db.select(
+        db.appKvStore,
+      )..where((t) => t.key.equals(key))).getSingleOrNull();
+      if (row == null || row.value.trim().isEmpty) return <String>{};
+      return _decodeStringList(row.value).map((e) => e.trim()).toSet();
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  static bool _isPlaceholderSeedPicture(Map<String, dynamic> item) {
+    final id = item['id']?.toString() ?? '';
+    final imageData = item['imageData']?.toString().trim() ?? '';
+    return id.startsWith('seed_pic_') &&
+        imageData.startsWith('assets/images/placeholder_');
+  }
+
+  static String _filterPictureBankList(String rawJson, Set<String> deletedIds) {
+    try {
+      final list = _decodeMapList(rawJson);
+      final filtered = list.where((item) {
+        final id = item['id']?.toString() ?? '';
+        if (id.isEmpty) return true;
+        if (deletedIds.contains(id)) return false;
+        if (_isPlaceholderSeedPicture(item)) return false;
+        return true;
+      }).toList();
+      return jsonEncode(filtered);
+    } catch (_) {
+      return rawJson;
+    }
+  }
+
+  static Future<void> _pruneLocalPictureBankWithTombstones(
+    AppDatabase db,
+    String deletedIdsJson,
+  ) async {
+    final deletedIds = _decodeStringList(deletedIdsJson)
+        .map((e) => e.trim())
+        .toSet();
+    if (deletedIds.isEmpty) return;
+    final row = await (db.select(
+      db.appKvStore,
+    )..where((t) => t.key.equals('picture_bank_entries_v1'))).getSingleOrNull();
+    if (row == null || row.value.trim().isEmpty) return;
+    final pruned = _filterPictureBankList(row.value, deletedIds);
+    if (pruned == row.value) return;
+    await db
+        .into(db.appKvStore)
+        .insertOnConflictUpdate(
+          AppKvStoreCompanion.insert(
+            key: 'picture_bank_entries_v1',
+            value: pruned,
+            updatedAt: drift.Value(DateTime.now().toUtc()),
+          ),
+        );
+    _notifyKeyApplied('picture_bank_entries_v1');
+  }
+
   static void _notifyKeyApplied(String key) {
     if (!_remoteAppliedController.isClosed) {
       _remoteAppliedController.add(key);
@@ -297,6 +423,24 @@ class SyncedKvBridge {
     if (localValue == remoteValue) return remoteValue;
 
     try {
+      if (key == 'ticuna_skip_initial_seed' ||
+          key == 'picture_bank_skip_seed') {
+        if (localValue.trim() == 'true' || remoteValue.trim() == 'true') {
+          return 'true';
+        }
+        return 'false';
+      }
+
+      if (key == 'ticuna_deleted_seed_keys_v1' ||
+          key == 'picture_bank_deleted_ids_v1') {
+        final localList = _decodeStringList(localValue);
+        final remoteList = _decodeStringList(remoteValue);
+        final merged = <String>{...localList, ...remoteList}
+          ..removeWhere((s) => s.trim().isEmpty);
+        final sorted = merged.map((s) => s.trim()).toList()..sort();
+        return jsonEncode(sorted);
+      }
+
       if (key == 'spellcheck_custom_dict_v1') {
         final localList = _decodeStringList(localValue);
         final remoteList = _decodeStringList(remoteValue);
