@@ -9,6 +9,7 @@ import '../core/i18n/app_locale_strings.dart';
 import '../appointments/calendar_provider.dart';
 import '../appointments/calendar_sync_coordinator.dart';
 import '../database/app_database.dart';
+import '../inbox/delegated_email_relay_service.dart';
 import '../navigation/app_navigation_controller.dart';
 import '../sync/platform_sync_triggers.dart';
 import '../sync/supabase_sync_service.dart';
@@ -88,11 +89,15 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
     WidgetsBinding.instance.addPostFrameCallback((_) => _autoSync());
   }
 
+  bool _forceRealtimeReconnectNextSync = false;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _autoPushPausedOnStall = false;
-      _scheduleSync(delay: const Duration(milliseconds: 800));
+      _forceRealtimeReconnectNextSync = true;
+      ref.read(e2eeStatusEpochProvider.notifier).bump();
+      _scheduleSync(delay: const Duration(milliseconds: 900));
     }
   }
 
@@ -154,7 +159,22 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       if (!guard.isAllowed) return;
       if (!mounted) return;
       final syncService = ref.read(supabaseSyncServiceProvider);
+      await syncService.ensureFreshSession();
+      final forceReconnect = _forceRealtimeReconnectNextSync;
+      _forceRealtimeReconnectNextSync = false;
+      syncService.onRemoteTablesApplied ??= (appliedTables) async {
+        if (!mounted) return;
+        if (appliedTables.contains('email_remote_actions') ||
+            appliedTables.contains('inbox_entries')) {
+          final res = await DelegatedEmailRelayService(repo.db)
+              .processPendingRelayActions();
+          if (res.didMutate && mounted) {
+            _scheduleSync(delay: const Duration(milliseconds: 250));
+          }
+        }
+      };
       await syncService.ensureRealtimeStarted(
+        forceReconnect: forceReconnect,
         onRemoteActivity: () {
           if (mounted) {
             _autoPushPausedOnStall = false;
@@ -164,6 +184,11 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       );
       if (!mounted) return;
       final syncResult = await syncService.sync();
+      final relayResult = await DelegatedEmailRelayService(repo.db)
+          .processPendingRelayActions();
+      if (relayResult.didMutate && mounted) {
+        await syncService.sync();
+      }
       final currentCounts = await repo.getPendingSyncOperations();
       if (currentCounts.isNotEmpty &&
           syncResult.successCount == 0 &&

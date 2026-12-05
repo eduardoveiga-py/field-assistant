@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
 import 'highlight_text_helper.dart';
 
 /// Controlador de barra flutuante estilo JW Library para sublinhado/marcação.
-/// Exibe automaticamente uma pílula escura com os 6 círculos coloridos e botão
-/// "Remover marcação" assim que o usuário seleciona uma palavra ou frase.
+/// Exibe automaticamente uma pílula escura com os 6 círculos coloridos, botão
+/// de copiar e botão "Remover marcação" assim que o usuário seleciona uma palavra ou frase.
 class JwHighlightFloatingController {
   OverlayEntry? _entry;
   bool _disposed = false;
@@ -15,6 +16,9 @@ class JwHighlightFloatingController {
   GlobalKey? _activeAnchorKey;
   String _activeKeyPrefix = 'inline';
   ValueChanged<String?>? _onPickColor;
+  String? _selectedText;
+  VoidCallback? _onCopy;
+  ScaffoldMessengerState? _messenger;
 
   void recordPointerDown(Offset globalPosition) {
     _lastPointerDownGlobal = globalPosition;
@@ -33,11 +37,16 @@ class JwHighlightFloatingController {
     required BuildContext context,
     required String keyPrefix,
     required ValueChanged<String?> onPickColor,
+    String? selectedText,
+    VoidCallback? onCopy,
     GlobalKey? anchorKey,
   }) {
     if (_disposed || !context.mounted) return;
     _activeKeyPrefix = keyPrefix;
     _onPickColor = onPickColor;
+    _selectedText = selectedText;
+    _onCopy = onCopy;
+    _messenger = ScaffoldMessenger.maybeOf(context);
     _activeAnchorKey = anchorKey;
 
     if (_entry != null) {
@@ -96,7 +105,9 @@ class JwHighlightFloatingController {
     final media = MediaQuery.of(context);
     final screenW = media.size.width;
     final screenH = media.size.height;
-    const pillWidth = 264.0;
+    final showCopy =
+        _onCopy != null || (_selectedText != null && _selectedText!.isNotEmpty);
+    final pillWidth = showCopy ? 304.0 : 264.0;
     const pillHeight = 46.0;
 
     double targetCenterX = screenW / 2;
@@ -225,6 +236,50 @@ class JwHighlightFloatingController {
                   ),
                 ),
               ),
+              if (showCopy) ...[
+                Container(
+                  width: 1,
+                  height: 20,
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  color: Colors.white.withValues(alpha: 0.16),
+                ),
+                Tooltip(
+                  message: 'Copiar texto selecionado',
+                  child: InkWell(
+                    key: Key('btn_${_activeKeyPrefix}_hl_copy'),
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () {
+                      final copyCb = _onCopy;
+                      final txt = _selectedText;
+                      final messenger = _messenger;
+                      hide();
+                      if (copyCb != null) {
+                        copyCb();
+                      } else if (txt != null && txt.isNotEmpty) {
+                        Clipboard.setData(ClipboardData(text: txt));
+                        if (messenger != null && messenger.mounted) {
+                          messenger
+                            ..hideCurrentSnackBar()
+                            ..showSnackBar(
+                              const SnackBar(
+                                content: Text('Texto copiado.'),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+                        }
+                      }
+                    },
+                    child: const Padding(
+                      padding: EdgeInsets.all(5),
+                      child: Icon(
+                        Icons.content_copy_rounded,
+                        size: 17,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

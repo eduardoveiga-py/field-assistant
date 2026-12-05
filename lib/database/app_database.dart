@@ -48,6 +48,8 @@ part 'app_database.g.dart';
     EmailAccounts,
     KnowledgeAreas,
     KnowledgeLinks,
+    EmailRemoteActions,
+    SyncedKvEntries,
   ],
 )
 class AppDatabase extends _$AppDatabase {
@@ -56,7 +58,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.e);
 
   @override
-  int get schemaVersion => 10;
+  int get schemaVersion => 11;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -160,10 +162,18 @@ class AppDatabase extends _$AppDatabase {
         await _ensureKnowledgeAreasCoverJsonColumn();
         await TagNormalizationService.normalizeAllStoredTags(this, force: true);
       }
+      if (from < 11) {
+        // Migração incremental da versão 10 para a versão 11:
+        // - Colunas de série recorrente e blocos de horário em appointments
+        // - Tabelas de relay E2EE entre dispositivos (email_remote_actions, synced_kv_entries)
+        // - Colunas de soft-delete/revisão em app_languages e ticuna_tags
+        await _ensureV11SchemaColumnsAndTables(m);
+      }
     },
     beforeOpen: (details) async {
       await _ensureAppKvStoreUpdatedAt();
       await _ensureKnowledgeAreasCoverJsonColumn();
+      await _ensureV11SchemaColumnsAndTables(null);
       await _ensurePerformanceIndexes();
       await _seedDefaultLanguage();
       if (!details.wasCreated) {
@@ -171,6 +181,71 @@ class AppDatabase extends _$AppDatabase {
       }
     },
   );
+
+  Future<void> _ensureV11SchemaColumnsAndTables(Migrator? m) async {
+    Future<void> ensureCols(
+      String tableName,
+      List<(String col, String sqlTypeAndDefault)> defs,
+    ) async {
+      final exists = await customSelect(
+        "SELECT count(*) as count FROM sqlite_master WHERE type='table' AND name=?",
+        variables: [Variable.withString(tableName)],
+      ).getSingle();
+      if (exists.read<int>('count') == 0) return;
+      final cols = await customSelect('PRAGMA table_info($tableName)').get();
+      final colNames = cols.map((c) => c.read<String>('name')).toSet();
+      for (final (col, ddl) in defs) {
+        if (!colNames.contains(col)) {
+          await customStatement('ALTER TABLE $tableName ADD COLUMN $col $ddl;');
+        }
+      }
+    }
+
+    await ensureCols('appointments', const [
+      ('recurrence_series_id', 'TEXT'),
+      ('recurrence_rule', 'TEXT'),
+      ('parent_block_id', 'TEXT'),
+      ('block_category', 'TEXT'),
+    ]);
+    await ensureCols('app_languages', const [
+      ('deleted_at', 'INTEGER'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('ticuna_tags', const [
+      ('updated_at', 'TEXT'),
+      ('deleted_at', 'INTEGER'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('student_manual_order', const [
+      ('updated_at', 'INTEGER'),
+      ('deleted_at', 'INTEGER'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+
+    if (m != null) {
+      await _createTableIfNotExists(m, emailRemoteActions);
+      await _createTableIfNotExists(m, syncedKvEntries);
+    } else {
+      final mFallback = createMigrator();
+      await _createTableIfNotExists(mFallback, emailRemoteActions);
+      await _createTableIfNotExists(mFallback, syncedKvEntries);
+    }
+
+    final apptsExists = await customSelect(
+      "SELECT count(*) as count FROM sqlite_master WHERE type='table' AND name='appointments'",
+    ).getSingle();
+    if (apptsExists.read<int>('count') > 0) {
+      await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_appointments_series_id ON appointments(recurrence_series_id);',
+      );
+      await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_appointments_parent_block_id ON appointments(parent_block_id);',
+      );
+    }
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_email_remote_actions_status ON email_remote_actions(status, created_at);',
+    );
+  }
 
   Future<void> _ensureKnowledgeAreasCoverJsonColumn() async {
     final exists = await customSelect(

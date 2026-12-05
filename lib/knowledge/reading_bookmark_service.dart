@@ -4,6 +4,7 @@ import 'package:drift/drift.dart' as drift show Value;
 
 import '../core/app_logger.dart';
 import '../database/app_database.dart';
+import '../sync/synced_kv_bridge.dart';
 import 'note_cover_config.dart';
 
 /// Marcador de posição de leitura ("onde parei") salvo offline em [AppKvStore]
@@ -155,23 +156,32 @@ class ReadingBookmarkService {
   }) async {
     final all = await loadAll(db);
     all[entry.itemId] = entry;
-    await db
-        .into(db.appKvStore)
-        .insertOnConflictUpdate(
-          AppKvStoreCompanion.insert(
-            key: kvKey,
-            value: jsonEncode({
-              for (final e in all.entries) e.key: e.value.toJson(),
-            }),
-            updatedAt: drift.Value(DateTime.now().toUtc()),
-          ),
-        );
+    await _persistAllBookmarks(db, all);
 
     if (syncNoteProperty && entry.itemId.startsWith('note:')) {
       final noteId = entry.itemId.substring(5);
       await _syncNoteBookmarkProperty(db, noteId, entry);
     }
     return entry;
+  }
+
+  static Future<void> _persistAllBookmarks(
+    AppDatabase db,
+    Map<String, ReadingBookmarkEntry> all,
+  ) async {
+    final encoded = jsonEncode({
+      for (final e in all.entries) e.key: e.value.toJson(),
+    });
+    await db
+        .into(db.appKvStore)
+        .insertOnConflictUpdate(
+          AppKvStoreCompanion.insert(
+            key: kvKey,
+            value: encoded,
+            updatedAt: drift.Value(DateTime.now().toUtc()),
+          ),
+        );
+    await SyncedKvBridge.publishKvChange(db, key: kvKey, value: encoded);
   }
 
   static Future<void> clearBookmark(
@@ -182,17 +192,7 @@ class ReadingBookmarkService {
     final all = await loadAll(db);
     final existed = all.remove(itemId) != null;
     if (existed) {
-      await db
-          .into(db.appKvStore)
-          .insertOnConflictUpdate(
-            AppKvStoreCompanion.insert(
-              key: kvKey,
-              value: jsonEncode({
-                for (final e in all.entries) e.key: e.value.toJson(),
-              }),
-              updatedAt: drift.Value(DateTime.now().toUtc()),
-            ),
-          );
+      await _persistAllBookmarks(db, all);
     }
     if (syncNoteProperty && itemId.startsWith('note:')) {
       final noteId = itemId.substring(5);

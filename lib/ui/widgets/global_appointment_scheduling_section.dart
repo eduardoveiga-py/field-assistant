@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../appointments/availability_engine.dart';
+import '../../appointments/ministry_schedule_policy.dart';
 import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
 import '../../database/app_database.dart';
@@ -21,6 +22,8 @@ class GlobalAppointmentSchedulingSection extends StatelessWidget {
   final bool showHeaderToggle;
   final AppointmentEntry? existingPersonAppointment;
   final String? frequencyText;
+  final String? selectedParentBlockId;
+  final ValueChanged<String?>? onParentBlockChanged;
 
   const GlobalAppointmentSchedulingSection({
     super.key,
@@ -36,6 +39,8 @@ class GlobalAppointmentSchedulingSection extends StatelessWidget {
     this.showHeaderToggle = true,
     this.existingPersonAppointment,
     this.frequencyText,
+    this.selectedParentBlockId,
+    this.onParentBlockChanged,
   });
 
   /// Diálogo auxiliar para alertar sobre conflitos antes de salvar
@@ -86,7 +91,20 @@ class GlobalAppointmentSchedulingSection extends StatelessWidget {
       durationMinutes: durationMinutes,
       existingAppointments: existingAppointments,
       excludeAppointmentId: excludeAppointmentId,
+      targetParentBlockId: selectedParentBlockId,
     );
+
+    final sameDayBlocks =
+        existingAppointments
+            .where(
+              (a) =>
+                  MinistrySchedulePolicy.canHoldFittedActivities(a) &&
+                  MinistrySchedulePolicy.spansDay(a, selectedDateTime) &&
+                  (excludeAppointmentId == null ||
+                      a.id != excludeAppointmentId),
+            )
+            .toList()
+          ..sort((a, b) => a.startTime.compareTo(b.startTime));
 
     // Filtra os compromissos agendados no mesmo dia civil para o usuário "enxergar" a agenda
     final sameDayAppointments = existingAppointments.where((a) {
@@ -425,6 +443,78 @@ class GlobalAppointmentSchedulingSection extends StatelessWidget {
             ),
 
             const SizedBox(height: 10),
+
+            if (sameDayBlocks.isNotEmpty && onParentBlockChanged != null) ...[
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppTheme.primaryBlue.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: AppTheme.primaryBlue.withValues(alpha: 0.25),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Encaixar dentro de bloco reservado do dia:',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.primaryBlue,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        ChoiceChip(
+                          label: const Text(
+                            'Horário Avulso',
+                            style: TextStyle(fontSize: 11),
+                          ),
+                          selected: selectedParentBlockId == null,
+                          onSelected: (_) => onParentBlockChanged!(null),
+                        ),
+                        ...sameDayBlocks.map((block) {
+                          final cap = MinistrySchedulePolicy.blockCapacity(
+                            block,
+                            existingAppointments,
+                          );
+                          final isSelected = selectedParentBlockId == block.id;
+                          return ChoiceChip(
+                            label: Text(
+                              '${block.title} (${AppDateUtils.formatTime(block.startTime)}–${AppDateUtils.formatTime(block.endTime)} • ${cap.remainingMinutes}m livres)',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            selected: isSelected,
+                            onSelected: (_) {
+                              onParentBlockChanged!(block.id);
+                              final children =
+                                  MinistrySchedulePolicy.childrenOfBlock(
+                                    block,
+                                    existingAppointments,
+                                  );
+                              final suggestedStart = children.isNotEmpty
+                                  ? children.last.endTime
+                                  : block.startTime;
+                              if (suggestedStart.isBefore(block.endTime)) {
+                                onDateTimeChanged(suggestedStart);
+                              } else {
+                                onDateTimeChanged(block.startTime);
+                              }
+                            },
+                          );
+                        }),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
 
             // BANNER LIVE DE DISPONIBILIDADE NO HORÁRIO ESCOLHIDO
             Container(

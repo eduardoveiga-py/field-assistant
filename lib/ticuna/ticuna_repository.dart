@@ -197,6 +197,21 @@ class TicunaRepository {
           'Coluna language_id em ticuna_phrases já existe ou inicializada: $e',
         );
       }
+      for (final colDef in const [
+        'updated_at TEXT',
+        'deleted_at INTEGER',
+        'revision INTEGER NOT NULL DEFAULT 1',
+      ]) {
+        try {
+          await db.customStatement(
+            'ALTER TABLE ticuna_tags ADD COLUMN $colDef;',
+          );
+        } catch (e) {
+          AppLogger.debug(
+            'Coluna $colDef em ticuna_tags já existe ou inicializada: $e',
+          );
+        }
+      }
 
       // Normalização defensiva para recuperar termos canônicos corrigidos
       try {
@@ -254,14 +269,27 @@ class TicunaRepository {
       'revisita',
     ];
     for (final tag in defaultTags) {
+      final tagId = _uuid.v4();
+      final norm = TagNormalizer.normalize(tag);
+      final isoNow = now.toIso8601String();
       await db.customInsert(
-        'INSERT OR IGNORE INTO ticuna_tags (id, name, created_at) VALUES (?, ?, ?)',
+        'INSERT OR IGNORE INTO ticuna_tags (id, name, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?)',
         variables: [
-          Variable.withString(_uuid.v4()),
-          Variable.withString(tag),
-          Variable.withString(now.toIso8601String()),
+          Variable.withString(tagId),
+          Variable.withString(norm),
+          Variable.withString(isoNow),
+          Variable.withString(isoNow),
+          const Variable<int>(1),
         ],
       );
+      await _enqueueSync('ticuna_tags', tagId, 'INSERT', {
+        'id': tagId,
+        'name': norm,
+        'created_at': isoNow,
+        'updated_at': isoNow,
+        'deleted_at': null,
+        'revision': 1,
+      });
     }
 
     // Vocabulário padrão autêntico Ticuna (Dicionário / Flashcards)
@@ -1161,7 +1189,9 @@ class TicunaRepository {
     await _initTables();
     try {
       final rows = await db
-          .customSelect('SELECT * FROM ticuna_tags ORDER BY name ASC')
+          .customSelect(
+            'SELECT * FROM ticuna_tags WHERE deleted_at IS NULL ORDER BY name ASC',
+          )
           .get();
       return rows.map((r) => TicunaTag.fromMap(r.data)).toList();
     } catch (e, st) {
@@ -1181,17 +1211,63 @@ class TicunaRepository {
     if (trimmed.isEmpty) {
       throw ArgumentError('Informe uma tag válida.');
     }
-    final id = _uuid.v4();
-    final now = DateTime.now();
+    final now = DateTime.now().toUtc();
+    final isoNow = now.toIso8601String();
+    final existingRows = await db
+        .customSelect(
+          'SELECT * FROM ticuna_tags WHERE name = ? LIMIT 1',
+          variables: [Variable.withString(trimmed)],
+        )
+        .get();
+    if (existingRows.isNotEmpty) {
+      final rowData = existingRows.first.data;
+      final existingId = rowData['id']?.toString() ?? _uuid.v4();
+      final nextRev = ((rowData['revision'] as num?)?.toInt() ?? 1) + 1;
+      await db.customUpdate(
+        'UPDATE ticuna_tags SET deleted_at = NULL, updated_at = ?, revision = ? WHERE id = ?',
+        variables: [
+          Variable.withString(isoNow),
+          Variable.withInt(nextRev),
+          Variable.withString(existingId),
+        ],
+      );
+      await _enqueueSync('ticuna_tags', existingId, 'UPDATE', {
+        'id': existingId,
+        'name': trimmed,
+        'created_at': rowData['created_at']?.toString() ?? isoNow,
+        'updated_at': isoNow,
+        'deleted_at': null,
+        'revision': nextRev,
+      });
+      await _refreshTags();
+      return TicunaTag(
+        id: existingId,
+        name: trimmed,
+        createdAt:
+            DateTime.tryParse(rowData['created_at']?.toString() ?? '') ?? now,
+      );
+    }
 
+    final id = _uuid.v4();
     await db.customInsert(
-      'INSERT OR IGNORE INTO ticuna_tags (id, name, created_at) VALUES (?, ?, ?)',
+      'INSERT OR IGNORE INTO ticuna_tags (id, name, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?)',
       variables: [
         Variable.withString(id),
         Variable.withString(trimmed),
-        Variable.withString(now.toIso8601String()),
+        Variable.withString(isoNow),
+        Variable.withString(isoNow),
+        const Variable<int>(1),
       ],
     );
+
+    await _enqueueSync('ticuna_tags', id, 'INSERT', {
+      'id': id,
+      'name': trimmed,
+      'created_at': isoNow,
+      'updated_at': isoNow,
+      'deleted_at': null,
+      'revision': 1,
+    });
 
     final item = TicunaTag(id: id, name: trimmed, createdAt: now);
     await _refreshTags();
@@ -1200,10 +1276,41 @@ class TicunaRepository {
 
   Future<void> deleteTag(String id) async {
     await _initTables();
-    await db.customUpdate(
-      'DELETE FROM ticuna_tags WHERE id = ?',
-      variables: [Variable.withString(id)],
-    );
+    final existingRows = await db
+        .customSelect(
+          'SELECT * FROM ticuna_tags WHERE id = ? LIMIT 1',
+          variables: [Variable.withString(id)],
+        )
+        .get();
+    final now = DateTime.now().toUtc();
+    final deletedAtMs = now.millisecondsSinceEpoch ~/ 1000;
+    final isoNow = now.toIso8601String();
+    if (existingRows.isNotEmpty) {
+      final rowData = existingRows.first.data;
+      final nextRev = ((rowData['revision'] as num?)?.toInt() ?? 1) + 1;
+      await db.customUpdate(
+        'UPDATE ticuna_tags SET deleted_at = ?, updated_at = ?, revision = ? WHERE id = ?',
+        variables: [
+          Variable.withInt(deletedAtMs),
+          Variable.withString(isoNow),
+          Variable.withInt(nextRev),
+          Variable.withString(id),
+        ],
+      );
+      await _enqueueSync('ticuna_tags', id, 'DELETE', {
+        'id': id,
+        'name': rowData['name']?.toString() ?? '',
+        'created_at': rowData['created_at']?.toString() ?? isoNow,
+        'updated_at': isoNow,
+        'deleted_at': isoNow,
+        'revision': nextRev,
+      });
+    } else {
+      await db.customUpdate(
+        'DELETE FROM ticuna_tags WHERE id = ?',
+        variables: [Variable.withString(id)],
+      );
+    }
     await _refreshTags();
   }
 
@@ -1281,14 +1388,27 @@ class TicunaRepository {
       for (final tag in data.tags) {
         final normTag = TagNormalizer.normalize(tag.name);
         if (normTag.isEmpty) continue;
+        final tagId = tag.id.isEmpty ? _uuid.v4() : tag.id;
+        final isoCreated = tag.createdAt.toIso8601String();
+        final isoNow = DateTime.now().toUtc().toIso8601String();
         await db.customInsert(
-          'INSERT OR IGNORE INTO ticuna_tags (id, name, created_at) VALUES (?, ?, ?)',
+          'INSERT OR IGNORE INTO ticuna_tags (id, name, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?)',
           variables: [
-            Variable.withString(tag.id.isEmpty ? _uuid.v4() : tag.id),
+            Variable.withString(tagId),
             Variable.withString(normTag),
-            Variable.withString(tag.createdAt.toIso8601String()),
+            Variable.withString(isoCreated),
+            Variable.withString(isoNow),
+            const Variable<int>(1),
           ],
         );
+        await _enqueueSync('ticuna_tags', tagId, 'INSERT', {
+          'id': tagId,
+          'name': normTag,
+          'created_at': isoCreated,
+          'updated_at': isoNow,
+          'deleted_at': null,
+          'revision': 1,
+        });
         tagsImported++;
       }
 

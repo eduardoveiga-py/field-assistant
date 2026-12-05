@@ -1,9 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:archive/archive.dart' show GZipDecoder;
 import 'package:drift/drift.dart' as drift show Value;
+import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/services.dart' show ByteData, rootBundle;
 
 import '../../database/app_database.dart';
+import '../../sync/synced_kv_bridge.dart';
 import '../app_logger.dart';
 import '../tag_normalizer.dart';
 
@@ -24,23 +29,56 @@ class SpellcheckIssue {
 /// Corretor ortográfico automático 100% offline para PT-BR + vocabulário bíblico/teocrático.
 ///
 /// Características:
-/// - Reconhecimento morfológico de flexões nominais (`-s`, `-es`, `-ões`, `-mente`, `-ção`) e
-///   verbais regulares (`-ar`, `-er`, `-ir`) a partir de radicais PT-BR curados.
-/// - Correção automática de acentuação comum (`voce` -> `você`, `biblia` -> `bíblia`, etc.)
-///   e distância de edição Damerau-Levenshtein <= 2.
+/// - Base principal com +335.000 palavras e conjugações PT-BR (MIT `fserb/pt-br`,
+///   carregada de `assets/spellcheck/pt_br_words.txt.gz`) + léxico teocrático embutido.
+/// - Reconhecimento morfológico completo de flexões nominais (`-s`, `-es`, `-ões`, `-ães`,
+///   `-ãos`, `-ais/-éis/-óis/-is`, feminino `-a/-esa/-ora`, `-mente`, `-íssimo`, `-inho`),
+///   enclíticos (`fazê-lo`, `lembrar-se`) e radicais verbais (`-ar`, `-er`, `-ir`).
+/// - Sugestões rápidas (<1 ms) por acentuação, edições Norvig nível 1, variações fonéticas
+///   PT-BR (`ss/ç/c/s`, `x/ch`, `j/g`, `qu/k`) e ranqueamento por frequência ICF.
 /// - Ignora URLs, hashtags `#...`, referências bíblicas (`83:18`), siglas maiúsculas,
-///   ortografia Ticuna (`ü`, palavras cadastradas) e nomes próprios iniciados em maiúscula no texto.
+///   ortografia Ticuna (`ü`, palavras cadastradas) e nomes próprios iniciados em maiúscula.
 class PtBrSpellcheckService {
   PtBrSpellcheckService._();
 
   static final PtBrSpellcheckService instance = PtBrSpellcheckService._();
 
   static const String kvKeyCustomDict = 'spellcheck_custom_dict_v1';
+  static const String assetDictPath = 'assets/spellcheck/pt_br_words.txt.gz';
 
   final Set<String> _customWords = <String>{};
-  int _dictVersion = 0;
+  final Set<String> _loadedWords = <String>{};
+  final List<String> _commonRankedWords = <String>[];
+  final Map<String, int> _wordFrequencyRank = <String, int>{};
+  final Map<String, List<String>> _suggestCache = <String, List<String>>{};
+  final ValueNotifier<int> dictVersionNotifier = ValueNotifier<int>(0);
+  Future<void>? _baseLoadFuture;
+  bool _baseLoaded = false;
+  AppDatabase? _boundDb;
+  StreamSubscription<String>? _remoteKvSub;
 
-  int get dictVersion => _dictVersion;
+  void _ensureRemoteListener() {
+    _remoteKvSub ??= SyncedKvBridge.onRemoteKeyApplied.listen((key) {
+      if (key == kvKeyCustomDict && _boundDb != null) {
+        unawaited(loadCustomDictionary(_boundDb!));
+      }
+    });
+  }
+
+  /// Cancela inscrições internas de ciclo de vida caso necessário.
+  Future<void> dispose() async {
+    await _remoteKvSub?.cancel();
+    _remoteKvSub = null;
+    _boundDb = null;
+  }
+
+  int get dictVersion => dictVersionNotifier.value;
+  bool get isBaseLoaded => _baseLoaded;
+
+  void _bumpDictVersion() {
+    _suggestCache.clear();
+    dictVersionNotifier.value = dictVersionNotifier.value + 1;
+  }
 
   static const Map<String, List<String>> _explicitTypos = {
     'voce': ['você'],
@@ -553,9 +591,10 @@ class PtBrSpellcheckService {
     caseSensitive: false,
   );
 
-  late final Map<String, List<String>> _accentFoldIndex = _buildFoldIndex();
+  late final Map<String, List<String>> _accentFoldIndex =
+      _buildInitialFoldIndex();
 
-  Map<String, List<String>> _buildFoldIndex() {
+  Map<String, List<String>> _buildInitialFoldIndex() {
     final map = <String, List<String>>{};
     for (final w in _baseDictionary) {
       final folded = TagNormalizer.stripAccents(w).toLowerCase();
@@ -564,7 +603,81 @@ class PtBrSpellcheckService {
     return map;
   }
 
+  /// Carrega uma única vez a base completa PT-BR compactada (`assets/spellcheck/pt_br_words.txt.gz`).
+  /// Falhas em testes VM sem assets são não-bloqueantes (usa o léxico embutido como fallback).
+  Future<void> ensureBaseLoaded({
+    Future<ByteData> Function(String key)? assetLoader,
+  }) {
+    if (_baseLoaded && assetLoader == null) return Future.value();
+    if (_baseLoadFuture != null && assetLoader == null) {
+      return _baseLoadFuture!;
+    }
+    final future = () async {
+      try {
+        final loader = assetLoader ?? rootBundle.load;
+        final data = await loader(assetDictPath);
+        final raw = data.buffer.asUint8List(
+          data.offsetInBytes,
+          data.lengthInBytes,
+        );
+        final unzipped = const GZipDecoder().decodeBytes(raw);
+        final content = utf8.decode(unzipped, allowMalformed: true);
+        final lines = const LineSplitter().convert(content);
+
+        var inExtended = false;
+        var rank = 0;
+        for (var i = 0; i < lines.length; i++) {
+          final w = lines[i].trim().toLowerCase();
+          if (w.isEmpty) continue;
+          if (w == '---') {
+            inExtended = true;
+            continue;
+          }
+          _loadedWords.add(w);
+          if (!inExtended) {
+            rank++;
+            _commonRankedWords.add(w);
+            _wordFrequencyRank.putIfAbsent(w, () => rank);
+            final folded = TagNormalizer.stripAccents(w).toLowerCase();
+            final bucket = _accentFoldIndex.putIfAbsent(
+              folded,
+              () => <String>[],
+            );
+            if (!bucket.contains(w)) {
+              bucket.add(w);
+            }
+          } else if (i % 15000 == 0) {
+            final folded = TagNormalizer.stripAccents(w).toLowerCase();
+            if (folded != w) {
+              final bucket = _accentFoldIndex.putIfAbsent(
+                folded,
+                () => <String>[],
+              );
+              if (!bucket.contains(w)) {
+                bucket.add(w);
+              }
+            }
+          }
+        }
+        _baseLoaded = true;
+        _bumpDictVersion();
+      } catch (e, st) {
+        AppLogger.debug(
+          'Dicionário base compactado PT-BR não carregado neste contexto: $e',
+          st,
+        );
+      }
+    }();
+    if (assetLoader == null) {
+      _baseLoadFuture = future;
+    }
+    return future;
+  }
+
   Future<void> loadCustomDictionary(AppDatabase db) async {
+    _boundDb = db;
+    _ensureRemoteListener();
+    unawaited(ensureBaseLoaded());
     try {
       final row = await (db.select(
         db.appKvStore,
@@ -576,7 +689,7 @@ class PtBrSpellcheckService {
           final w = item.toString().trim().toLowerCase();
           if (w.isNotEmpty) _customWords.add(w);
         }
-        _dictVersion++;
+        _bumpDictVersion();
       }
     } catch (e, st) {
       AppLogger.debug('Falha ao carregar dicionário pessoal: $e', st);
@@ -587,20 +700,28 @@ class PtBrSpellcheckService {
     final clean = word.trim().toLowerCase();
     if (clean.isEmpty) return;
     if (_customWords.add(clean)) {
-      _dictVersion++;
+      _bumpDictVersion();
     }
     if (db != null) {
+      _boundDb = db;
+      _ensureRemoteListener();
       try {
         final list = _customWords.toList()..sort();
+        final encoded = jsonEncode(list);
         await db
             .into(db.appKvStore)
             .insertOnConflictUpdate(
               AppKvStoreCompanion.insert(
                 key: kvKeyCustomDict,
-                value: jsonEncode(list),
+                value: encoded,
                 updatedAt: drift.Value(DateTime.now().toUtc()),
               ),
             );
+        await SyncedKvBridge.publishKvChange(
+          db,
+          key: kvKeyCustomDict,
+          value: encoded,
+        );
       } catch (e, st) {
         AppLogger.debug(
           'Falha ao salvar palavra no dicionário pessoal: $e',
@@ -618,8 +739,13 @@ class PtBrSpellcheckService {
         added = true;
       }
     }
-    if (added) _dictVersion++;
+    if (added) _bumpDictVersion();
   }
+
+  bool _hasExactLexiconWord(String lower) =>
+      _customWords.contains(lower) ||
+      _baseDictionary.contains(lower) ||
+      _loadedWords.contains(lower);
 
   bool isKnownWord(String rawWord, {bool isSentenceStart = true}) {
     final w = rawWord.trim();
@@ -629,7 +755,7 @@ class PtBrSpellcheckService {
     // Se está no mapa explícito de erro de ortografia/acento, é considerado incorreto
     if (_explicitTypos.containsKey(lower)) return false;
 
-    if (_customWords.contains(lower) || _baseDictionary.contains(lower)) {
+    if (_hasExactLexiconWord(lower)) {
       return true;
     }
 
@@ -646,18 +772,70 @@ class PtBrSpellcheckService {
       return true;
     }
 
-    // Compostos com hífen (ex.: bem-estar, teocrático-bíblico)
+    // Enclíticos e compostos com hífen (ex.: bem-estar, teocrático-bíblico, fazê-lo, lembrar-se)
     if (lower.contains('-')) {
       final parts = lower.split('-').where((p) => p.isNotEmpty).toList();
+      if (parts.length == 2 && _matchesEnclitic(parts[0], parts[1])) {
+        return true;
+      }
       if (parts.length > 1 &&
           parts.every((p) => isKnownWord(p, isSentenceStart: true))) {
         return true;
       }
     }
 
-    // Flexões morfológicas regulares em PT-BR
+    // Flexões morfológicas nominais, adjetivas e verbais em PT-BR
     if (_matchesMorphology(lower)) return true;
 
+    return false;
+  }
+
+  static const Set<String> _encliticPronouns = {
+    'me',
+    'te',
+    'se',
+    'nos',
+    'vos',
+    'lhe',
+    'lhes',
+    'o',
+    'a',
+    'os',
+    'as',
+    'lo',
+    'la',
+    'los',
+    'las',
+    'no',
+    'na',
+    'nas',
+  };
+
+  bool _matchesEnclitic(String verbPart, String pronoun) {
+    if (!_encliticPronouns.contains(pronoun)) return false;
+    if (_hasExactLexiconWord(verbPart) || _matchesMorphology(verbPart)) {
+      return true;
+    }
+    if (pronoun == 'lo' ||
+        pronoun == 'la' ||
+        pronoun == 'los' ||
+        pronoun == 'las') {
+      // fazê-lo -> fazer, amá-la -> amar, pô-lo -> pôr
+      final stripped = verbPart
+          .replaceAll('á', 'a')
+          .replaceAll('â', 'a')
+          .replaceAll('é', 'e')
+          .replaceAll('ê', 'e')
+          .replaceAll('í', 'i')
+          .replaceAll('ó', 'o')
+          .replaceAll('ô', 'o');
+      if (_hasExactLexiconWord('${stripped}r') ||
+          _hasExactLexiconWord('${verbPart}r') ||
+          _hasExactLexiconWord('${stripped}s') ||
+          _hasExactLexiconWord('${stripped}z')) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -666,45 +844,219 @@ class PtBrSpellcheckService {
       if (lower.length > end.length + 1 && lower.endsWith(end)) {
         final stem = lower.substring(0, lower.length - end.length);
         if (_arStems.contains(stem)) return true;
-        // c -> ç / g -> gu / qu alternância ortográfica simples
         if (stem.endsWith('c') &&
             _arStems.contains('${stem.substring(0, stem.length - 1)}ç')) {
           return true;
         }
+        if (stem.endsWith('qu') &&
+            _arStems.contains('${stem.substring(0, stem.length - 2)}c')) {
+          return true;
+        }
+        if (stem.endsWith('gu') &&
+            _arStems.contains('${stem.substring(0, stem.length - 2)}g')) {
+          return true;
+        }
+        if (_hasExactLexiconWord('${stem}ar')) return true;
       }
     }
     for (final end in _erIrEndings) {
       if (lower.length > end.length + 1 && lower.endsWith(end)) {
         final stem = lower.substring(0, lower.length - end.length);
         if (_erIrStems.contains(stem)) return true;
+        if (_hasExactLexiconWord('${stem}er') ||
+            _hasExactLexiconWord('${stem}ir')) {
+          return true;
+        }
       }
     }
 
-    // Plural simples e adverbial
-    if (lower.endsWith('s') && lower.length > 3) {
-      final singular = lower.substring(0, lower.length - 1);
-      if (_baseDictionary.contains(singular) ||
-          _customWords.contains(singular)) {
+    // Flexões nominais/adjetivas produtivas em PT-BR
+    if (lower.endsWith('ões') && lower.length > 4) {
+      if (_hasExactLexiconWord('${lower.substring(0, lower.length - 3)}ão')) {
+        return true;
+      }
+    }
+    if (lower.endsWith('ães') && lower.length > 4) {
+      if (_hasExactLexiconWord('${lower.substring(0, lower.length - 3)}ão')) {
+        return true;
+      }
+    }
+    if (lower.endsWith('ãos') && lower.length > 4) {
+      if (_hasExactLexiconWord('${lower.substring(0, lower.length - 3)}ão')) {
+        return true;
+      }
+    }
+    if (lower.endsWith('ais') && lower.length > 4) {
+      if (_hasExactLexiconWord('${lower.substring(0, lower.length - 3)}al')) {
+        return true;
+      }
+    }
+    if (lower.endsWith('éis') && lower.length > 4) {
+      final stem = lower.substring(0, lower.length - 3);
+      if (_hasExactLexiconWord('${stem}el') ||
+          _hasExactLexiconWord('${stem}eu')) {
+        return true;
+      }
+    }
+    if (lower.endsWith('óis') && lower.length > 4) {
+      if (_hasExactLexiconWord('${lower.substring(0, lower.length - 3)}ol')) {
+        return true;
+      }
+    }
+    if (lower.endsWith('uis') && lower.length > 4) {
+      if (_hasExactLexiconWord('${lower.substring(0, lower.length - 3)}ul')) {
+        return true;
+      }
+    }
+    if (lower.endsWith('is') && lower.length > 4) {
+      if (_hasExactLexiconWord('${lower.substring(0, lower.length - 2)}il')) {
         return true;
       }
     }
     if (lower.endsWith('es') && lower.length > 4) {
       final stem = lower.substring(0, lower.length - 2);
-      if (_baseDictionary.contains(stem)) return true;
+      if (_hasExactLexiconWord(stem)) return true;
+      if (stem.endsWith('s') && stem.length > 2) {
+        final last2 = stem.substring(stem.length - 2);
+        final prefix = stem.substring(0, stem.length - 2);
+        const accentedEndings = {
+          'as': 'ás',
+          'es': 'ês',
+          'is': 'ís',
+          'os': 'ós',
+          'us': 'ús',
+        };
+        final acc = accentedEndings[last2];
+        if (acc != null && _hasExactLexiconWord('$prefix$acc')) return true;
+        final circ = {'es': 'ês'}[last2];
+        if (circ != null && _hasExactLexiconWord('$prefix$circ')) return true;
+      }
     }
-    if (lower.endsWith('mente') && lower.length > 7) {
-      var adj = lower.substring(0, lower.length - 5);
-      if (_baseDictionary.contains(adj) ||
-          _baseDictionary.contains('${adj}o')) {
+    if (lower.endsWith('as') && lower.length > 4) {
+      final stemO = '${lower.substring(0, lower.length - 2)}o';
+      if (_hasExactLexiconWord(stemO)) return true;
+    }
+    if (lower.endsWith('s') && lower.length > 3) {
+      if (_hasExactLexiconWord(lower.substring(0, lower.length - 1))) {
         return true;
       }
     }
-    if (lower.endsWith('ções') && lower.length > 5) {
-      final sing = '${lower.substring(0, lower.length - 4)}ção';
-      if (_baseDictionary.contains(sing)) return true;
+    if (lower.endsWith('a') && lower.length > 3) {
+      if (_hasExactLexiconWord('${lower.substring(0, lower.length - 1)}o')) {
+        return true;
+      }
+    }
+    if ((lower.endsWith('ora') || lower.endsWith('oras')) && lower.length > 4) {
+      final cut = lower.endsWith('s') ? lower.length - 2 : lower.length - 1;
+      if (_hasExactLexiconWord(lower.substring(0, cut))) return true;
+    }
+    if (lower.endsWith('mente') && lower.length > 7) {
+      final adj = lower.substring(0, lower.length - 5);
+      if (_hasExactLexiconWord(adj) || _hasExactLexiconWord('${adj}o')) {
+        return true;
+      }
+      final unfolded = TagNormalizer.stripAccents(adj);
+      if (_accentFoldIndex[unfolded]?.any((c) => _hasExactLexiconWord(c)) ==
+          true) {
+        return true;
+      }
+    }
+    for (final suf in const [
+      'íssimo',
+      'íssima',
+      'íssimos',
+      'íssimas',
+      'zinho',
+      'zinha',
+      'zinhos',
+      'zinhas',
+      'inho',
+      'inha',
+      'inhos',
+      'inhas',
+    ]) {
+      if (lower.endsWith(suf) && lower.length > suf.length + 2) {
+        final root = lower.substring(0, lower.length - suf.length);
+        if (_hasExactLexiconWord(root) ||
+            _hasExactLexiconWord('${root}o') ||
+            _hasExactLexiconWord('${root}a') ||
+            _hasExactLexiconWord('${root}e')) {
+          return true;
+        }
+      }
+    }
+    for (final pre in const ['des', 're', 'in', 'im', 'pré', 'pós', 'sub']) {
+      if (lower.startsWith(pre) && lower.length > pre.length + 3) {
+        final rest = lower.substring(pre.length);
+        if (_hasExactLexiconWord(rest)) return true;
+      }
     }
 
     return false;
+  }
+
+  static const String _ptAlphabet = 'aáàâãbcçdeéêfghiíjklmnoóôõpqrstuúvwxyz';
+
+  static Iterable<String> _edit1Candidates(String word) sync* {
+    final len = word.length;
+    for (var i = 0; i < len; i++) {
+      yield word.substring(0, i) + word.substring(i + 1);
+    }
+    for (var i = 0; i < len - 1; i++) {
+      yield word.substring(0, i) +
+          word[i + 1] +
+          word[i] +
+          word.substring(i + 2);
+    }
+    for (var i = 0; i < len; i++) {
+      for (var k = 0; k < _ptAlphabet.length; k++) {
+        final ch = _ptAlphabet[k];
+        if (ch != word[i]) {
+          yield word.substring(0, i) + ch + word.substring(i + 1);
+        }
+      }
+    }
+    for (var i = 0; i <= len; i++) {
+      for (var k = 0; k < _ptAlphabet.length; k++) {
+        yield word.substring(0, i) + _ptAlphabet[k] + word.substring(i);
+      }
+    }
+  }
+
+  static Iterable<String> _phoneticCandidates(String lower) sync* {
+    const pairs = [
+      ('ç', 'ss'),
+      ('ss', 'ç'),
+      ('ç', 'c'),
+      ('c', 'ç'),
+      ('s', 'z'),
+      ('z', 's'),
+      ('ch', 'x'),
+      ('x', 'ch'),
+      ('j', 'g'),
+      ('g', 'j'),
+      ('x', 'ss'),
+      ('ss', 's'),
+      ('s', 'ss'),
+      ('rr', 'r'),
+      ('r', 'rr'),
+      ('nb', 'mb'),
+      ('np', 'mp'),
+      ('ex', 'es'),
+      ('es', 'ex'),
+      ('sc', 'ss'),
+      ('qu', 'c'),
+    ];
+    for (final (from, to) in pairs) {
+      var idx = lower.indexOf(from);
+      while (idx != -1) {
+        yield '${lower.substring(0, idx)}$to${lower.substring(idx + from.length)}';
+        idx = lower.indexOf(from, idx + 1);
+      }
+    }
+    if (!lower.startsWith('h') && lower.length > 2) {
+      yield 'h$lower';
+    }
   }
 
   List<String> suggest(String rawWord, {int limit = 5}) {
@@ -719,11 +1071,15 @@ class PtBrSpellcheckService {
       return cand[0].toUpperCase() + cand.substring(1);
     }
 
+    final cached = _suggestCache[lower];
+    if (cached != null) {
+      return cached.take(limit).map(matchCase).toList();
+    }
+
     final suggestions = <String>[];
     void addUnique(String candidate) {
-      final formatted = matchCase(candidate);
-      if (!suggestions.contains(formatted)) {
-        suggestions.add(formatted);
+      if (!suggestions.contains(candidate)) {
+        suggestions.add(candidate);
       }
     }
 
@@ -737,44 +1093,125 @@ class PtBrSpellcheckService {
     final folded = TagNormalizer.stripAccents(lower);
     final accentMatches = _accentFoldIndex[folded];
     if (accentMatches != null) {
-      for (final m in accentMatches) {
+      final sortedAccents = List<String>.from(accentMatches)
+        ..sort((a, b) {
+          final ra = _wordFrequencyRank[a] ?? 999999;
+          final rb = _wordFrequencyRank[b] ?? 999999;
+          return ra != rb ? ra.compareTo(rb) : a.compareTo(b);
+        });
+      for (final m in sortedAccents) {
         addUnique(m);
       }
     }
 
-    if (suggestions.length >= limit) {
-      return suggestions.take(limit).toList();
-    }
-
-    final scored = <({String word, int dist})>[];
-    final maxDist = lower.length <= 4 ? 1 : 2;
-    for (final candidate in _baseDictionary) {
-      if ((candidate.length - lower.length).abs() > maxDist) continue;
-      final dist = _damerauLevenshtein(lower, candidate);
-      if (dist <= maxDist && dist > 0) {
-        scored.add((word: candidate, dist: dist));
-      }
-    }
-    for (final typoEntry in _explicitTypos.entries) {
-      if ((typoEntry.key.length - lower.length).abs() <= maxDist) {
-        final dist = _damerauLevenshtein(lower, typoEntry.key);
-        if (dist <= 1) {
-          for (final target in typoEntry.value) {
-            scored.add((word: target, dist: dist));
+    // Probes rápidos edit-1 + variações fonéticas PT-BR
+    if (suggestions.length < limit) {
+      final fastHits = <({String word, int rank})>[];
+      final seenFast = <String>{...suggestions};
+      void checkCand(String cand) {
+        if (cand.length <= 1 || seenFast.contains(cand)) return;
+        if (_hasExactLexiconWord(cand)) {
+          seenFast.add(cand);
+          fastHits.add((
+            word: cand,
+            rank:
+                _wordFrequencyRank[cand] ??
+                (_baseDictionary.contains(cand) ? 2000 : 120000),
+          ));
+          return;
+        }
+        final fold = TagNormalizer.stripAccents(cand);
+        final acc = _accentFoldIndex[fold];
+        if (acc != null) {
+          for (final match in acc) {
+            if (!seenFast.contains(match)) {
+              seenFast.add(match);
+              fastHits.add((
+                word: match,
+                rank: _wordFrequencyRank[match] ?? 10000,
+              ));
+            }
           }
         }
       }
-    }
-    scored.sort((a, b) {
-      final d = a.dist.compareTo(b.dist);
-      return d != 0 ? d : a.word.compareTo(b.word);
-    });
-    for (final item in scored) {
-      addUnique(item.word);
-      if (suggestions.length >= limit) break;
+
+      for (final p in _phoneticCandidates(lower)) {
+        checkCand(p);
+      }
+      if (lower.length <= 18) {
+        for (final e1 in _edit1Candidates(lower)) {
+          checkCand(e1);
+        }
+      }
+      fastHits.sort((a, b) {
+        final r = a.rank.compareTo(b.rank);
+        return r != 0 ? r : a.word.compareTo(b.word);
+      });
+      for (final item in fastHits) {
+        addUnique(item.word);
+        if (suggestions.length >= limit) break;
+      }
     }
 
-    return suggestions.take(limit).toList();
+    // Scan limitado apenas ao vocabulário frequente (evita travar em 335k)
+    if (suggestions.length < limit) {
+      final scored = <({String word, int dist, int rank})>[];
+      final maxDist = lower.length <= 4 ? 1 : 2;
+      final scanSource = _commonRankedWords.isNotEmpty
+          ? _commonRankedWords.take(15000)
+          : _baseDictionary;
+      final seenScored = <String>{...suggestions};
+
+      void testPool(Iterable<String> pool) {
+        for (final candidate in pool) {
+          if (seenScored.contains(candidate)) continue;
+          if ((candidate.length - lower.length).abs() > maxDist) continue;
+          final dist = _damerauLevenshtein(lower, candidate);
+          if (dist <= maxDist && dist > 0) {
+            seenScored.add(candidate);
+            scored.add((
+              word: candidate,
+              dist: dist,
+              rank: _wordFrequencyRank[candidate] ?? 50000,
+            ));
+          }
+        }
+      }
+
+      testPool(_baseDictionary);
+      if (scored.length < limit && _commonRankedWords.isNotEmpty) {
+        testPool(scanSource);
+      }
+      for (final typoEntry in _explicitTypos.entries) {
+        if ((typoEntry.key.length - lower.length).abs() <= 1) {
+          final dist = _damerauLevenshtein(lower, typoEntry.key);
+          if (dist <= 1) {
+            for (final target in typoEntry.value) {
+              if (!seenScored.contains(target)) {
+                seenScored.add(target);
+                scored.add((word: target, dist: dist, rank: 100));
+              }
+            }
+          }
+        }
+      }
+      scored.sort((a, b) {
+        final d = a.dist.compareTo(b.dist);
+        if (d != 0) return d;
+        final r = a.rank.compareTo(b.rank);
+        return r != 0 ? r : a.word.compareTo(b.word);
+      });
+      for (final item in scored) {
+        addUnique(item.word);
+        if (suggestions.length >= limit) break;
+      }
+    }
+
+    if (_suggestCache.length >= 2000) {
+      _suggestCache.clear();
+    }
+    _suggestCache[lower] = List<String>.unmodifiable(suggestions);
+    return suggestions.take(limit).map(matchCase).toList();
   }
 
   List<SpellcheckIssue> findMisspellings(

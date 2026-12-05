@@ -5,11 +5,13 @@ import 'package:drift/drift.dart' show Value;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
 
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
 import '../../appointments/availability_engine.dart';
+import '../../appointments/ministry_schedule_policy.dart';
 import '../../appointments/brazil_holidays.dart';
 import '../../appointments/calendar_sync_coordinator.dart';
 import '../../appointments/calendar_provider.dart';
@@ -76,29 +78,13 @@ class _AppointmentsScreenState extends ConsumerState<AppointmentsScreen> {
     super.dispose();
   }
 
-  static bool isMinistryAppointment(AppointmentEntry appt) {
-    if (appt.id.startsWith('task:') || appt.id.startsWith('project:')) {
-      return false;
-    }
-    final titleLower = appt.title.toLowerCase();
-    final notesLower = (appt.locationNotes ?? '').toLowerCase();
-    if (titleLower.contains('ausência') ||
-        titleLower.contains('ausencia') ||
-        titleLower.contains('folga') ||
-        titleLower.contains('viagem') ||
-        titleLower.contains('pessoal') ||
-        titleLower.contains('[ausência]') ||
-        titleLower.contains('[folga]') ||
-        titleLower.contains('[viagem]') ||
-        titleLower.contains('[pessoal]') ||
-        titleLower.contains('[outro]') ||
-        notesLower.contains('tipo:nao_ministerio')) {
-      return false;
-    }
-    return true;
-  }
+  static bool isMinistryAppointment(AppointmentEntry appt) =>
+      MinistrySchedulePolicy.countsTowardScheduledHours(appt);
 
   static Color _getAppointmentActivityColor(AppointmentEntry appt) {
+    if (MinistrySchedulePolicy.isOfficialBanner(appt)) {
+      return const Color(0xFF7C3AED); // Deep Purple para Eventos Teocráticos
+    }
     if (appt.id.startsWith('task:')) {
       return const Color(0xFF0284C7); // Sky Blue para tarefas
     }
@@ -232,18 +218,22 @@ class _AppointmentsScreenState extends ConsumerState<AppointmentsScreen> {
       (acc, a) => acc + (a.durationSeconds / 3600.0),
     );
 
-    final monthAppts = allAppts
-        .where(
-          (a) =>
-              a.deletedAt == null &&
-              a.status != 'cancelado' &&
-              a.startTime.year == _selectedDate.year &&
-              a.startTime.month == _selectedDate.month,
-        )
-        .toList();
-    final scheduledHours = monthAppts
-        .where(isMinistryAppointment)
-        .fold(0.0, (acc, a) => acc + (a.durationMinutes / 60.0));
+    final monthStart = DateTime(_selectedDate.year, _selectedDate.month, 1);
+    final monthEnd = DateTime(
+      _selectedDate.year,
+      _selectedDate.month + 1,
+      0,
+      23,
+      59,
+      59,
+    );
+    final scheduledHours =
+        MinistrySchedulePolicy.summarizeScheduledHours(
+          allAppts,
+          periodStart: monthStart,
+          periodEnd: monthEnd,
+        ).totalMinutes /
+        60.0;
 
     return Scaffold(
       appBar: AppBar(

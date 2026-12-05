@@ -859,4 +859,131 @@ void main() {
       await appDb.close();
     });
   });
+
+  group('Drift Schema Migration (v10 to v11)', () {
+    test('TC-MIG-11: Migra v10 para v11 adicionando séries/blocos em appointments, colunas de sync e relay/KV', () async {
+      final sqliteDb = sql.sqlite3.openInMemory();
+      addTearDown(sqliteDb.close);
+
+      sqliteDb.execute('''
+          CREATE TABLE people (
+            id TEXT NOT NULL PRIMARY KEY,
+            name TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'interessado',
+            tags TEXT NOT NULL DEFAULT '[]',
+            first_contact_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER,
+            revision INTEGER NOT NULL DEFAULT 1
+          );
+        ''');
+      sqliteDb.execute('''
+          CREATE TABLE appointments (
+            id TEXT NOT NULL PRIMARY KEY,
+            person_id TEXT,
+            study_id TEXT,
+            title TEXT NOT NULL,
+            start_time INTEGER NOT NULL,
+            end_time INTEGER NOT NULL,
+            duration_minutes INTEGER NOT NULL DEFAULT 30,
+            status TEXT NOT NULL DEFAULT 'agendado',
+            previous_appointment_id TEXT,
+            location_notes TEXT,
+            reminder_minutes_before INTEGER DEFAULT 30,
+            second_reminder_minutes_before INTEGER,
+            is_provisional INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER,
+            revision INTEGER NOT NULL DEFAULT 1
+          );
+        ''');
+      sqliteDb.execute('''
+          CREATE TABLE app_languages (
+            id TEXT NOT NULL PRIMARY KEY,
+            name TEXT NOT NULL,
+            code TEXT NOT NULL UNIQUE,
+            symbol TEXT NOT NULL,
+            diacritics TEXT NOT NULL DEFAULT '[]',
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+        ''');
+      sqliteDb.execute('''
+          CREATE TABLE ticuna_tags (
+            id TEXT NOT NULL PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL
+          );
+        ''');
+      sqliteDb.execute('''
+          CREATE TABLE student_manual_order (
+            study_id TEXT NOT NULL PRIMARY KEY,
+            manual_index INTEGER NOT NULL
+          );
+        ''');
+      sqliteDb.execute(
+        "INSERT INTO appointments (id, title, start_time, end_time, duration_minutes, created_at, updated_at) "
+        "VALUES ('appt-v10', 'Saída v10', 1733300000, 1733307200, 120, 1733300000, 1733300000);",
+      );
+      sqliteDb.execute(
+        "INSERT INTO student_manual_order (study_id, manual_index) VALUES ('st-1', 2);",
+      );
+      sqliteDb.execute(
+        "INSERT INTO ticuna_tags (id, name, created_at) VALUES ('tag-1', 'ministerio', '2026-01-01T00:00:00Z');",
+      );
+      sqliteDb.execute('PRAGMA user_version = 10;');
+
+      final appDb = AppDatabase.forTesting(NativeDatabase.opened(sqliteDb));
+      addTearDown(appDb.close);
+
+      final ver = await appDb.customSelect('PRAGMA user_version;').getSingle();
+      expect(ver.read<int>('user_version'), equals(11));
+
+      final appts = await appDb.select(appDb.appointments).get();
+      expect(appts.single.id, equals('appt-v10'));
+      expect(appts.single.recurrenceSeriesId, isNull);
+      expect(appts.single.parentBlockId, isNull);
+      expect(appts.single.blockCategory, isNull);
+
+      final orders = await appDb.select(appDb.studentManualOrder).get();
+      expect(orders.single.studyId, equals('st-1'));
+      expect(orders.single.manualIndex, equals(2));
+      expect(orders.single.revision, equals(1));
+
+      final now = DateTime.now().toUtc();
+      await appDb
+          .into(appDb.emailRemoteActions)
+          .insert(
+            EmailRemoteActionsCompanion.insert(
+              id: 'act-mig-1',
+              accountId: 'acc-1',
+              actionType: 'email_read',
+              payloadJson: '{"isRead":true}',
+              clientRequestId: 'req-1',
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await appDb
+          .into(appDb.syncedKvEntries)
+          .insert(
+            SyncedKvEntriesCompanion.insert(
+              id: 'picture_bank_entries_v1',
+              valueJson: '[]',
+              updatedAt: now,
+            ),
+          );
+      expect(
+        (await appDb.select(appDb.emailRemoteActions).get()).single.id,
+        equals('act-mig-1'),
+      );
+      expect(
+        (await appDb.select(appDb.syncedKvEntries).get()).single.id,
+        equals('picture_bank_entries_v1'),
+      );
+    });
+  });
 }

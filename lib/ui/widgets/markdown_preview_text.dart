@@ -287,10 +287,22 @@ class _MarkdownPreviewTextState extends State<MarkdownPreviewText> {
                           if (sel.isValid &&
                               !sel.isCollapsed &&
                               sel.end > sel.start) {
+                            final safeStart = sel.start.clamp(
+                              0,
+                              mapped.plainDisplayText.length,
+                            );
+                            final safeEnd = sel.end.clamp(
+                              safeStart,
+                              mapped.plainDisplayText.length,
+                            );
                             _hlFloating.show(
                               context: context,
                               keyPrefix: 'inline',
                               anchorKey: anchorKey,
+                              selectedText: mapped.plainDisplayText.substring(
+                                safeStart,
+                                safeEnd,
+                              ),
                               onPickColor: (hex) => _applySelectionHighlight(
                                 start,
                                 end,
@@ -490,10 +502,22 @@ class _MarkdownPreviewTextState extends State<MarkdownPreviewText> {
               ? (sel, _) {
                   if (!mounted) return;
                   if (sel.isValid && !sel.isCollapsed && sel.end > sel.start) {
+                    final safeStart = sel.start.clamp(
+                      0,
+                      mapped.plainDisplayText.length,
+                    );
+                    final safeEnd = sel.end.clamp(
+                      safeStart,
+                      mapped.plainDisplayText.length,
+                    );
                     _hlFloating.show(
                       context: context,
                       keyPrefix: 'inline',
                       anchorKey: anchorKey,
+                      selectedText: mapped.plainDisplayText.substring(
+                        safeStart,
+                        safeEnd,
+                      ),
                       onPickColor: (hex) => _applySelectionHighlight(
                         0,
                         _liveText.length,

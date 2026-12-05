@@ -316,3 +316,16 @@ final appNavigationProvider =
     NotifierProvider<AppNavigationNotifier, AppNavigationRequest?>(
       AppNavigationNotifier.new,
     );
+
+class E2eeStatusEpochNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void bump() => state = state + 1;
+}
+
+/// Epoch reativo disparado após retomada de background, renovação de sessão ou
+/// desbloqueio do cofre E2EE para evitar estados obsoletos em `FutureBuilder`.
+final e2eeStatusEpochProvider = NotifierProvider<E2eeStatusEpochNotifier, int>(
+  E2eeStatusEpochNotifier.new,
+);

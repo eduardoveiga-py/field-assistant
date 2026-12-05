@@ -170,6 +170,24 @@ class RichFormattedEditingController extends TextEditingController {
   String? _cachedSpellText;
   int _cachedSpellVersion = -1;
   List<SpellcheckIssue> _cachedSpellIssues = const [];
+  bool _suppressActiveWordSpellcheck = false;
+  int? _activeTypingCaretOffset;
+
+  void setActiveTypingWordSuppression(
+    bool suppress, {
+    int? caretOffset,
+    bool notify = true,
+  }) {
+    if (_suppressActiveWordSpellcheck == suppress &&
+        _activeTypingCaretOffset == caretOffset) {
+      return;
+    }
+    _suppressActiveWordSpellcheck = suppress;
+    _activeTypingCaretOffset = caretOffset;
+    if (notify) {
+      notifyListeners();
+    }
+  }
 
   ({TextEditingValue prevValue, TextEditingValue rawPastedValue})?
   _lastSmartPasteBackup;
@@ -1479,9 +1497,19 @@ class RichFormattedEditingController extends TextEditingController {
     }
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final spellIssues = _spellCheckEnabled
+    final rawIssues = _spellCheckEnabled
         ? currentSpellcheckIssues
         : const <SpellcheckIssue>[];
+    final spellIssues =
+        (_suppressActiveWordSpellcheck && _activeTypingCaretOffset != null)
+        ? rawIssues
+              .where(
+                (issue) =>
+                    _activeTypingCaretOffset! < issue.start ||
+                    _activeTypingCaretOffset! > issue.end,
+              )
+              .toList(growable: false)
+        : rawIssues;
 
     final boundaries = <int>{0, plain.length};
     for (var i = 0; i < plain.length; i++) {

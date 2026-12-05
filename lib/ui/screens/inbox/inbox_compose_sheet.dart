@@ -5,7 +5,12 @@ extension _InboxComposeLauncher on _InboxScreenState {
     JwEmailMessage? existingDraft,
     String? initialTo,
     String? initialSubject,
+    String? initialBody,
     String? initialAccountEmail,
+    List<Map<String, dynamic>>? initialAttachments,
+    String composeActionType = 'email_send',
+    String? replyToEntryId,
+    String? forwardFromEntryId,
   }) {
     return InboxScreen.showComposeSheet(
       context,
@@ -13,7 +18,12 @@ extension _InboxComposeLauncher on _InboxScreenState {
       existingDraft: existingDraft,
       initialTo: initialTo,
       initialSubject: initialSubject,
+      initialBody: initialBody,
       initialAccountEmail: initialAccountEmail ?? _selectedEmailAccount,
+      initialAttachments: initialAttachments,
+      composeActionType: composeActionType,
+      replyToEntryId: replyToEntryId,
+      forwardFromEntryId: forwardFromEntryId,
     );
   }
 }
@@ -31,6 +41,9 @@ Future<void> _runInboxComposeModalSheet({
   required String initBody,
   required String initTags,
   List<Map<String, dynamic>>? initialAttachments,
+  String composeActionType = 'email_send',
+  String? replyToEntryId,
+  String? forwardFromEntryId,
 }) async {
   var selectedAccount = initialSelectedAccount;
   await showModalBottomSheet(
@@ -66,7 +79,7 @@ Future<void> _runInboxComposeModalSheet({
         bool isHtmlPreview = false;
         bool includeSignature = true;
         final attachments = List<Map<String, dynamic>>.from(
-          existingDraft?.attachments ?? [],
+          existingDraft?.attachments ?? initialAttachments ?? [],
         );
         bool isSending = false;
         String? inlineError;
@@ -1076,6 +1089,9 @@ Future<void> _runInboxComposeModalSheet({
                                     tagsCtrl: tagsCtrl,
                                     includeSignature: includeSignature,
                                     attachments: attachments,
+                                    composeActionType: composeActionType,
+                                    replyToEntryId: replyToEntryId,
+                                    forwardFromEntryId: forwardFromEntryId,
                                     onUpdateState: (sending, error, needsCfg) {
                                       setSheetState(() {
                                         isSending = sending;

@@ -1,4 +1,5 @@
 import '../database/app_database.dart';
+import 'ministry_schedule_policy.dart';
 
 class AvailabilityResult {
   final bool isAvailable;
@@ -45,6 +46,7 @@ class AvailabilityEngine {
     required List<AppointmentEntry> existingAppointments,
     List<ExternalCalendarEventEntry> externalEvents = const [],
     String? excludeAppointmentId,
+    String? targetParentBlockId,
   }) {
     final effectiveStart = start.subtract(Duration(minutes: bufferMinutes));
     final effectiveEnd = end.add(Duration(minutes: bufferMinutes));
@@ -53,18 +55,15 @@ class AvailabilityEngine {
       if (excludeAppointmentId != null && appt.id == excludeAppointmentId) {
         continue;
       }
-      if (appt.deletedAt != null) {
+      if (MinistrySchedulePolicy.isNonBlockingForAvailability(appt)) {
         continue;
       }
-
-      final status = appt.status.toLowerCase();
-      // 'realizado' não bloqueia horários futuros
-      if (status == 'cancelado' ||
-          status == 'nao_realizado' ||
-          status == 'reagendado' ||
-          status == 'realizado' ||
-          status == 'concluido' ||
-          status == 'concluído') {
+      if (targetParentBlockId != null) {
+        // Dentro de um bloco reservado: não colide com o bloco pai e verifica apenas
+        // sub-itens do mesmo bloco ou compromissos externos ao bloco.
+        if (appt.id == targetParentBlockId) continue;
+      } else if (appt.parentBlockId != null && appt.parentBlockId!.isNotEmpty) {
+        // Sub-atividades encaixadas num bloco já são representadas pelo próprio bloco.
         continue;
       }
 
@@ -111,6 +110,7 @@ class AvailabilityEngine {
     required List<AppointmentEntry> existingAppointments,
     List<ExternalCalendarEventEntry> externalEvents = const [],
     String? excludeAppointmentId,
+    String? targetParentBlockId,
     int dayStartHour = defaultDayStartHour,
     int dayEndHour = defaultDayEndHour,
   }) {
@@ -125,17 +125,12 @@ class AvailabilityEngine {
       if (excludeAppointmentId != null && appt.id == excludeAppointmentId) {
         continue;
       }
-      if (appt.deletedAt != null) {
+      if (MinistrySchedulePolicy.isNonBlockingForAvailability(appt)) {
         continue;
       }
-
-      final status = appt.status.toLowerCase();
-      if (status == 'cancelado' ||
-          status == 'nao_realizado' ||
-          status == 'reagendado' ||
-          status == 'realizado' ||
-          status == 'concluido' ||
-          status == 'concluído') {
+      if (targetParentBlockId != null) {
+        if (appt.id == targetParentBlockId) continue;
+      } else if (appt.parentBlockId != null && appt.parentBlockId!.isNotEmpty) {
         continue;
       }
 

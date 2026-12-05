@@ -63,6 +63,7 @@
 ## 2. Dados Cartográficos, Fontes & Software Auxiliar
 
 - **Dados geográficos e pacotes regionais:** OpenStreetMap — **Open Database License (ODbL)** (`© OpenStreetMap contributors`), com atribuição visível na interface do mapa.
+- **Base léxica ortográfica PT-BR (`assets/spellcheck/pt_br_words.txt.gz`):** Derivada de `fserb/pt-br` (Copyright 2021 Fernando Serboncini) — **Licença MIT**, com texto integral preservado em [LICENSE_PT_BR.txt](../../assets/spellcheck/LICENSE_PT_BR.txt).
 - **Tipografia embutida (`assets/fonts/`):** `PT Serif`, `Caladea`, `Crimson Text`, `PT Sans` — SIL Open Font License (OFL-1.1) / Apache-2.0 conforme empacotamento em `assets/fonts/`.
 - **Testes SQL locais (`package.json`) e CI:** `@electric-sql/pglite` e `pg` usados apenas em ambiente de desenvolvimento/CI (`test/sql/`), nunca distribuídos no binário final do aplicativo.
 - **Geração contínua de SBOM:** Executada em toda PR pelo workflow [security-scan.yml](../../.github/workflows/security-scan.yml) gerando artefato CycloneDX 1.5 (`sbom-cyclonedx.json`).

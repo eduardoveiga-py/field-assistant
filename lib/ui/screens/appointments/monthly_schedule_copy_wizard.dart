@@ -13,6 +13,7 @@ class _CopyWizardRoutine {
   bool isExpanded;
   final String? personId;
   final String? notes;
+  final String? blockCategory;
 
   _CopyWizardRoutine({
     required this.id,
@@ -27,6 +28,7 @@ class _CopyWizardRoutine {
     required this.isExpanded,
     this.personId,
     this.notes,
+    this.blockCategory,
   });
 }
 
@@ -46,7 +48,10 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
               a.deletedAt == null &&
               a.status != 'cancelado' &&
               a.startTime.year == sourceYear &&
-              a.startTime.month == sourceMonth,
+              a.startTime.month == sourceMonth &&
+              !a.id.startsWith('external-calendar:') &&
+              !MinistrySchedulePolicy.isOfficialBanner(a) &&
+              (a.parentBlockId == null || a.parentBlockId!.trim().isEmpty),
         )
         .toList();
 
@@ -74,6 +79,7 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
             isExpanded: false,
             personId: a.personId,
             notes: a.locationNotes,
+            blockCategory: a.blockCategory,
           ),
         );
       }
@@ -942,6 +948,9 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
                           (r) => r.isEnabled,
                         )) {
                           final dates = calculateRoutineDates(r);
+                          final seriesId = dates.length > 1
+                              ? const Uuid().v4()
+                              : null;
                           for (final targetDt in dates) {
                             final hasDuplicate = targetExistingAppts.any((
                               existing,
@@ -971,6 +980,9 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
                               durationMinutes: r.durationMinutes,
                               status: 'confirmado',
                               locationNotes: r.notes,
+                              recurrenceSeriesId: seriesId,
+                              recurrenceRule: r.frequency,
+                              blockCategory: r.blockCategory,
                             );
                             totalCreated++;
                           }

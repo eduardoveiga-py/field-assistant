@@ -24,7 +24,9 @@ import '../../inbox/email_sync_coordinator.dart';
 import '../../inbox/gmail_oauth_service.dart';
 import '../../inbox/microsoft_oauth_service.dart';
 import '../../inbox/oauth_token_store.dart';
+import '../../appointments/calendar_provider.dart';
 import '../../appointments/calendar_sync_coordinator.dart';
+import '../../appointments/ministry_schedule_policy.dart';
 import '../../core/app_logger.dart';
 import '../../database/app_database.dart';
 import '../../inbox/jw_email_service.dart';
@@ -32,6 +34,7 @@ import '../../sync/media_bytes.dart';
 import '../../sync/crypto/web_key_persistence.dart';
 import '../../sync/gdrive_e2ee_media_bridge.dart';
 import '../../sync/media_sync_preference_service.dart';
+import '../../sync/crypto/e2ee_service.dart';
 import '../../sync/supabase_config.dart';
 import '../../sync/supabase_keepalive_service.dart';
 import '../../sync/supabase_media_migration_service.dart';
@@ -117,24 +120,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final _exchangePasswordCtrl = TextEditingController();
   final _exchangeHostCtrl = TextEditingController();
   late Future<DateTime?> _lastSilentBackupFuture;
-  Future<({bool installed, WebKeyUnlockMode webMode})>? _e2eeFuture;
+  Future<({E2eeKeyStatus status, WebKeyUnlockMode webMode})>? _e2eeFuture;
   String? _lastEffectiveUserId;
+  int _lastE2eeEpoch = -1;
   int _importedBiblesCount = 0;
   int _importedPublicationsCount = 0;
   Timer? _deferredBackupTimer;
   bool _manualBackupInProgress = false;
   bool _backgroundBackupRunning = false;
 
-  Future<({bool installed, WebKeyUnlockMode webMode})> _getE2eeFuture(
+  Future<({E2eeKeyStatus status, WebKeyUnlockMode webMode})> _getE2eeFuture(
     String effectiveUserId,
+    int epoch,
   ) {
-    if (_e2eeFuture == null || _lastEffectiveUserId != effectiveUserId) {
+    if (_e2eeFuture == null ||
+        _lastEffectiveUserId != effectiveUserId ||
+        _lastE2eeEpoch != epoch) {
       _lastEffectiveUserId = effectiveUserId;
+      _lastE2eeEpoch = epoch;
       _e2eeFuture = () async {
         final e2ee = ref.read(e2eeServiceProvider);
-        final installed = await e2ee.isKeyInstalled(effectiveUserId);
+        final status = await e2ee.probeKeyStatus(effectiveUserId);
         final webMode = await e2ee.getWebUnlockMode(effectiveUserId);
-        return (installed: installed, webMode: webMode);
+        return (status: status, webMode: webMode);
       }();
     }
     return _e2eeFuture!;
@@ -307,6 +315,119 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       }
     } catch (e, st) {
       AppLogger.warning('Falha ao consultar status do Google Calendar', e, st);
+    }
+  }
+
+  Future<void> _switchGoogleCalendarAccount(BuildContext context) async {
+    final coord = ref.read(calendarSyncCoordinatorProvider);
+    final db = ref.read(databaseProvider);
+    final accounts = await EmailAccountsManager.loadAccounts(db);
+    final gmailAccounts = accounts
+        .where((a) => a.isActive && a.isGmailApi && a.email.trim().isNotEmpty)
+        .toList();
+
+    if (!context.mounted) return;
+    String? choice;
+    if (gmailAccounts.isNotEmpty) {
+      choice = await showModalBottomSheet<String>(
+        context: context,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        builder: (sheetCtx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Trocar Conta Google Conectada',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Selecione uma conta Gmail já conectada ou autentique outra conta Google para o Calendário:',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                ...gmailAccounts.map((acc) {
+                  final isCurrent =
+                      _googleAccountEmail != null &&
+                      _googleAccountEmail!.trim().toLowerCase() ==
+                          acc.email.trim().toLowerCase();
+                  return ListTile(
+                    leading: Icon(
+                      Icons.account_circle,
+                      color: isCurrent ? Colors.green : const Color(0xFF4285F4),
+                    ),
+                    title: Text(acc.email),
+                    subtitle: Text(
+                      isCurrent
+                          ? 'Conta ativa no momento'
+                          : 'Usar esta conta para Google Agenda & Drive',
+                    ),
+                    trailing: isCurrent
+                        ? const Chip(label: Text('Atual'))
+                        : const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.pop(sheetCtx, 'gmail:${acc.id}'),
+                  );
+                }),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.person_add_alt_1_rounded),
+                  title: const Text(
+                    'Escolher / Conectar Outra Conta Google...',
+                  ),
+                  subtitle: const Text(
+                    'Abre o seletor oficial de contas Google',
+                  ),
+                  onTap: () => Navigator.pop(sheetCtx, 'interactive_switch'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (choice == null || !context.mounted) return;
+    } else {
+      choice = 'interactive_switch';
+    }
+
+    var switched = false;
+    String? feedbackMsg;
+    if (choice.startsWith('gmail:')) {
+      final accountId = choice.substring('gmail:'.length);
+      final switchedAcc =
+          await GoogleMasterAccountService.setPrimaryGoogleAccount(
+            db,
+            accountId,
+            secureStorage: const FlutterSecureStorage(),
+          );
+      switched = true;
+      feedbackMsg =
+          'Conta Google alterada para ${switchedAcc.email}. Sincronizando...';
+    } else {
+      switched = await coord.googleProvider.switchAccount();
+      if (switched) {
+        final newEmail = await coord.googleProvider.getConnectedAccountName();
+        feedbackMsg = newEmail != null
+            ? 'Conta Google alterada para $newEmail.'
+            : 'Conta Google atualizada com sucesso.';
+      } else {
+        feedbackMsg =
+            coord.googleProvider.lastError ??
+            'Não foi possível trocar a conta Google.';
+      }
+    }
+
+    await _loadGoogleStatus();
+    if (switched) {
+      unawaited(coord.syncAll(providers: const {CalendarProviderType.google}));
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(feedbackMsg)));
     }
   }
 
@@ -655,6 +776,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ? null
                             : locationController.text.trim(),
                         status: 'confirmado',
+                        blockCategory:
+                            MinistrySchedulePolicy.categoryOfficialBanner,
                       );
 
                       if (ctx.mounted) Navigator.pop(ctx);
@@ -870,24 +993,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           spacing: 4,
                           children: [
                             TextButton(
-                              onPressed: () async {
-                                final coord = ref.read(
-                                  calendarSyncCoordinatorProvider,
-                                );
-                                final ok = await coord.googleProvider
-                                    .requestAuthorization();
-                                if (ok) {
-                                  await _loadGoogleStatus();
-                                } else if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        coord.googleProvider.lastError ?? 'Não foi possível autenticar com a conta Google.',
-                                      ),
-                                    ),
-                                  );
-                                }
-                              },
+                              onPressed: () =>
+                                  _switchGoogleCalendarAccount(context),
                               child: const Text('Trocar'),
                             ),
                             IconButton(

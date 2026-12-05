@@ -120,6 +120,12 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                         ),
                         items: const [
                           DropdownMenuItem(
+                            value: 'Bloco de Campo / Revisitas',
+                            child: Text(
+                              '⏱️ Bloco de Horário para Revisitas / Campo (ex: 3h)',
+                            ),
+                          ),
+                          DropdownMenuItem(
                             value: 'Serviço de Campo',
                             child: Text('🚶 Saída de Campo / Testemunho'),
                           ),
@@ -174,6 +180,11 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                                 }
                                 if (val == 'Serviço de Campo') {
                                   titleController.text = 'Saída de Campo';
+                                }
+                                if (val == 'Bloco de Campo / Revisitas') {
+                                  titleController.text =
+                                      'Horário para Revisitas e Campo';
+                                  durationMinutes = 180;
                                 }
                                 if (val == 'Viagem') {
                                   titleController.text = 'Viagem';
@@ -311,6 +322,14 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                           DropdownMenuItem(
                             value: 120,
                             child: Text('120 min (2 horas)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 180,
+                            child: Text('180 min (3 horas — Bloco)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 240,
+                            child: Text('240 min (4 horas — Bloco)'),
                           ),
                         ],
                         onChanged: (val) {
@@ -540,6 +559,26 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                       final runningAppts = List<AppointmentEntry>.from(
                         existingAppts,
                       );
+                      final String
+                      blockCategory = switch (appointmentCategory) {
+                        'Reunião' =>
+                          MinistrySchedulePolicy.categoryCongregationMeeting,
+                        'Viagem' ||
+                        'Folga' ||
+                        'Ausência' ||
+                        'Pessoal' ||
+                        'Outro' => MinistrySchedulePolicy.categoryNonMinistry,
+                        'Revisita' =>
+                          MinistrySchedulePolicy.categoryRevisitaSlot,
+                        'Estudo Bíblico' =>
+                          MinistrySchedulePolicy.categoryStudySlot,
+                        'Serviço de Campo' || 'Bloco de Campo / Revisitas' =>
+                          MinistrySchedulePolicy.categoryMinistryBlock,
+                        _ => MinistrySchedulePolicy.categoryActivitySlot,
+                      };
+                      final String? seriesId = occurrences.length > 1
+                          ? const Uuid().v4()
+                          : null;
 
                       for (final occ in occurrences) {
                         final occEnd = occ.add(
@@ -568,6 +607,11 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                           locationNotes: locationController.text.trim().isEmpty
                               ? null
                               : locationController.text.trim(),
+                          recurrenceSeriesId: seriesId,
+                          recurrenceRule: occurrences.length > 1
+                              ? recurrence
+                              : null,
+                          blockCategory: blockCategory,
                         );
                         runningAppts.add(newEntry);
                         createdCount++;
@@ -718,7 +762,7 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
         builder: (ctx) => AlertDialog(
           title: Text(appt.title),
           content: Text(
-            'Evento de calendário conectado (somente leitura).\n'
+            'Evento sincronizado de calendário externo.\n'
             '${AppDateUtils.formatDateTime(appt.startTime)} — '
             '${AppDateUtils.formatDateTime(appt.endTime)}'
             '${appt.locationNotes == null ? "" : "\n${appt.locationNotes}"}',
@@ -727,6 +771,18 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
             TextButton(
               onPressed: () => Navigator.pop(ctx),
               child: const Text('Fechar'),
+            ),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.alertRed,
+                foregroundColor: Colors.white,
+              ),
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const Text('Excluir / Remover'),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                await _deleteExternalCalendarAppointment(appt);
+              },
             ),
           ],
         ),
@@ -792,6 +848,37 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                   ],
                 ),
                 const Divider(height: 24),
+                if (MinistrySchedulePolicy.canHoldFittedActivities(appt))
+                  ListTile(
+                    leading: const Icon(
+                      Icons.playlist_add,
+                      color: AppTheme.primaryBlue,
+                    ),
+                    title: const Text(
+                      'Encaixar Revisitas / Estudos / Atividades',
+                    ),
+                    subtitle: const Text(
+                      'Adicione pessoas e modalidades dentro do tempo reservado',
+                    ),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _showBlockFittingModal(context, appt);
+                    },
+                  ),
+                ListTile(
+                  leading: const Icon(
+                    Icons.edit_outlined,
+                    color: AppTheme.primaryBlue,
+                  ),
+                  title: const Text('Editar Compromisso / Série'),
+                  subtitle: const Text(
+                    'Altera título, horário, categoria (apenas hoje ou série)',
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showEditAppointmentModal(context, appt);
+                  },
+                ),
                 ListTile(
                   leading: const Icon(
                     Icons.sync_alt,
@@ -912,16 +999,8 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                     style: TextStyle(color: AppTheme.alertRed),
                   ),
                   onTap: () async {
-                    final repo = ref.read(repositoryProvider);
-                    await repo.deleteAppointment(appt.id);
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Compromisso movido para a lixeira.'),
-                        ),
-                      );
-                    }
+                    Navigator.pop(ctx);
+                    await _confirmAndDeleteAppointment(context, appt);
                   },
                 ),
               ],
@@ -1285,7 +1364,19 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                           ),
                           DropdownMenuItem(
                             value: 180,
-                            child: Text('3 horas (180 min)'),
+                            child: Text('3 horas (180 min — Bloco)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 240,
+                            child: Text('4 horas (240 min — Bloco)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 300,
+                            child: Text('5 horas (300 min — Bloco)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 360,
+                            child: Text('6 horas (360 min — Bloco)'),
                           ),
                         ],
                         onChanged: (val) {
@@ -1442,6 +1533,9 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                       final runningAppts = List<AppointmentEntry>.from(
                         existingAppts,
                       );
+                      final String? seriesId = occurrences.length > 1
+                          ? const Uuid().v4()
+                          : null;
 
                       for (final occ in occurrences) {
                         final occEnd = occ.add(
@@ -1469,6 +1563,12 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
                           locationNotes: locationController.text.trim().isEmpty
                               ? null
                               : locationController.text.trim(),
+                          recurrenceSeriesId: seriesId,
+                          recurrenceRule: occurrences.length > 1
+                              ? recurrence
+                              : null,
+                          blockCategory:
+                              MinistrySchedulePolicy.categoryMinistryBlock,
                         );
                         runningAppts.add(newEntry);
                         createdCount++;
@@ -1538,16 +1638,970 @@ extension _AppointmentsActionModals on _AppointmentsScreenState {
     }
   }
 
-  Future<void> _deleteAppointment(AppointmentEntry appt) async {
-    final repo = ref.read(repositoryProvider);
-    await repo.deleteAppointment(appt.id);
+  Future<RecurrenceEditScope?> _pickRecurrenceScope(
+    BuildContext context, {
+    required AppointmentEntry anchor,
+    required int totalCount,
+    required String actionLabel,
+  }) {
+    return showDialog<RecurrenceEditScope>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(actionLabel),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Este agendamento faz parte de uma série com $totalCount ocorrências.',
+              style: const TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.today),
+              title: Text(
+                'Somente este dia (${AppDateUtils.formatDate(anchor.startTime)})',
+              ),
+              onTap: () => Navigator.pop(ctx, RecurrenceEditScope.onlyThis),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.arrow_forward),
+              title: const Text('Este e os próximos (para frente)'),
+              onTap: () =>
+                  Navigator.pop(ctx, RecurrenceEditScope.thisAndFuture),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.arrow_back),
+              title: const Text('Este e os anteriores (retroativo para trás)'),
+              onTap: () =>
+                  Navigator.pop(ctx, RecurrenceEditScope.thisAndPrevious),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.all_inclusive),
+              title: Text('Toda a série ($totalCount ocorrências)'),
+              onTap: () => Navigator.pop(ctx, RecurrenceEditScope.allInSeries),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _deleteExternalCalendarAppointment(AppointmentEntry appt) async {
+    final coord = ref.read(calendarSyncCoordinatorProvider);
+    final db = ref.read(databaseProvider);
+    final rowId = appt.id.replaceFirst('external-calendar:', '');
+    final extRow = await (db.select(
+      db.externalCalendarEvents,
+    )..where((t) => t.id.equals(rowId))).getSingleOrNull();
+
+    String feedback;
+    if (extRow != null && extRow.provider == 'apple_eventkit') {
+      final ok = await coord.appleProvider.deleteExternalEvent(
+        db,
+        extRow.externalEventId,
+      );
+      if (!ok) {
+        final now = DateTime.now();
+        await (db.update(
+          db.externalCalendarEvents,
+        )..where((t) => t.id.equals(extRow.id))).write(
+          ExternalCalendarEventsCompanion(
+            isDeletedExternal: const Value(true),
+            deletedAt: Value(now),
+            updatedAt: Value(now),
+            revision: Value(extRow.revision + 1),
+          ),
+        );
+      }
+      feedback = ok
+          ? 'Evento excluído do Apple Calendário e da Agenda.'
+          : 'Evento ocultado da sua Agenda.';
+    } else {
+      final res = await coord.googleProvider.deleteExternalEventDetailed(
+        db,
+        appt.id,
+      );
+      feedback =
+          res.message ??
+          (res.removed
+              ? 'Evento removido da Agenda.'
+              : 'Não foi possível remover o evento externo.');
+    }
+
     if (_selectedAppointmentId == appt.id) {
       _updateState(() => _selectedAppointmentId = null);
     }
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(feedback)));
+    }
+  }
+
+  Future<void> _confirmAndDeleteAppointment(
+    BuildContext context,
+    AppointmentEntry appt,
+  ) async {
+    if (appt.id.startsWith('external-calendar:')) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Excluir Evento Externo?'),
+          content: Text(
+            'Deseja remover "${appt.title}" do calendário conectado e da Agenda?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AppTheme.alertRed),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Excluir'),
+            ),
+          ],
+        ),
+      );
+      if (confirm == true) {
+        await _deleteExternalCalendarAppointment(appt);
+      }
+      return;
+    }
+
+    final messenger = ScaffoldMessenger.of(context);
+    final repo = ref.read(repositoryProvider);
+    final allAppts = ref.read(appointmentsStreamProvider).value ?? [];
+    final siblings = MinistrySchedulePolicy.findSeriesSiblings(allAppts, appt);
+    if (siblings.length > 1) {
+      final scope = await _pickRecurrenceScope(
+        context,
+        anchor: appt,
+        totalCount: siblings.length,
+        actionLabel: 'Excluir Agendamento Recorrente',
+      );
+      if (scope == null) return;
+      final targets = MinistrySchedulePolicy.filterByScope(
+        siblings,
+        appt,
+        scope,
+      );
+      await repo.deleteAppointmentSeries(targets);
+      if (_selectedAppointmentId == appt.id) {
+        _updateState(() => _selectedAppointmentId = null);
+      }
+      if (messenger.mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              '${targets.length} agendamento(s) excluído(s) da série.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
+    await repo.deleteAppointment(appt.id);
+    if (_selectedAppointmentId == appt.id) {
+      _updateState(() => _selectedAppointmentId = null);
+    }
+    if (messenger.mounted) {
+      messenger.showSnackBar(
         const SnackBar(content: Text('Compromisso movido para a lixeira.')),
       );
     }
+  }
+
+  void _showEditAppointmentModal(BuildContext context, AppointmentEntry appt) {
+    DateTime chosenDate = appt.startTime;
+    TimeOfDay chosenTime = TimeOfDay.fromDateTime(appt.startTime);
+    int durationMinutes = appt.durationMinutes > 0 ? appt.durationMinutes : 60;
+    String selectedCategory =
+        appt.blockCategory ??
+        (MinistrySchedulePolicy.isOfficialBanner(appt)
+            ? MinistrySchedulePolicy.categoryOfficialBanner
+            : MinistrySchedulePolicy.categoryMinistryBlock);
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => ManagedTextControllers(
+        initialTexts: [appt.title, appt.locationNotes ?? ''],
+        builder: (ctx, ctrls) {
+          final titleCtrl = ctrls[0];
+          final notesCtrl = ctrls[1];
+          return StatefulBuilder(
+            builder: (ctx, setDlgState) => AlertDialog(
+              title: const Row(
+                children: [
+                  Icon(
+                    Icons.edit_calendar_outlined,
+                    color: AppTheme.primaryBlue,
+                  ),
+                  SizedBox(width: 8),
+                  Expanded(child: Text('Editar Compromisso / Série')),
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: titleCtrl,
+                      decoration: const InputDecoration(labelText: 'Título *'),
+                    ),
+                    const SizedBox(height: 12),
+                    SearchableDropdownFormField<String>(
+                      isExpanded: true,
+                      initialValue: selectedCategory,
+                      decoration: const InputDecoration(
+                        labelText: 'Categoria / Contabilização',
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: MinistrySchedulePolicy.categoryMinistryBlock,
+                          child: Text(
+                            'Bloco de Campo / Revisitas (conta horas)',
+                          ),
+                        ),
+                        DropdownMenuItem(
+                          value: MinistrySchedulePolicy.categoryRevisitaSlot,
+                          child: Text('Revisita'),
+                        ),
+                        DropdownMenuItem(
+                          value: MinistrySchedulePolicy.categoryStudySlot,
+                          child: Text('Estudo Bíblico'),
+                        ),
+                        DropdownMenuItem(
+                          value: MinistrySchedulePolicy.categoryActivitySlot,
+                          child: Text('Atividade Ministerial'),
+                        ),
+                        DropdownMenuItem(
+                          value: MinistrySchedulePolicy
+                              .categoryCongregationMeeting,
+                          child: Text(
+                            'Reunião Congregacional (não soma horas)',
+                          ),
+                        ),
+                        DropdownMenuItem(
+                          value: MinistrySchedulePolicy.categoryNonMinistry,
+                          child: Text('Pessoal / Ausência (não soma horas)'),
+                        ),
+                        DropdownMenuItem(
+                          value: MinistrySchedulePolicy.categoryOfficialBanner,
+                          child: Text('Evento Teocrático (Faixa Multi-dia)'),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) {
+                          setDlgState(() => selectedCategory = v);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.date_range, size: 16),
+                          label: Text(AppDateUtils.formatDate(chosenDate)),
+                          onPressed: () async {
+                            final d = await showDatePicker(
+                              context: ctx,
+                              initialDate: chosenDate,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime.now().add(
+                                const Duration(days: 730),
+                              ),
+                            );
+                            if (d != null) {
+                              setDlgState(() => chosenDate = d);
+                            }
+                          },
+                        ),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.access_time, size: 16),
+                          label: Text(
+                            '${chosenTime.hour.toString().padLeft(2, '0')}:${chosenTime.minute.toString().padLeft(2, '0')}',
+                          ),
+                          onPressed: () async {
+                            final t = await showTimePicker(
+                              context: ctx,
+                              initialTime: chosenTime,
+                            );
+                            if (t != null) {
+                              setDlgState(() => chosenTime = t);
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    SearchableDropdownFormField<int>(
+                      isExpanded: true,
+                      initialValue:
+                          const [
+                            15,
+                            30,
+                            45,
+                            60,
+                            90,
+                            120,
+                            150,
+                            180,
+                            240,
+                            300,
+                            360,
+                          ].contains(durationMinutes)
+                          ? durationMinutes
+                          : 60,
+                      decoration: const InputDecoration(labelText: 'Duração'),
+                      items: const [
+                        DropdownMenuItem(value: 15, child: Text('15 min')),
+                        DropdownMenuItem(value: 30, child: Text('30 min')),
+                        DropdownMenuItem(value: 45, child: Text('45 min')),
+                        DropdownMenuItem(value: 60, child: Text('1 hora')),
+                        DropdownMenuItem(value: 90, child: Text('1h 30m')),
+                        DropdownMenuItem(value: 120, child: Text('2 horas')),
+                        DropdownMenuItem(value: 150, child: Text('2h 30m')),
+                        DropdownMenuItem(value: 180, child: Text('3 horas')),
+                        DropdownMenuItem(value: 240, child: Text('4 horas')),
+                        DropdownMenuItem(value: 300, child: Text('5 horas')),
+                        DropdownMenuItem(value: 360, child: Text('6 horas')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDlgState(() => durationMinutes = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: notesCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Local / Observações',
+                      ),
+                      maxLines: 2,
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancelar'),
+                ),
+                ElevatedButton(
+                  onPressed: () async {
+                    final cleanTitle = titleCtrl.text.trim();
+                    if (cleanTitle.isEmpty) return;
+                    final cleanNotes = notesCtrl.text.trim().isEmpty
+                        ? null
+                        : notesCtrl.text.trim();
+                    final newStart = DateTime(
+                      chosenDate.year,
+                      chosenDate.month,
+                      chosenDate.day,
+                      chosenTime.hour,
+                      chosenTime.minute,
+                    );
+                    final newEnd = newStart.add(
+                      Duration(minutes: durationMinutes),
+                    );
+                    final messenger = ScaffoldMessenger.of(context);
+                    final nav = Navigator.of(ctx);
+                    final repo = ref.read(repositoryProvider);
+                    final allAppts =
+                        ref.read(appointmentsStreamProvider).value ?? [];
+                    final siblings = MinistrySchedulePolicy.findSeriesSiblings(
+                      allAppts,
+                      appt,
+                    );
+
+                    var scope = RecurrenceEditScope.onlyThis;
+                    if (siblings.length > 1) {
+                      final pickedScope = await _pickRecurrenceScope(
+                        ctx,
+                        anchor: appt,
+                        totalCount: siblings.length,
+                        actionLabel: 'Aplicar alteração na série',
+                      );
+                      if (pickedScope == null) return;
+                      scope = pickedScope;
+                    }
+
+                    if (scope == RecurrenceEditScope.onlyThis ||
+                        siblings.length <= 1) {
+                      await repo.updateAppointment(
+                        appt.copyWith(
+                          title: cleanTitle,
+                          startTime: newStart,
+                          endTime: newEnd,
+                          durationMinutes: durationMinutes,
+                          locationNotes: Value(cleanNotes),
+                          blockCategory: Value(selectedCategory),
+                        ),
+                      );
+                    } else {
+                      final targets = MinistrySchedulePolicy.filterByScope(
+                        siblings,
+                        appt,
+                        scope,
+                      );
+                      final oldTod =
+                          appt.startTime.hour * 60 + appt.startTime.minute;
+                      final newTod = chosenTime.hour * 60 + chosenTime.minute;
+                      final shift = Duration(minutes: newTod - oldTod);
+                      await repo.updateAppointmentSeries(
+                        targets,
+                        title: cleanTitle,
+                        timeOfDayShift: shift,
+                        durationMinutes: durationMinutes,
+                        locationNotes: cleanNotes,
+                        updateLocationNotes: true,
+                        blockCategory: selectedCategory,
+                      );
+                    }
+
+                    if (nav.mounted) nav.pop();
+                    if (messenger.mounted) {
+                      messenger.showSnackBar(
+                        const SnackBar(
+                          content: Text('Alterações salvas com sucesso!'),
+                        ),
+                      );
+                    }
+                  },
+                  child: const Text('Salvar Alterações'),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _showBlockFittingModal(BuildContext context, AppointmentEntry block) {
+    String selectedSlotType = 'revisita'; // 'revisita', 'estudo', 'atividade'
+    String? selectedPersonId;
+    String? selectedStudyId;
+    String selectedModality = 'Testemunho Informal';
+    int slotDurationMinutes = 30;
+    bool useManualStartTime = false;
+
+    final allInitial = ref.read(appointmentsStreamProvider).value ?? [];
+    final initialChildren = MinistrySchedulePolicy.childrenOfBlock(
+      block,
+      allInitial,
+    );
+    DateTime slotStart = initialChildren.isNotEmpty
+        ? initialChildren.last.endTime
+        : block.startTime;
+    if (!slotStart.isBefore(block.endTime)) {
+      slotStart = block.startTime;
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Consumer(
+        builder: (ctx, innerRef, _) {
+          final allAppts =
+              innerRef.watch(appointmentsStreamProvider).value ?? [];
+          final people = innerRef.watch(peopleStreamProvider).value ?? [];
+          final studies = innerRef.watch(studiesStreamProvider).value ?? [];
+          final participants =
+              innerRef.watch(studyParticipantsStreamProvider).value ?? [];
+
+          final liveBlock =
+              allAppts.where((a) => a.id == block.id).firstOrNull ?? block;
+          final fittedChildren = MinistrySchedulePolicy.childrenOfBlock(
+            liveBlock,
+            allAppts,
+          );
+          final capacity = MinistrySchedulePolicy.blockCapacity(
+            liveBlock,
+            allAppts,
+          );
+
+          final eligiblePeople =
+              people
+                  .where(
+                    (p) =>
+                        p.deletedAt == null && p.status != 'revisita_passada',
+                  )
+                  .toList()
+                ..sort((a, b) => a.name.compareTo(b.name));
+          final activeStudies = studies
+              .where((s) => s.deletedAt == null && s.status == 'ativo')
+              .toList();
+
+          if (!useManualStartTime) {
+            slotStart = fittedChildren.isNotEmpty
+                ? fittedChildren.last.endTime
+                : liveBlock.startTime;
+            if (!slotStart.isBefore(liveBlock.endTime)) {
+              slotStart = liveBlock.startTime;
+            }
+          }
+
+          return StatefulBuilder(
+            builder: (ctx, setSheetState) {
+              final progress = capacity.totalMinutes > 0
+                  ? (capacity.usedMinutes / capacity.totalMinutes).clamp(
+                      0.0,
+                      1.0,
+                    )
+                  : 0.0;
+              return SafeArea(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(ctx).size.height * 0.9,
+                  ),
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      18,
+                      16,
+                      MediaQuery.of(ctx).viewInsets.bottom + 20,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.view_timeline_outlined,
+                              color: AppTheme.primaryBlue,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Encaixar no Bloco: ${liveBlock.title}',
+                                    style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${AppDateUtils.formatDate(liveBlock.startTime)} • ${AppDateUtils.formatTime(liveBlock.startTime)} às ${AppDateUtils.formatTime(liveBlock.endTime)} (${capacity.totalMinutes}m)',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppTheme.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.close),
+                              onPressed: () => Navigator.pop(ctx),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        LinearProgressIndicator(
+                          value: progress,
+                          minHeight: 8,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '${capacity.usedMinutes} min encaixados (${fittedChildren.length} atividades) • Restam ${capacity.remainingMinutes} min livres neste bloco',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: capacity.remainingMinutes > 0
+                                ? AppTheme.successGreen
+                                : AppTheme.alertAmber,
+                          ),
+                        ),
+                        const Divider(height: 22),
+                        const Text(
+                          'Adicionar dentro deste horário:',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SegmentedButton<String>(
+                          segments: const [
+                            ButtonSegment(
+                              value: 'revisita',
+                              label: Text('Revisita'),
+                              icon: Icon(
+                                Icons.person_pin_circle_outlined,
+                                size: 16,
+                              ),
+                            ),
+                            ButtonSegment(
+                              value: 'estudo',
+                              label: Text('Estudo'),
+                              icon: Icon(Icons.menu_book_outlined, size: 16),
+                            ),
+                            ButtonSegment(
+                              value: 'atividade',
+                              label: Text('Atividade'),
+                              icon: Icon(
+                                Icons.record_voice_over_outlined,
+                                size: 16,
+                              ),
+                            ),
+                          ],
+                          selected: {selectedSlotType},
+                          onSelectionChanged: (s) {
+                            setSheetState(() {
+                              selectedSlotType = s.first;
+                              slotDurationMinutes = selectedSlotType == 'estudo'
+                                  ? 45
+                                  : 30;
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                        if (selectedSlotType == 'revisita') ...[
+                          SearchableDropdownFormField<String?>(
+                            isExpanded: true,
+                            initialValue: selectedPersonId,
+                            decoration: const InputDecoration(
+                              labelText: 'Escolher Morador / Revisita *',
+                            ),
+                            items: eligiblePeople
+                                .map(
+                                  (p) => DropdownMenuItem<String?>(
+                                    value: p.id,
+                                    child: Text(
+                                      '${p.name} (${p.status})${p.address != null ? " — ${p.address}" : ""}',
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) =>
+                                setSheetState(() => selectedPersonId = v),
+                          ),
+                        ] else if (selectedSlotType == 'estudo') ...[
+                          SearchableDropdownFormField<String?>(
+                            isExpanded: true,
+                            initialValue: selectedStudyId,
+                            decoration: const InputDecoration(
+                              labelText: 'Escolher Estudo Bíblico *',
+                            ),
+                            items: activeStudies
+                                .map(
+                                  (s) => DropdownMenuItem<String?>(
+                                    value: s.id,
+                                    child: Text(s.title),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) =>
+                                setSheetState(() => selectedStudyId = v),
+                          ),
+                        ] else ...[
+                          SearchableDropdownFormField<String>(
+                            isExpanded: true,
+                            initialValue: selectedModality,
+                            decoration: const InputDecoration(
+                              labelText: 'Modalidade no Bloco',
+                            ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: 'Testemunho Informal',
+                                child: Text('💬 Testemunho Informal'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'De Casa em Casa',
+                                child: Text('🏠 De Casa em Casa'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'Testemunho Público (Carrinho)',
+                                child: Text('🛒 Testemunho Público'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'Cartas e Telefone',
+                                child: Text('✉️ Cartas / Telefone'),
+                              ),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) {
+                                setSheetState(() => selectedModality = v);
+                              }
+                            },
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                icon: const Icon(Icons.access_time, size: 16),
+                                label: Text(
+                                  'Início: ${AppDateUtils.formatTime(slotStart)}',
+                                ),
+                                onPressed: () async {
+                                  final t = await showTimePicker(
+                                    context: ctx,
+                                    initialTime: TimeOfDay.fromDateTime(
+                                      slotStart,
+                                    ),
+                                  );
+                                  if (t != null) {
+                                    setSheetState(() {
+                                      useManualStartTime = true;
+                                      slotStart = DateTime(
+                                        liveBlock.startTime.year,
+                                        liveBlock.startTime.month,
+                                        liveBlock.startTime.day,
+                                        t.hour,
+                                        t.minute,
+                                      );
+                                    });
+                                  }
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: DropdownButtonFormField<int>(
+                                initialValue: slotDurationMinutes,
+                                decoration: const InputDecoration(
+                                  labelText: 'Tempo',
+                                ),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 15,
+                                    child: Text('15 min'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 20,
+                                    child: Text('20 min'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 30,
+                                    child: Text('30 min'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 45,
+                                    child: Text('45 min'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 60,
+                                    child: Text('1h (60m)'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 90,
+                                    child: Text('1h30'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 120,
+                                    child: Text('2h'),
+                                  ),
+                                ],
+                                onChanged: (v) {
+                                  if (v != null) {
+                                    setSheetState(
+                                      () => slotDurationMinutes = v,
+                                    );
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            icon: const Icon(Icons.add_task),
+                            label: Text(
+                              slotDurationMinutes > capacity.remainingMinutes &&
+                                      capacity.remainingMinutes > 0
+                                  ? 'Encaixar (excede ${slotDurationMinutes - capacity.remainingMinutes}m do bloco)'
+                                  : 'Encaixar neste Horário',
+                            ),
+                            onPressed: () async {
+                              String title;
+                              String? pId;
+                              String? sId;
+                              String? loc;
+                              String cat;
+
+                              if (selectedSlotType == 'revisita') {
+                                final p = eligiblePeople
+                                    .where((e) => e.id == selectedPersonId)
+                                    .firstOrNull;
+                                if (p == null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Selecione uma revisita.'),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                title = 'Revisita: ${p.name}';
+                                pId = p.id;
+                                loc = p.address;
+                                cat =
+                                    MinistrySchedulePolicy.categoryRevisitaSlot;
+                              } else if (selectedSlotType == 'estudo') {
+                                final st = activeStudies
+                                    .where((e) => e.id == selectedStudyId)
+                                    .firstOrNull;
+                                if (st == null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Selecione um estudo.'),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                final primaryPart = participants
+                                    .where(
+                                      (pt) =>
+                                          pt.studyId == st.id &&
+                                          pt.deletedAt == null,
+                                    )
+                                    .firstOrNull;
+                                title = 'Estudo Bíblico: ${st.title}';
+                                sId = st.id;
+                                pId = primaryPart?.personId;
+                                cat = MinistrySchedulePolicy.categoryStudySlot;
+                              } else {
+                                title = selectedModality;
+                                cat =
+                                    MinistrySchedulePolicy.categoryActivitySlot;
+                              }
+
+                              final repo = ref.read(repositoryProvider);
+                              await repo.createAppointment(
+                                personId: pId,
+                                studyId: sId,
+                                title: title,
+                                startTime: slotStart,
+                                endTime: slotStart.add(
+                                  Duration(minutes: slotDurationMinutes),
+                                ),
+                                durationMinutes: slotDurationMinutes,
+                                status: 'confirmado',
+                                locationNotes: loc,
+                                parentBlockId: liveBlock.id,
+                                blockCategory: cat,
+                              );
+                              setSheetState(() {
+                                useManualStartTime = false;
+                                selectedPersonId = null;
+                                selectedStudyId = null;
+                              });
+                            },
+                          ),
+                        ),
+                        if (fittedChildren.isNotEmpty) ...[
+                          const Divider(height: 24),
+                          const Text(
+                            'Cronograma Encaixado:',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          ...fittedChildren.map((child) {
+                            final isDone = child.status == 'realizado';
+                            return Card(
+                              margin: const EdgeInsets.only(bottom: 6),
+                              child: ListTile(
+                                dense: true,
+                                leading: Text(
+                                  AppDateUtils.formatTime(child.startTime),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
+                                    color: AppTheme.primaryBlue,
+                                  ),
+                                ),
+                                title: Text(
+                                  child.title,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    decoration: isDone
+                                        ? TextDecoration.lineThrough
+                                        : null,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  '${child.durationMinutes} min${child.locationNotes != null ? " • ${child.locationNotes}" : ""}',
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      icon: Icon(
+                                        isDone
+                                            ? Icons.check_circle
+                                            : Icons.check_circle_outline,
+                                        color: AppTheme.successGreen,
+                                        size: 20,
+                                      ),
+                                      onPressed: () async {
+                                        await ref
+                                            .read(repositoryProvider)
+                                            .updateAppointment(
+                                              child.copyWith(
+                                                status: isDone
+                                                    ? 'confirmado'
+                                                    : 'realizado',
+                                              ),
+                                            );
+                                      },
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(
+                                        Icons.delete_outline,
+                                        color: AppTheme.alertRed,
+                                        size: 20,
+                                      ),
+                                      onPressed: () async {
+                                        await ref
+                                            .read(repositoryProvider)
+                                            .deleteAppointment(child.id);
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
   }
 }

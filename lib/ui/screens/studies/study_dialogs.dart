@@ -480,6 +480,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
 
     DateTime nextStudyDateTime;
     int nextStudyDuration = existingUpcomingAppt?.durationMinutes ?? 60;
+    String? selectedParentBlockId = existingUpcomingAppt?.parentBlockId;
 
     if (existingUpcomingAppt != null) {
       nextStudyDateTime = existingUpcomingAppt.startTime;
@@ -1173,6 +1174,9 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         existingAppointments: allAppts,
                         existingPersonAppointment: existingUpcomingAppt,
                         frequencyText: freqLabel,
+                        selectedParentBlockId: selectedParentBlockId,
+                        onParentBlockChanged: (id) =>
+                            setDialogState(() => selectedParentBlockId = id),
                       ),
                     ],
                   ),
@@ -1195,6 +1199,8 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                           startTime: nextStudyDateTime,
                           durationMinutes: nextStudyDuration,
                           existingAppointments: allAppts,
+                          excludeAppointmentId: existingUpcomingAppt?.id,
+                          targetParentBlockId: selectedParentBlockId,
                         );
                         final canProceed =
                             await GlobalAppointmentSchedulingSection.confirmConflictIfNeeded(
@@ -1294,6 +1300,10 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                           (a) =>
                               a.deletedAt == null &&
                               a.status != 'cancelado' &&
+                              !MinistrySchedulePolicy.isOfficialBanner(a) &&
+                              !MinistrySchedulePolicy.canHoldFittedActivities(
+                                a,
+                              ) &&
                               ((primaryPersonId != null &&
                                       a.personId == primaryPersonId) ||
                                   (a.studyId != null &&
@@ -1314,6 +1324,10 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                               ),
                               durationMinutes: nextStudyDuration,
                               status: 'confirmado',
+                              parentBlockId: Value(selectedParentBlockId),
+                              blockCategory: Value(
+                                MinistrySchedulePolicy.categoryStudySlot,
+                              ),
                             ),
                           );
                         } else {
@@ -1327,6 +1341,9 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                             ),
                             durationMinutes: nextStudyDuration,
                             status: 'confirmado',
+                            parentBlockId: selectedParentBlockId,
+                            blockCategory:
+                                MinistrySchedulePolicy.categoryStudySlot,
                           );
                         }
                       }

@@ -95,15 +95,20 @@ extension _SettingsSupabaseCard on _SettingsScreenState {
             const SizedBox(height: 10),
             () {
               final effectiveUserId = currentUser?.id ?? 'local_user';
+              final e2eeEpoch = ref.watch(e2eeStatusEpochProvider);
               return FutureBuilder<
-                ({bool installed, WebKeyUnlockMode webMode})
+                ({E2eeKeyStatus status, WebKeyUnlockMode webMode})
               >(
-                future: _getE2eeFuture(effectiveUserId),
+                future: _getE2eeFuture(effectiveUserId, e2eeEpoch),
                 builder: (ctx, snapshot) {
                   final e2eeState = snapshot.data;
-                  final isE2eeConfigured = e2eeState?.installed ?? false;
+                  final keyStatus = e2eeState?.status;
+                  final isE2eeConfigured = keyStatus == E2eeKeyStatus.installed;
+                  final isTransientError =
+                      keyStatus == E2eeKeyStatus.transientError;
                   final webMode = e2eeState?.webMode ?? WebKeyUnlockMode.none;
-                  if (snapshot.connectionState == ConnectionState.waiting) {
+                  if (snapshot.connectionState == ConnectionState.waiting &&
+                      e2eeState == null) {
                     return const SizedBox(height: 2);
                   }
                   if (isE2eeConfigured) {
@@ -367,6 +372,39 @@ extension _SettingsSupabaseCard on _SettingsScreenState {
                                 label: const Text('Restaurar com 24 Palavras'),
                               ),
                             ],
+                          ),
+                        ],
+                      ),
+                    );
+                  } else if (isTransientError) {
+                    return Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.blue.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.blue.shade400),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.hourglass_top_rounded,
+                            color: Colors.blue.shade700,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Keychain / armazenamento seguro ocupado ao retomar do segundo plano. Toque em tentar novamente (suas 24 palavras continuam salvas).',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              _e2eeFuture = null;
+                              ref.read(e2eeStatusEpochProvider.notifier).bump();
+                              _updateState(() {});
+                            },
+                            child: const Text('Tentar'),
                           ),
                         ],
                       ),

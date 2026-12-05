@@ -2913,6 +2913,7 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
                         isDefault: false,
                         createdAt: DateTime.now(),
                         updatedAt: DateTime.now(),
+                        revision: 1,
                       );
                       await ref
                           .read(activeLanguageProvider.notifier)

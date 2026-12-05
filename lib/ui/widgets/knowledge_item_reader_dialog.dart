@@ -1043,10 +1043,22 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                     if (sel.isValid &&
                         !sel.isCollapsed &&
                         sel.end > sel.start) {
+                      final safeStart = sel.start.clamp(
+                        0,
+                        mapped.plainDisplayText.length,
+                      );
+                      final safeEnd = sel.end.clamp(
+                        safeStart,
+                        mapped.plainDisplayText.length,
+                      );
                       _hlFloating.show(
                         context: context,
                         keyPrefix: 'reader',
                         anchorKey: anchorKey,
+                        selectedText: mapped.plainDisplayText.substring(
+                          safeStart,
+                          safeEnd,
+                        ),
                         onPickColor: (hex) => _applyColorToSelection(
                           segment: seg,
                           mapped: mapped,

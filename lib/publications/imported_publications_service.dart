@@ -7,6 +7,7 @@ import 'package:xml/xml.dart';
 
 import '../core/app_logger.dart';
 import '../database/app_database.dart';
+import '../sync/synced_kv_bridge.dart';
 
 /// Erro controlado ao importar publicações locais em EPUB ou tentar JWPUB.
 class PublicationImportException implements Exception {
@@ -1262,6 +1263,7 @@ class ImportedPublicationsService {
             updatedAt: drift.Value(DateTime.now()),
           ),
         );
+    await SyncedKvBridge.publishKvChange(db, key: key, value: value);
   }
 
   static String _decodeFileUtf8(ArchiveFile f) {

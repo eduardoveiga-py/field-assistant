@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../database/app_database.dart';
 import '../inbox/email_account_model.dart';
 import '../inbox/oauth_token_store.dart';
+import '../sync/synced_kv_bridge.dart';
 import 'app_logger.dart';
 
 /// Gerencia a **Conta Google Padrão** do aplicativo (1ª conta Gmail conectada por
@@ -161,6 +162,16 @@ class GoogleMasterAccountService {
       await _writeKv(db, primaryAccountIdKvKey, target.id);
       await _writeKv(db, primaryAccountEmailKvKey, target.email);
     });
+    await SyncedKvBridge.publishKvChange(
+      db,
+      key: primaryAccountIdKvKey,
+      value: target.id,
+    );
+    await SyncedKvBridge.publishKvChange(
+      db,
+      key: primaryAccountEmailKvKey,
+      value: target.email,
+    );
 
     final secure = secureStorage ?? const FlutterSecureStorage();
     final store = tokenStore ?? OAuthTokenStore(secureStorage: secure);

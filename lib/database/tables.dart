@@ -154,6 +154,11 @@ class Appointments extends Table {
   BoolColumn get isProvisional =>
       boolean().withDefault(const Constant(false))();
   TextColumn get taskId => text().nullable().named('task_id')();
+  TextColumn get recurrenceSeriesId =>
+      text().nullable().named('recurrence_series_id')();
+  TextColumn get recurrenceRule => text().nullable().named('recurrence_rule')();
+  TextColumn get parentBlockId => text().nullable().named('parent_block_id')();
+  TextColumn get blockCategory => text().nullable().named('block_category')();
 
   // Auditoria e sincronização
   DateTimeColumn get createdAt => dateTime()();
@@ -518,6 +523,8 @@ class AppLanguages extends Table {
       boolean().withDefault(const Constant(false)).named('is_default')();
   DateTimeColumn get createdAt => dateTime().named('created_at')();
   DateTimeColumn get updatedAt => dateTime().named('updated_at')();
+  DateTimeColumn get deletedAt => dateTime().nullable().named('deleted_at')();
+  IntColumn get revision => integer().withDefault(const Constant(1))();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -938,6 +945,49 @@ class TicunaTags extends Table {
   TextColumn get id => text()();
   TextColumn get name => text().unique()();
   TextColumn get createdAt => text().named('created_at')();
+  TextColumn get updatedAt => text().nullable().named('updated_at')();
+  DateTimeColumn get deletedAt => dateTime().nullable().named('deleted_at')();
+  IntColumn get revision => integer().withDefault(const Constant(1))();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+// ==========================================
+// MÓDULO S — RELAY E2EE ENTRE DISPOSITIVOS & KV SINCRONIZADO
+// ==========================================
+@DataClassName('EmailRemoteActionEntry')
+class EmailRemoteActions extends Table {
+  TextColumn get id => text()(); // UUID v4
+  TextColumn get accountId => text().named('account_id')();
+  TextColumn get actionType => text().named('action_type')(); // email_read, email_move, email_delete, email_send, email_reply, email_forward, calendar_delete
+  TextColumn get targetEntryId => text().nullable().named('target_entry_id')();
+  TextColumn get payloadJson => text().named('payload_json')();
+  TextColumn get clientRequestId => text().named('client_request_id')();
+  TextColumn get status => text().withDefault(
+    const Constant('pending'),
+  )(); // pending, claimed, executed, failed
+  TextColumn get claimedByDeviceId =>
+      text().nullable().named('claimed_by_device_id')();
+  DateTimeColumn get claimedAt => dateTime().nullable().named('claimed_at')();
+  DateTimeColumn get executedAt => dateTime().nullable().named('executed_at')();
+  TextColumn get errorMessage => text().nullable().named('error_message')();
+  DateTimeColumn get createdAt => dateTime().named('created_at')();
+  DateTimeColumn get updatedAt => dateTime().named('updated_at')();
+  DateTimeColumn get deletedAt => dateTime().nullable().named('deleted_at')();
+  IntColumn get revision => integer().withDefault(const Constant(1))();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+@DataClassName('SyncedKvEntry')
+class SyncedKvEntries extends Table {
+  TextColumn get id => text()(); // Chave canônica de domínio
+  TextColumn get valueJson => text().named('value_json')();
+  DateTimeColumn get updatedAt => dateTime().named('updated_at')();
+  DateTimeColumn get deletedAt => dateTime().nullable().named('deleted_at')();
+  IntColumn get revision => integer().withDefault(const Constant(1))();
 
   @override
   Set<Column> get primaryKey => {id};

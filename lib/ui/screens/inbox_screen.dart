@@ -19,7 +19,9 @@ import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../core/google_master_account_service.dart';
+import '../../core/sync_timestamp.dart';
 import '../../database/app_database.dart';
+import '../../inbox/delegated_email_relay_service.dart';
 import '../../inbox/email_account_model.dart';
 import '../../inbox/email_contacts_manager.dart';
 import '../../inbox/email_html_sanitizer.dart';
@@ -95,6 +97,9 @@ class InboxScreen extends ConsumerStatefulWidget {
     String? initialBody,
     String? initialAccountEmail,
     List<Map<String, dynamic>>? initialAttachments,
+    String composeActionType = 'email_send',
+    String? replyToEntryId,
+    String? forwardFromEntryId,
   }) async {
     final db = ref.read(repositoryProvider).db;
     final accounts = await EmailAccountsManager.loadAccounts(db);
@@ -139,6 +144,9 @@ class InboxScreen extends ConsumerStatefulWidget {
       initBody: initBody,
       initTags: initTags,
       initialAttachments: initialAttachments,
+      composeActionType: composeActionType,
+      replyToEntryId: replyToEntryId,
+      forwardFromEntryId: forwardFromEntryId,
     );
   }
 

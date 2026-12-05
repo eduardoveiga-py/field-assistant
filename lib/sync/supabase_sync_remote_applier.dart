@@ -11,7 +11,9 @@ mixin _SupabaseSyncRemoteApplier on _SupabaseSyncServiceBase {
     final normalized = SupabaseSyncPayloadCodec.normalizeRemotePayload(
       remoteRecord,
     );
-    final id = normalized['id'] as String?;
+    final id =
+        (normalized['id'] ?? normalized['studyId'] ?? normalized['study_id'])
+            ?.toString();
     if (id == null || id.isEmpty) return false;
 
     try {

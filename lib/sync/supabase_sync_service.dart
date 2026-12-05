@@ -34,6 +34,7 @@ import 'realtime_sync_notifier.dart';
 import 'supabase_keepalive_service.dart';
 import 'supabase_media_migration_service.dart';
 import 'supabase_sync_payload_codec.dart';
+import 'synced_kv_bridge.dart';
 
 part 'supabase_sync_local_store.dart';
 part 'supabase_sync_legacy_media.dart';
@@ -106,6 +107,7 @@ abstract class _SupabaseSyncServiceBase {
   bool get isConfigured;
   SyncStatus get _currentStatus;
   RealtimeSyncNotifier get realtimeNotifier;
+  Future<void> Function(Set<String> appliedTables)? get onRemoteTablesApplied;
 
   Future<({String? ownerId, SyncProcessResult? blockedResult})>
   _evaluateSyncGate(SupabaseClient? client);
@@ -411,7 +413,18 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
     'knowledge_links',
     'ticuna_words',
     'ticuna_phrases',
+    'app_languages',
+    'ticuna_tags',
+    'student_manual_order',
+    'external_calendar_events',
+    'calendar_event_links',
+    'email_remote_actions',
+    'synced_kv_entries',
   ];
+
+  /// Hook invocado após aplicação de tabelas remotas via E2EE (ex.: relay de ações).
+  @override
+  Future<void> Function(Set<String> appliedTables)? onRemoteTablesApplied;
 
   SupabaseSyncService({
     required this.db,
@@ -540,8 +553,28 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
       );
     }
 
-    if (!await e2eeService.isKeyInstalled(ownerDecision.activeUserId!)) {
-      if (await e2eeService.isWebPinLocked(ownerDecision.activeUserId!)) {
+    final keyStatus = await e2eeService.probeKeyStatus(
+      ownerDecision.activeUserId!,
+    );
+    if (keyStatus == E2eeKeyStatus.transientError) {
+      _setStatus(SyncStatus.savedLocally);
+      const transientMsg =
+          'Armazenamento seguro (Keychain/Keystore) momentaneamente ocupado ao retomar o app. Tentaremos novamente em instantes sem exigir as 24 palavras.';
+      return (
+        ownerId: null,
+        blockedResult: const SyncProcessResult(
+          totalProcessed: 0,
+          successCount: 0,
+          failureCount: 0,
+          conflictCount: 0,
+          errors: [transientMsg],
+          message: transientMsg,
+        ),
+      );
+    }
+    if (keyStatus != E2eeKeyStatus.installed) {
+      if (keyStatus == E2eeKeyStatus.webPinLocked ||
+          await e2eeService.isWebPinLocked(ownerDecision.activeUserId!)) {
         _setStatus(SyncStatus.savedLocally);
         const pinLockedMsg =
             'Cofre protegido por PIN legado neste navegador. Desbloqueie uma última vez nas Configurações ou toque no ícone de nuvem para manter acesso automático via Supabase.';
@@ -645,9 +678,45 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
     return result;
   }
 
+  /// Renova proativamente a sessão JWT do Supabase após retorno de segundo plano
+  /// (especialmente iPad/iOS após horas minimizado) antes de executar pull/push E2EE.
+  Future<bool> ensureFreshSession([SupabaseClient? clientArg]) async {
+    if (clientOverride != null) return true;
+    SupabaseClient? client = clientArg;
+    if (client == null && isInitialized) {
+      try {
+        client = Supabase.instance.client;
+      } catch (_) {
+        return false;
+      }
+    }
+    if (client == null) return false;
+    final session = client.auth.currentSession;
+    if (session == null) return false;
+    if (!session.isExpired) return true;
+    try {
+      await client.auth.refreshSession().timeout(const Duration(seconds: 8));
+      return client.auth.currentSession != null;
+    } on AuthException catch (e, st) {
+      AppLogger.warning(
+        'Sessão Supabase expirada ao retomar; aguardando reconexão ou login: ${e.message}',
+        e,
+        st,
+      );
+      return false;
+    } catch (e, st) {
+      AppLogger.debug(
+        'Não foi possível renovar JWT no momento da retomada (seguindo offline-first): $e',
+        st,
+      );
+      return false;
+    }
+  }
+
   /// Inicia inscrição Realtime opaca (Broadcast + `encrypted_records`) quando o gate E2EE permite.
   Future<void> ensureRealtimeStarted({
     required void Function() onRemoteActivity,
+    bool forceReconnect = false,
   }) async {
     if (!isConfigured || _legacyTestMode) return;
     SupabaseClient? client;
@@ -660,12 +729,14 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
       );
       return;
     }
+    await ensureFreshSession(client);
     final gate = await _evaluateSyncGate(client);
     if (gate.blockedResult != null || gate.ownerId == null) return;
     await _realtimeNotifier.start(
       client: client,
       ownerId: gate.ownerId!,
       onRemoteActivity: onRemoteActivity,
+      forceReconnect: forceReconnect,
     );
   }
 
@@ -725,6 +796,9 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
   }
 
   Future<SyncProcessResult> _runSync() async {
+    if (clientOverride == null && isInitialized) {
+      await ensureFreshSession();
+    }
     try {
       await _serializeSyncOperation(_reconcileResolvableConflictsInternal);
     } catch (e, st) {
@@ -745,6 +819,15 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
       return pullResult;
     }
     if (!_legacyTestMode) {
+      try {
+        await SyncedKvBridge.snapshotSyncableKvToSyncedTable(db);
+      } catch (e, st) {
+        AppLogger.warning(
+          'Falha não-bloqueante ao espelhar chaves KV sincronizáveis E2EE',
+          e,
+          st,
+        );
+      }
       try {
         await enqueueMissingLocalRecordsForSync(force: false);
       } catch (e, st) {

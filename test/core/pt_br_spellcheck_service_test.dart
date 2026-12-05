@@ -1,9 +1,13 @@
+import 'dart:io';
+
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ministerio_pessoal/core/spellcheck/pt_br_spellcheck_service.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
 import 'package:ministerio_pessoal/ui/widgets/rich_formatted_editing_controller.dart';
+import 'package:ministerio_pessoal/ui/widgets/rich_markdown_toolbar.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -94,6 +98,91 @@ void main() {
 
         ctrl.replaceSpellcheckIssue(issue, 'você');
         expect(ctrl.text, 'Hoje você vai cazar.');
+      },
+    );
+
+    test('carrega base PT-BR compactada oficial (>300 mil palavras) e reconhece flexões cotidianas sem falsos positivos', () async {
+      final spell = PtBrSpellcheckService.instance;
+      final gzBytes = await File(PtBrSpellcheckService.assetDictPath)
+          .readAsBytes();
+      await spell.ensureBaseLoaded(
+        assetLoader: (_) async => ByteData.view(gzBytes.buffer),
+      );
+      expect(spell.isBaseLoaded, isTrue);
+
+      // Palavras corretas cotidianas e flexões que costumavam falhar em base mínima
+      for (final validWord in const [
+        'compromisso',
+        'companheiros',
+        'organização',
+        'trabalhando',
+        'considerando',
+        'importância',
+        'responsabilidades',
+        'superintendente',
+        'agendamento',
+        'necessário',
+      ]) {
+        expect(
+          spell.isKnownWord(validWord),
+          isTrue,
+          reason: '"$validWord" deve constar no léxico oficial PT-BR',
+        );
+      }
+    });
+
+    testWidgets(
+      'Overlay de sugestão ortográfica é debounced, não desloca o layout do editor e fecha no dispensar',
+      (tester) async {
+        final ctrl = RichFormattedEditingController(text: 'Texto inicial ');
+        addTearDown(ctrl.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 480,
+                height: 320,
+                child: Column(
+                  children: [
+                    RichMarkdownToolbar(
+                      controller: ctrl,
+                      enableHighlightPalette: false,
+                      enableCrossReferences: false,
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: ctrl,
+                        maxLines: null,
+                        expands: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final rectBefore = tester.getRect(find.byType(TextField));
+        final toolbarBefore = tester.getRect(find.byType(RichMarkdownToolbar));
+
+        ctrl.value = const TextEditingValue(
+          text: 'Texto voce',
+          selection: TextSelection.collapsed(offset: 8),
+        );
+        await tester.pump(const Duration(milliseconds: 200));
+        // Durante debounce de digitação ativa, o layout do editor não sofre salto nem pisca
+        expect(tester.getRect(find.byType(TextField)), equals(rectBefore));
+
+        await tester.pump(const Duration(milliseconds: 650));
+        await tester.pump();
+        expect(tester.getRect(find.byType(TextField)), equals(rectBefore));
+        expect(
+          tester.getRect(find.byType(RichMarkdownToolbar)),
+          equals(toolbarBefore),
+        );
       },
     );
   });

@@ -4,6 +4,7 @@ import 'package:drift/drift.dart' as drift;
 
 import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
+import '../sync/synced_kv_bridge.dart';
 
 /// Modelo de contato salvo para e-mails teocráticos e externos (JWPUB, Exchange, Google, Hotmail)
 class EmailContact {
@@ -105,6 +106,18 @@ class EmailContactsManager {
     );
 
     final encoded = jsonEncode(map.values.map((c) => c.toJson()).toList());
+    await _persistContactsJson(
+      db,
+      encoded,
+      enqueueSync: source != 'auto_sender',
+    );
+  }
+
+  static Future<void> _persistContactsJson(
+    AppDatabase db,
+    String encoded, {
+    bool enqueueSync = true,
+  }) async {
     await db
         .into(db.appKvStore)
         .insertOnConflictUpdate(
@@ -114,6 +127,13 @@ class EmailContactsManager {
             updatedAt: drift.Value(DateTime.now()),
           ),
         );
+    if (enqueueSync) {
+      await SyncedKvBridge.publishKvChange(
+        db,
+        key: _kvStoreKey,
+        value: encoded,
+      );
+    }
   }
 
   /// Registra automaticamente o remetente de uma nova mensagem recebida
@@ -156,15 +176,7 @@ class EmailContactsManager {
         .where((c) => c.email.toLowerCase() != email.trim().toLowerCase())
         .toList();
     final encoded = jsonEncode(filtered.map((c) => c.toJson()).toList());
-    await db
-        .into(db.appKvStore)
-        .insertOnConflictUpdate(
-          AppKvStoreCompanion.insert(
-            key: _kvStoreKey,
-            value: encoded,
-            updatedAt: drift.Value(DateTime.now()),
-          ),
-        );
+    await _persistContactsJson(db, encoded);
   }
 
   /// Atualiza os dados de um contato existente (permitindo alteração de nome e e-mail)

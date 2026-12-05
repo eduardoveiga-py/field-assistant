@@ -268,6 +268,13 @@ extension _InboxEmailMutations on _InboxScreenState {
         interactive: showFeedback,
       );
       if (!mounted) return;
+      unawaited(() async {
+        try {
+          await ref.read(supabaseSyncServiceProvider).sync();
+        } catch (e, st) {
+          AppLogger.debug('Sync pós-leitura de e-mail adiado: $e', st);
+        }
+      }());
       if (showFeedback) {
         _updateState(() {
           _isEmailSelectionMode = false;
@@ -283,8 +290,8 @@ extension _InboxEmailMutations on _InboxScreenState {
         final label = isRead ? 'lida(s)' : 'não lida(s)';
         final syncSuffix = res.remoteSynced > 0
             ? ' e sincronizada(s) com o servidor.'
-            : (res.hasReadOnlyAccountNotice
-                  ? ' (conta Exchange/Hub permanece somente leitura no servidor).'
+            : (res.delegatedRelay > 0
+                  ? ' (sincronizado via E2EE — aguardando dispositivo autenticado).'
                   : '.');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -355,6 +362,13 @@ extension _InboxEmailMutations on _InboxScreenState {
         interactive: true,
       );
       if (!mounted) return;
+      unawaited(() async {
+        try {
+          await ref.read(supabaseSyncServiceProvider).sync();
+        } catch (e, st) {
+          AppLogger.debug('Sync pós-movimentação de e-mail adiado: $e', st);
+        }
+      }());
       _updateState(() {
         _isEmailSelectionMode = false;
         _selectedEmailIds.clear();
@@ -371,8 +385,8 @@ extension _InboxEmailMutations on _InboxScreenState {
       } else {
         final syncNote = res.remoteSynced > 0
             ? ' e atualizado no servidor.'
-            : (res.hasReadOnlyAccountNotice
-                  ? ' (movido localmente; servidor Exchange/Hub somente leitura).'
+            : (res.delegatedRelay > 0
+                  ? ' (enviado via E2EE — aguardando dispositivo autenticado).'
                   : '.');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -440,6 +454,13 @@ extension _InboxEmailMutations on _InboxScreenState {
       );
       final res = await coordinator.deleteMessages(targets, interactive: true);
       if (!mounted) return;
+      unawaited(() async {
+        try {
+          await ref.read(supabaseSyncServiceProvider).sync();
+        } catch (e, st) {
+          AppLogger.debug('Sync pós-exclusão de e-mail adiado: $e', st);
+        }
+      }());
       _updateState(() {
         _isEmailSelectionMode = false;
         _selectedEmailIds.clear();
@@ -448,9 +469,12 @@ extension _InboxEmailMutations on _InboxScreenState {
           _stickyOpenedEmailId = null;
         }
       });
+      final relaySuffix = res.delegatedRelay > 0
+          ? ' Sincronizado via E2EE para efetivação no servidor.'
+          : '';
       final msg = allInTrash
-          ? '${targets.length} e-mail(s) excluído(s) definitivamente.'
-          : '${targets.length} e-mail(s) movido(s) para a Lixeira.';
+          ? '${targets.length} e-mail(s) excluído(s) definitivamente.$relaySuffix'
+          : '${targets.length} e-mail(s) movido(s) para a Lixeira.$relaySuffix';
       if (res.warnings.isNotEmpty) {
         await _showSyncOrMutationErrorSnackBar(
           warnings: res.warnings,

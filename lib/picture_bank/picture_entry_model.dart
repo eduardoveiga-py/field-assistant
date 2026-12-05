@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
+import '../sync/synced_kv_bridge.dart';
 
 /// Modelo de gravura/foto teocrática do Banco de Gravuras
 class PictureEntry {
@@ -121,6 +122,7 @@ class PictureBankManager {
             updatedAt: drift.Value(DateTime.now()),
           ),
         );
+    await SyncedKvBridge.publishKvChange(db, key: _kvKey, value: encoded);
   }
 
   /// Adiciona ou edita uma gravura

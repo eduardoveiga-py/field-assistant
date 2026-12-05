@@ -14,6 +14,7 @@ import '../../core/date_utils.dart';
 import '../../database/app_database.dart';
 import '../../database/repository.dart';
 import '../../appointments/availability_engine.dart';
+import '../../appointments/ministry_schedule_policy.dart';
 import '../../appointments/schedule_release_coordinator.dart';
 import '../../publications/publication_catalog.dart';
 import '../../publications/publication_link_resolver.dart';
