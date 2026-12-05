@@ -374,9 +374,14 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Mais Recursos do Ministério',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  const Expanded(
+                    child: Text(
+                      'Mais Recursos do Ministério',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.close),
@@ -680,7 +685,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       final railDestinations = <NavigationRailDestination>[];
       final railFeatures = <AppFeature?>[];
 
-      final railCandidates = [
+      const primaryRailOrder = [
         AppFeature.today,
         AppFeature.people,
         AppFeature.phones,
@@ -696,6 +701,12 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         AppFeature.knowledge,
         AppFeature.pictureBank,
         AppFeature.officialDocuments,
+        AppFeature.hourglass,
+      ];
+      final railCandidates = <AppFeature>[
+        ...primaryRailOrder,
+        for (final f in AppFeature.values)
+          if (!primaryRailOrder.contains(f)) f,
       ];
 
       for (final f in railCandidates) {

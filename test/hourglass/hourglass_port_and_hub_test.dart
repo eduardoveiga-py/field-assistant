@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ministerio_pessoal/core/feature_registry.dart';
@@ -13,6 +14,7 @@ import 'package:ministerio_pessoal/hourglass/hourglass_port_service.dart';
 import 'package:ministerio_pessoal/hourglass/hourglass_repository.dart';
 import 'package:ministerio_pessoal/knowledge/knowledge_manager.dart';
 import 'package:ministerio_pessoal/knowledge/knowledge_search_common.dart';
+import 'package:ministerio_pessoal/ui/main_navigation_shell.dart';
 import 'package:ministerio_pessoal/ui/providers.dart';
 import 'package:ministerio_pessoal/ui/screens/hourglass_hub_screen.dart';
 
@@ -396,6 +398,96 @@ void main() {
 
         await tester.pumpWidget(const SizedBox());
         await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
+
+    testWidgets(
+      'MainNavigationShell expõe Hourglass no NavigationRail (Desktop/iPad) e no menu Mais (Mobile)',
+      (tester) async {
+        // 1. Desktop / iPad (>= 768px)
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final desktopDb = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(desktopDb.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [databaseProvider.overrideWithValue(desktopDb)],
+            child: const MaterialApp(
+              localizationsDelegates: [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: [Locale('pt', 'BR')],
+              home: MainNavigationShell(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final hourglassRailLabel = find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('Hourglass'),
+        );
+        expect(hourglassRailLabel, findsOneWidget);
+        await tester.ensureVisible(hourglassRailLabel);
+        await tester.pumpAndSettle();
+        await tester.tap(hourglassRailLabel);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(HourglassHubScreen), findsOneWidget);
+        expect(find.text('Hourglass · Gestão Congregacional'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // 2. Mobile (< 768px)
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+
+        final mobileDb = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(mobileDb.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [databaseProvider.overrideWithValue(mobileDb)],
+            child: const MaterialApp(
+              localizationsDelegates: [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: [Locale('pt', 'BR')],
+              home: MainNavigationShell(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final maisNav = find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('Mais'),
+        );
+        expect(maisNav, findsOneWidget);
+        await tester.tap(maisNav);
+        await tester.pumpAndSettle();
+
+        final hourglassMoreItem = find.text('Hourglass & S-13');
+        expect(hourglassMoreItem, findsOneWidget);
+        await tester.ensureVisible(hourglassMoreItem);
+        await tester.pumpAndSettle();
+        await tester.tap(hourglassMoreItem);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(HourglassHubScreen), findsOneWidget);
+        expect(find.text('Hourglass · Gestão Congregacional'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 100));
       },
     );
   });
