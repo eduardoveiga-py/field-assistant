@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/app_theme.dart';
+import '../../../core/spellcheck/pt_br_spellcheck_service.dart';
 import '../../../database/app_database.dart';
 import '../../../references/app_reference.dart';
 import '../../providers.dart';
@@ -504,19 +505,64 @@ class _SecondBrainRichEditorState extends ConsumerState<SecondBrainRichEditor> {
           onChanged: widget.onChanged,
         ),
         SizedBox(height: keyboardOpen ? 4 : 6),
-        TextField(
-          controller: widget.controller,
-          minLines: effectiveMinLines,
-          maxLines: widget.maxLines,
-          scrollPadding: const EdgeInsets.only(bottom: 148),
-          onChanged: (_) => widget.onChanged?.call(),
-          decoration: InputDecoration(
-            labelText: widget.labelText,
-            hintText: widget.hintText,
-            alignLabelWithHint: true,
-            border: const OutlineInputBorder(),
-            isDense: keyboardOpen,
-          ),
+        AnimatedBuilder(
+          animation: widget.controller,
+          builder: (ctx, _) {
+            final rich = widget.controller is RichFormattedEditingController
+                ? widget.controller as RichFormattedEditingController
+                : null;
+            final align = rich?.dominantTextAlign ?? TextAlign.start;
+            final indent = rich?.currentLineIndent ?? 0;
+            return TextField(
+              controller: widget.controller,
+              textAlign: align,
+              minLines: effectiveMinLines,
+              maxLines: widget.maxLines,
+              scrollPadding: const EdgeInsets.only(bottom: 148),
+              onChanged: (_) => widget.onChanged?.call(),
+              contextMenuBuilder: (menuCtx, editableTextState) {
+                final issue = rich?.issueAtCursor;
+                final items = <ContextMenuButtonItem>[
+                  if (issue != null && rich != null) ...[
+                    for (final sug in issue.suggestions)
+                      ContextMenuButtonItem(
+                        label: 'Corrigir: $sug',
+                        onPressed: () {
+                          ContextMenuController.removeAny();
+                          rich.replaceSpellcheckIssue(issue, sug);
+                          widget.onChanged?.call();
+                        },
+                      ),
+                    ContextMenuButtonItem(
+                      label: '+ Adicionar "${issue.word}" ao dicionário',
+                      onPressed: () {
+                        ContextMenuController.removeAny();
+                        PtBrSpellcheckService.instance.addCustomWord(
+                          issue.word,
+                          db: _tryReadDb(),
+                        );
+                        rich.setSpellCheckEnabled(false);
+                        rich.setSpellCheckEnabled(true);
+                      },
+                    ),
+                  ],
+                  ...editableTextState.contextMenuButtonItems,
+                ];
+                return AdaptiveTextSelectionToolbar.buttonItems(
+                  anchors: editableTextState.contextMenuAnchors,
+                  buttonItems: items,
+                );
+              },
+              decoration: InputDecoration(
+                labelText: widget.labelText,
+                hintText: widget.hintText,
+                helperText: indent > 0 ? 'Margem/recuo nível $indent' : null,
+                alignLabelWithHint: true,
+                border: const OutlineInputBorder(),
+                isDense: keyboardOpen,
+              ),
+            );
+          },
         ),
         if (_activeTriggerType == 'wikilink')
           _buildWikiPopup(isDark)

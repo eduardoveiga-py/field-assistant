@@ -228,7 +228,7 @@ extension _SettingsEmailSignatureDialog on _SettingsScreenState {
                                 setDlgState(() {});
                               },
                             ),
-                            PopupMenuButton<double>(
+                            SearchablePopupMenuButton<double>(
                               tooltip: 'Tamanho do texto',
                               icon: const Icon(Icons.format_size, size: 18),
                               onSelected: (val) {
@@ -250,7 +250,7 @@ extension _SettingsEmailSignatureDialog on _SettingsScreenState {
                                 ),
                               ],
                             ),
-                            PopupMenuButton<String>(
+                            SearchablePopupMenuButton<String>(
                               tooltip: 'Cor do texto',
                               icon: const Icon(
                                 Icons.color_lens_outlined,

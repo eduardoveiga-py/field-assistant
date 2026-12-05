@@ -2,7 +2,9 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart' as drift;
 
+import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
+import '../sync/synced_kv_bridge.dart';
 
 /// Modelo de contato salvo para e-mails teocráticos e externos (JWPUB, Exchange, Google, Hotmail)
 class EmailContact {
@@ -35,13 +37,9 @@ class EmailContact {
     updatedAt: json['updatedAt'] != null
         ? DateTime.tryParse(json['updatedAt'] as String) ?? DateTime.now()
         : DateTime.now(),
-    tags:
-        (json['tags'] as List?)
-            ?.map((e) => e.toString().trim())
-            .where((e) => e.isNotEmpty)
-            .toSet()
-            .toList() ??
-        const [],
+    tags: TagNormalizer.normalizeList(
+      (json['tags'] as List?)?.map((e) => e.toString()) ?? const [],
+    ),
   );
 
   String get displayName => name.trim().isNotEmpty ? '$name <$email>' : email;
@@ -96,7 +94,7 @@ class EmailContactsManager {
         ? parsed.name
         : (map[parsed.email]?.name ?? '');
     final effectiveTags = tags != null
-        ? tags.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet().toList()
+        ? TagNormalizer.normalizeList(tags)
         : (map[parsed.email]?.tags ?? const []);
 
     map[parsed.email] = EmailContact(
@@ -108,6 +106,18 @@ class EmailContactsManager {
     );
 
     final encoded = jsonEncode(map.values.map((c) => c.toJson()).toList());
+    await _persistContactsJson(
+      db,
+      encoded,
+      enqueueSync: source != 'auto_sender',
+    );
+  }
+
+  static Future<void> _persistContactsJson(
+    AppDatabase db,
+    String encoded, {
+    bool enqueueSync = true,
+  }) async {
     await db
         .into(db.appKvStore)
         .insertOnConflictUpdate(
@@ -117,6 +127,13 @@ class EmailContactsManager {
             updatedAt: drift.Value(DateTime.now()),
           ),
         );
+    if (enqueueSync) {
+      await SyncedKvBridge.publishKvChange(
+        db,
+        key: _kvStoreKey,
+        value: encoded,
+      );
+    }
   }
 
   /// Registra automaticamente o remetente de uma nova mensagem recebida
@@ -159,15 +176,7 @@ class EmailContactsManager {
         .where((c) => c.email.toLowerCase() != email.trim().toLowerCase())
         .toList();
     final encoded = jsonEncode(filtered.map((c) => c.toJson()).toList());
-    await db
-        .into(db.appKvStore)
-        .insertOnConflictUpdate(
-          AppKvStoreCompanion.insert(
-            key: _kvStoreKey,
-            value: encoded,
-            updatedAt: drift.Value(DateTime.now()),
-          ),
-        );
+    await _persistContactsJson(db, encoded);
   }
 
   /// Atualiza os dados de um contato existente (permitindo alteração de nome e e-mail)
@@ -239,10 +248,15 @@ class EmailContactsManager {
     var list = contactsMap.values.toList();
     final q = query.trim().toLowerCase();
     if (q.isNotEmpty) {
+      final qNorm = TagNormalizer.stripAccents(q);
       list = list.where((c) {
-        return c.name.toLowerCase().contains(q) ||
+        return TagNormalizer.stripAccents(c.name.toLowerCase())
+                .contains(qNorm) ||
             c.email.toLowerCase().contains(q) ||
-            c.tags.any((t) => t.toLowerCase().contains(q));
+            c.tags.any(
+              (t) =>
+                  TagNormalizer.stripAccents(t.toLowerCase()).contains(qNorm),
+            );
       }).toList();
     }
 

@@ -17,6 +17,14 @@ import 'crypto/encrypted_record.dart';
 class E2eeLocalBackfill {
   E2eeLocalBackfill._();
 
+  static const Set<String> _builtInLanguageSeedIds = {
+    'tca',
+    'por',
+    'spa',
+    'gub',
+    'yan',
+  };
+
   static String doneFlagKey(String ownerId) =>
       'e2ee_initial_backfill_done_v1_${ownerId.trim()}';
 
@@ -114,15 +122,18 @@ class E2eeLocalBackfill {
           .customSelect('PRAGMA table_info($table)')
           .get();
       final colNames = colsResult.map((c) => c.read<String>('name')).toSet();
-      if (!colNames.contains('id')) continue;
+      final pkCol = colNames.contains('id')
+          ? 'id'
+          : (colNames.contains('study_id') ? 'study_id' : null);
+      if (pkCol == null) continue;
 
       final querySql = colNames.contains('deleted_at')
-          ? 'SELECT id FROM $table WHERE deleted_at IS NULL'
-          : 'SELECT id FROM $table';
+          ? 'SELECT $pkCol AS row_pk FROM $table WHERE deleted_at IS NULL'
+          : 'SELECT $pkCol AS row_pk FROM $table';
       final idRows = await db.customSelect(querySql).get();
 
       for (final row in idRows) {
-        final id = row.read<String>('id').trim();
+        final id = row.read<String>('row_pk').trim();
         if (id.isEmpty) continue;
 
         final queueKey = '$table|$id';
@@ -139,6 +150,13 @@ class E2eeLocalBackfill {
 
         final localMap = await loadLocalRow(table, id);
         if (localMap == null) continue;
+        if (table == 'app_languages' &&
+            _builtInLanguageSeedIds.contains(id) &&
+            ((localMap['revision'] as num?)?.toInt() ?? 1) <= 1 &&
+            localMap['deletedAt'] == null &&
+            localMap['deleted_at'] == null) {
+          continue;
+        }
 
         final normalized = SyncTimestamp.normalizeMapDates(localMap);
         normalized['id'] = id;

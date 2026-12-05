@@ -311,7 +311,8 @@ class SecondBrainReviewService {
                     t.deletedAt.isNull() &
                     t.nextReviewAt.isNotNull() &
                     t.nextReviewAt.isSmallerOrEqualValue(currentNow) &
-                    t.category.like('official_%').not(),
+                    t.category.like('official_%').not() &
+                    t.category.like('hourglass_%').not(),
               )
               ..orderBy([
                 (t) => drift.OrderingTerm(

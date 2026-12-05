@@ -57,6 +57,8 @@ class JwEmailMessage {
   final String? hubType; // 'letter', 'announcement', 'form', 'policy'
   /// Indica carga leve (apenas metadados de estado, sem re-baixar corpo/anexos).
   final bool isMetadataOnly;
+  final bool isPendingRelay;
+  final String? relayError;
 
   JwEmailMessage({
     required this.id,
@@ -82,6 +84,8 @@ class JwEmailMessage {
     this.isHubCommunication = false,
     this.hubType,
     this.isMetadataOnly = false,
+    this.isPendingRelay = false,
+    this.relayError,
   });
 
   /// Remove `rawBytes` (`Uint8List`) e converte eventuais buffers binários antes da persistência em JSON/SQLite,
@@ -190,6 +194,8 @@ class JwEmailMessage {
     bool? isHubCommunication,
     String? hubType,
     bool? isMetadataOnly,
+    bool? isPendingRelay,
+    String? relayError,
   }) {
     return JwEmailMessage(
       id: id ?? this.id,
@@ -215,6 +221,8 @@ class JwEmailMessage {
       isHubCommunication: isHubCommunication ?? this.isHubCommunication,
       hubType: hubType ?? this.hubType,
       isMetadataOnly: isMetadataOnly ?? this.isMetadataOnly,
+      isPendingRelay: isPendingRelay ?? this.isPendingRelay,
+      relayError: relayError ?? this.relayError,
     );
   }
 
@@ -2273,7 +2281,10 @@ class JwEmailService {
             final meta = jsonDecode(entry.metadata) as Map<String, dynamic>;
             if (meta.containsKey('email')) {
               final emailMap = Map<String, dynamic>.from(meta['email'] as Map);
-              var msg = JwEmailMessage.fromJson(emailMap);
+              var msg = JwEmailMessage.fromJson(emailMap).copyWith(
+                isPendingRelay: meta['pendingRelay'] == true,
+                relayError: meta['relayError']?.toString(),
+              );
               if (hubOnly && !msg.isHubCommunication) continue;
               if (tagFilter != null &&
                   tagFilter.isNotEmpty &&

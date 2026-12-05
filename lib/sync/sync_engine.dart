@@ -1,4 +1,5 @@
 import 'sync_conflict_resolver.dart';
+import 'synced_kv_bridge.dart';
 
 enum SyncStatus {
   savedLocally,
@@ -179,6 +180,22 @@ class SyncEngine {
           conflicts: const <ConflictItem>[],
         );
       }
+      if (table == 'synced_kv_entries') {
+        final merged = SyncedKvBridge.mergeSyncedKvPayloads(
+          key: entityId,
+          localData: localData,
+          remoteData: remoteData,
+        );
+        return (
+          hasConflict: false,
+          mergedData: merged,
+          mergedMatchesRemote: !SyncConflictResolver.recordsDifferNonAudit(
+            merged,
+            remoteData,
+          ),
+          conflicts: const <ConflictItem>[],
+        );
+      }
       return (
         hasConflict: true,
         mergedData: threeWay.mergedData,
@@ -194,6 +211,23 @@ class SyncEngine {
           remoteData,
         )) {
       final merged = SyncConflictResolver.mergeInboxEntryRecords(
+        localData: localData,
+        remoteData: remoteData,
+      );
+      return (
+        hasConflict: false,
+        mergedData: merged,
+        mergedMatchesRemote: !SyncConflictResolver.recordsDifferNonAudit(
+          merged,
+          remoteData,
+        ),
+        conflicts: const <ConflictItem>[],
+      );
+    }
+
+    if (table == 'synced_kv_entries') {
+      final merged = SyncedKvBridge.mergeSyncedKvPayloads(
+        key: entityId,
         localData: localData,
         remoteData: remoteData,
       );

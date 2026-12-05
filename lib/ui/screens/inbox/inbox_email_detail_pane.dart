@@ -261,6 +261,56 @@ extension _InboxEmailDetailPane on _InboxScreenState {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (msg.isPendingRelay ||
+                      (msg.relayError?.isNotEmpty ?? false)) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: (msg.relayError?.isNotEmpty ?? false)
+                            ? Colors.red.withValues(alpha: 0.1)
+                            : Colors.indigo.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: (msg.relayError?.isNotEmpty ?? false)
+                              ? Colors.red.withValues(alpha: 0.4)
+                              : Colors.indigo.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            (msg.relayError?.isNotEmpty ?? false)
+                                ? Icons.error_outline
+                                : Icons.cloud_sync_outlined,
+                            size: 16,
+                            color: (msg.relayError?.isNotEmpty ?? false)
+                                ? Colors.red
+                                : Colors.indigo,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              (msg.relayError?.isNotEmpty ?? false)
+                                  ? 'Falha no servidor oficial: ${msg.relayError}'
+                                  : 'Alteração ou envio sincronizado via E2EE — aguardando dispositivo autenticado efetivar no servidor.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: (msg.relayError?.isNotEmpty ?? false)
+                                    ? Colors.red.shade700
+                                    : (isDark
+                                          ? Colors.indigo.shade200
+                                          : Colors.indigo.shade800),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   _ProfessionalEmailBodyView(
                     text: msg.bodyText,
                     html: msg.bodyHtml,
@@ -426,7 +476,7 @@ extension _InboxEmailDetailPane on _InboxScreenState {
           },
           child: compactLabel(Icons.send_rounded, 'Enviar E-mail'),
         )
-      else
+      else ...[
         OutlinedButton(
           key: Key('${keyPrefix}btn_email_reply'),
           style: outlinedStyle,
@@ -441,10 +491,39 @@ extension _InboxEmailDetailPane on _InboxScreenState {
               initialTo: replyTo,
               initialSubject: replySubj,
               initialAccountEmail: msg.accountEmail,
+              composeActionType: 'email_reply',
+              replyToEntryId: msg.id,
             );
           },
           child: compactLabel(Icons.reply_rounded, 'Responder'),
         ),
+        const SizedBox(width: 5),
+        OutlinedButton(
+          key: Key('${keyPrefix}btn_email_forward'),
+          style: outlinedStyle,
+          onPressed: () {
+            onDismissParent?.call();
+            final fwdSubj =
+                msg.subject.toLowerCase().startsWith('enc:') ||
+                    msg.subject.toLowerCase().startsWith('fwd:')
+                ? msg.subject
+                : 'Enc: ${msg.subject}';
+            final rawBody = msg.bodyHtml?.trim().isNotEmpty == true
+                ? msg.bodyHtml!
+                : msg.bodyText;
+            _showNewDraftDialog(
+              initialSubject: fwdSubj,
+              initialBody:
+                  '\n\n---------- Mensagem encaminhada ----------\nDe: ${msg.from}\nAssunto: ${msg.subject}\n\n$rawBody',
+              initialAccountEmail: msg.accountEmail,
+              initialAttachments: msg.attachments,
+              composeActionType: 'email_forward',
+              forwardFromEntryId: msg.id,
+            );
+          },
+          child: compactLabel(Icons.forward_to_inbox_outlined, 'Encaminhar'),
+        ),
+      ],
       const SizedBox(width: 5),
       OutlinedButton(
         key: Key('${keyPrefix}btn_email_toggle_read'),

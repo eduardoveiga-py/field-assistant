@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
+import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
 import 'knowledge_backlink_indexer.dart';
 import 'knowledge_search_index.dart';
@@ -42,6 +43,7 @@ class KnowledgeManager {
     String? description,
     String? iconName,
     String? colorHex,
+    String? coverJson,
     int sortOrder = 0,
   }) async {
     final areaId = (id != null && id.trim().isNotEmpty)
@@ -58,6 +60,9 @@ class KnowledgeManager {
             description: drift.Value(description?.trim()),
             iconName: drift.Value(iconName ?? 'layers'),
             colorHex: drift.Value(colorHex ?? '#6366F1'),
+            coverJson: (coverJson != null && coverJson.trim().isNotEmpty)
+                ? drift.Value(coverJson.trim())
+                : const drift.Value.absent(),
             sortOrder: drift.Value(sortOrder),
             createdAt: now,
             updatedAt: now,
@@ -76,6 +81,8 @@ class KnowledgeManager {
     String? description,
     String? iconName,
     String? colorHex,
+    String? coverJson,
+    bool clearCoverJson = false,
     int? sortOrder,
     bool? isArchived,
   }) async {
@@ -99,6 +106,13 @@ class KnowledgeManager {
         colorHex: colorHex != null
             ? drift.Value(colorHex)
             : const drift.Value.absent(),
+        coverJson: clearCoverJson
+            ? const drift.Value(null)
+            : (coverJson != null
+                  ? drift.Value(
+                      coverJson.trim().isEmpty ? null : coverJson.trim(),
+                    )
+                  : const drift.Value.absent()),
         sortOrder: sortOrder != null
             ? drift.Value(sortOrder)
             : const drift.Value.absent(),
@@ -211,7 +225,8 @@ class KnowledgeManager {
             (t) =>
                 t.parentNoteId.equals(parentNoteId) &
                 t.deletedAt.isNull() &
-                t.category.like('official_%').not(),
+                t.category.like('official_%').not() &
+                t.category.like('hourglass_%').not(),
           )
           ..orderBy([
             (t) => drift.OrderingTerm(
@@ -270,7 +285,7 @@ class KnowledgeManager {
       ),
       nextReviewAt: drift.Value(nextReviewAt),
       isPinned: drift.Value(isPinned),
-      tags: drift.Value(jsonEncode(tags)),
+      tags: drift.Value(jsonEncode(TagNormalizer.normalizeList(tags))),
       attachments: drift.Value(
         attachments != null ? jsonEncode(attachments) : '[]',
       ),
@@ -362,7 +377,7 @@ class KnowledgeManager {
                 ? drift.Value(nextReviewAt)
                 : const drift.Value.absent()),
       tags: tags != null
-          ? drift.Value(jsonEncode(tags))
+          ? drift.Value(jsonEncode(TagNormalizer.normalizeList(tags)))
           : const drift.Value.absent(),
       updatedAt: drift.Value(now),
       revision: existing != null
@@ -460,8 +475,12 @@ class KnowledgeManager {
     if (category != null && category.isNotEmpty && category != 'all') {
       q.where((t) => t.category.equals(category));
     } else {
-      // Categorias internas de documentos oficiais / templates possuem fluxo próprio
-      q.where((t) => t.category.like('official_%').not());
+      // Categorias internas de documentos oficiais / templates / Hourglass possuem fluxo próprio
+      q.where(
+        (t) =>
+            t.category.like('official_%').not() &
+            t.category.like('hourglass_%').not(),
+      );
     }
     if (projectId != null && projectId.isNotEmpty) {
       q.where((t) => t.projectId.equals(projectId));
@@ -725,8 +744,12 @@ class KnowledgeManager {
     if (category != null && category.isNotEmpty && category != 'all') {
       q.where((t) => t.category.equals(category));
     } else {
-      // Categorias internas de documentos oficiais / templates possuem fluxo próprio
-      q.where((t) => t.category.like('official_%').not());
+      // Categorias internas de documentos oficiais / templates / Hourglass possuem fluxo próprio
+      q.where(
+        (t) =>
+            t.category.like('official_%').not() &
+            t.category.like('hourglass_%').not(),
+      );
     }
     if (personId != null && personId.isNotEmpty) {
       q.where((t) => t.personId.equals(personId));
@@ -804,7 +827,7 @@ class KnowledgeManager {
       originInboxId: drift.Value(originInboxId),
       areaId: drift.Value(areaId),
       extractedText: drift.Value(effectiveExtracted),
-      tags: drift.Value(jsonEncode(tags)),
+      tags: drift.Value(jsonEncode(TagNormalizer.normalizeList(tags))),
       createdAt: now,
       updatedAt: now,
     );
@@ -882,7 +905,7 @@ class KnowledgeManager {
           ? drift.Value(extractedText.trim())
           : const drift.Value.absent(),
       tags: tags != null
-          ? drift.Value(jsonEncode(tags))
+          ? drift.Value(jsonEncode(TagNormalizer.normalizeList(tags)))
           : const drift.Value.absent(),
       updatedAt: drift.Value(now),
       revision: existing != null
@@ -918,8 +941,12 @@ class KnowledgeManager {
     if (category != null && category.isNotEmpty && category != 'all') {
       q.where((t) => t.category.equals(category));
     } else {
-      // Categorias internas de documentos oficiais / templates possuem fluxo próprio
-      q.where((t) => t.category.like('official_%').not());
+      // Categorias internas de documentos oficiais / templates / Hourglass possuem fluxo próprio
+      q.where(
+        (t) =>
+            t.category.like('official_%').not() &
+            t.category.like('hourglass_%').not(),
+      );
     }
     if (projectId != null && projectId.isNotEmpty) {
       q.where((t) => t.projectId.equals(projectId));
@@ -975,7 +1002,7 @@ class KnowledgeManager {
       category: drift.Value(category),
       projectId: drift.Value(projectId),
       areaId: drift.Value(areaId),
-      tags: drift.Value(jsonEncode(tags)),
+      tags: drift.Value(jsonEncode(TagNormalizer.normalizeList(tags))),
       createdAt: now,
       updatedAt: now,
     );
@@ -1066,7 +1093,7 @@ class KnowledgeManager {
           ? const drift.Value(null)
           : (areaId != null ? drift.Value(areaId) : const drift.Value.absent()),
       tags: tags != null
-          ? drift.Value(jsonEncode(tags))
+          ? drift.Value(jsonEncode(TagNormalizer.normalizeList(tags)))
           : const drift.Value.absent(),
       updatedAt: drift.Value(now),
       revision: existing != null
@@ -1118,8 +1145,12 @@ class KnowledgeManager {
     if (category != null && category.isNotEmpty && category != 'all') {
       q.where((t) => t.category.equals(category));
     } else {
-      // Categorias internas de documentos oficiais / templates possuem fluxo próprio
-      q.where((t) => t.category.like('official_%').not());
+      // Categorias internas de documentos oficiais / templates / Hourglass possuem fluxo próprio
+      q.where(
+        (t) =>
+            t.category.like('official_%').not() &
+            t.category.like('hourglass_%').not(),
+      );
     }
     if (areaId != null && areaId.isNotEmpty) {
       q.where((t) => t.areaId.equals(areaId));

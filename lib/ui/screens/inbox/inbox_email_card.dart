@@ -180,7 +180,7 @@ extension _InboxEmailCard on _InboxScreenState {
                               : Colors.grey,
                         ),
                       ),
-                      PopupMenuButton<String>(
+                      SearchablePopupMenuButton<String>(
                         icon: const Icon(Icons.more_vert, size: 16),
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
@@ -300,12 +300,52 @@ extension _InboxEmailCard on _InboxScreenState {
 
                   if (msg.isDraft ||
                       isHub ||
+                      msg.isPendingRelay ||
+                      (msg.relayError?.isNotEmpty ?? false) ||
                       (accBadge != null && accBadge.isNotEmpty)) ...[
                     const SizedBox(height: 3),
                     Wrap(
                       spacing: 4,
                       runSpacing: 2,
                       children: [
+                        if (msg.isPendingRelay)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.indigo.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              'Aguardando dispositivo',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.indigo,
+                              ),
+                            ),
+                          ),
+                        if (msg.relayError?.isNotEmpty ?? false)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.red.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              'Falha no servidor',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.red,
+                              ),
+                            ),
+                          ),
                         if (msg.isDraft)
                           Container(
                             padding: const EdgeInsets.symmetric(

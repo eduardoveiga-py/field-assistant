@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/app_theme.dart';
 import '../../database/app_database.dart';
+import '../../knowledge/inline_image_config.dart';
 import '../../media/media_file_image.dart';
 import '../../picture_bank/picture_entry_model.dart';
 import '../../references/app_reference.dart';
@@ -14,11 +15,14 @@ import 'markdown_preview_text.dart';
 
 /// Renderizador visual de imagem incorporado em leitores e editores.
 /// Resolve automaticamente `app://ref/picture/<id>`, Base64 (`data:image`), URLs HTTP(S),
-/// assets locais e caminhos nativos (apenas fora da Web), abrindo zoom em tela cheia ao tocar.
+/// assets locais e caminhos nativos (apenas fora da Web), abrindo zoom em tela cheia ao tocar,
+/// além de aplicar redimensionamento, recorte e botões rápidos de formatação.
 class AppInlineImageView extends StatelessWidget {
   final String src;
   final String alt;
   final double maxHeight;
+  final InlineImageConfig config;
+  final VoidCallback? onEditFormat;
   final VoidCallback? onRemove;
 
   const AppInlineImageView({
@@ -26,6 +30,8 @@ class AppInlineImageView extends StatelessWidget {
     required this.src,
     this.alt = 'Imagem',
     this.maxHeight = 220,
+    this.config = const InlineImageConfig(),
+    this.onEditFormat,
     this.onRemove,
   });
 
@@ -121,6 +127,48 @@ class AppInlineImageView extends StatelessWidget {
     );
   }
 
+  Widget _applyCropIfConfigured(Widget child) {
+    if (!config.hasCrop) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight, minHeight: 72),
+        child: child,
+      );
+    }
+    final crop = config.cropRect!;
+    final cropW = crop.width.clamp(0.08, 1.0);
+    final cropH = crop.height.clamp(0.08, 1.0);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : (config.width ?? 220.0);
+        final targetW = (config.width != null && config.width! < availW)
+            ? config.width!
+            : availW;
+        final safeW = targetW.clamp(80.0, availW);
+        final boxH = (safeW * 0.65 * (cropH / cropW)).clamp(72.0, maxHeight);
+        final fullW = safeW / cropW;
+        final fullH = boxH / cropH;
+        return SizedBox(
+          width: safeW,
+          height: boxH,
+          child: Stack(
+            clipBehavior: Clip.hardEdge,
+            children: [
+              Positioned(
+                left: -crop.left * fullW,
+                top: -crop.top * fullH,
+                width: fullW,
+                height: fullH,
+                child: child,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget _wrapCard(
     BuildContext context,
     bool isDark, {
@@ -128,7 +176,7 @@ class AppInlineImageView extends StatelessWidget {
     required String caption,
     VoidCallback? onTap,
   }) {
-    return Container(
+    final card = Container(
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
         borderRadius: BorderRadius.circular(12),
@@ -145,13 +193,7 @@ class AppInlineImageView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: maxHeight,
-                    minHeight: 72,
-                  ),
-                  child: child,
-                ),
+                _applyCropIfConfigured(child),
                 if (caption.trim().isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(
@@ -174,25 +216,62 @@ class AppInlineImageView extends StatelessWidget {
               ],
             ),
           ),
-          if (onRemove != null)
+          if (onEditFormat != null || onRemove != null)
             Positioned(
               top: 6,
               right: 6,
-              child: Material(
-                color: Colors.black54,
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: onRemove,
-                  child: const Padding(
-                    padding: EdgeInsets.all(5),
-                    child: Icon(Icons.close, size: 16, color: Colors.white),
-                  ),
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (onEditFormat != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Material(
+                        color: Colors.black54,
+                        shape: const CircleBorder(),
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: onEditFormat,
+                          child: const Padding(
+                            padding: EdgeInsets.all(5),
+                            child: Icon(
+                              Icons.tune_rounded,
+                              size: 16,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (onRemove != null)
+                    Material(
+                      color: Colors.black54,
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: onRemove,
+                        child: const Padding(
+                          padding: EdgeInsets.all(5),
+                          child: Icon(
+                            Icons.close,
+                            size: 16,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
         ],
       ),
+    );
+    if (config.width == null || onRemove != null) {
+      return card;
+    }
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: config.width!),
+      child: card,
     );
   }
 
@@ -204,7 +283,7 @@ class AppInlineImageView extends StatelessWidget {
           final bytes = base64Decode(data.substring(idx + 1));
           return Image.memory(
             bytes,
-            fit: BoxFit.contain,
+            fit: config.hasCrop ? BoxFit.cover : BoxFit.contain,
             errorBuilder: (_, _, _) => _brokenPlaceholder(isDark),
           );
         }
@@ -212,7 +291,7 @@ class AppInlineImageView extends StatelessWidget {
     } else if (data.startsWith('http://') || data.startsWith('https://')) {
       return Image.network(
         data,
-        fit: BoxFit.contain,
+        fit: config.hasCrop ? BoxFit.cover : BoxFit.contain,
         errorBuilder: (_, _, _) => _brokenPlaceholder(isDark),
       );
     } else if (data.startsWith('assets/')) {
@@ -236,7 +315,7 @@ class AppInlineImageView extends StatelessWidget {
     } else if (data.isNotEmpty) {
       return buildLocalFileImage(
         data,
-        fit: BoxFit.contain,
+        fit: config.hasCrop ? BoxFit.cover : BoxFit.contain,
         fallback: () => _brokenPlaceholder(isDark),
       );
     }

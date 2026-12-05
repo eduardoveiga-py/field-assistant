@@ -123,6 +123,7 @@ flutter:
     - assets/map/fonts/Noto Sans Regular/
     - assets/map/sprites/
     - assets/fonts/
+    - assets/spellcheck/
 
   fonts:
     - family: PTSerif

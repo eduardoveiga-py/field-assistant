@@ -1,11 +1,16 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
+import '../../database/app_database.dart';
 import '../../knowledge/knowledge_backlink_indexer.dart';
+import '../../knowledge/reading_bookmark_service.dart';
 import '../../references/app_reference.dart';
 import '../../reports/knowledge_and_email_pdf_service.dart';
 import '../providers.dart';
@@ -39,6 +44,7 @@ Future<void> showKnowledgeItemReader(
   String jumpToTabLabel = 'Ir para a aba',
   String? backlinkTargetType,
   String? backlinkTargetId,
+  String? bookmarkItemId,
   bool initialFullScreen = false,
 }) async {
   await showDialog(
@@ -64,6 +70,7 @@ Future<void> showKnowledgeItemReader(
       jumpToTabLabel: jumpToTabLabel,
       backlinkTargetType: backlinkTargetType,
       backlinkTargetId: backlinkTargetId,
+      bookmarkItemId: bookmarkItemId,
       initialFullScreen: initialFullScreen,
     ),
   );
@@ -116,6 +123,7 @@ class KnowledgeItemReaderDialog extends StatefulWidget {
   final String jumpToTabLabel;
   final String? backlinkTargetType;
   final String? backlinkTargetId;
+  final String? bookmarkItemId;
   final bool initialFullScreen;
 
   const KnowledgeItemReaderDialog({
@@ -139,6 +147,7 @@ class KnowledgeItemReaderDialog extends StatefulWidget {
     this.jumpToTabLabel = 'Ir para a aba',
     this.backlinkTargetType,
     this.backlinkTargetId,
+    this.bookmarkItemId,
     this.initialFullScreen = false,
   });
 
@@ -153,12 +162,28 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
   final List<GestureRecognizer> _recognizers = [];
   final JwHighlightFloatingController _hlFloating =
       JwHighlightFloatingController();
+  final ScrollController _scrollCtrl = ScrollController();
+  ReadingBookmarkEntry? _bookmark;
+
+  String get _effectiveBookmarkId =>
+      widget.bookmarkItemId ??
+      ReadingBookmarkService.makeItemId(
+        backlinkTargetType: widget.backlinkTargetType,
+        backlinkTargetId: widget.backlinkTargetId,
+        itemType: widget.itemType,
+        title: widget.title,
+      );
 
   @override
   void initState() {
     super.initState();
     _content = widget.content;
     _isFullScreen = widget.initialFullScreen;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(_loadBookmark());
+      }
+    });
   }
 
   @override
@@ -171,9 +196,96 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     _hlFloating.dispose();
     _disposeRecognizers();
     super.dispose();
+  }
+
+  AppDatabase? _tryReadDatabase() {
+    if (!mounted) return null;
+    try {
+      return ProviderScope.containerOf(
+        context,
+        listen: false,
+      ).read(databaseProvider);
+    } on StateError {
+      // Widget aberto em contexto standalone sem ProviderScope ancestral.
+      return null;
+    } catch (e, st) {
+      AppLogger.debug('Leitor sem Database disponível para marcador: $e', st);
+      return null;
+    }
+  }
+
+  Future<void> _loadBookmark() async {
+    final db = _tryReadDatabase();
+    if (db == null) return;
+    try {
+      final loaded = await ReadingBookmarkService.getBookmark(
+        db,
+        _effectiveBookmarkId,
+      );
+      if (mounted && loaded != null) {
+        setState(() => _bookmark = loaded);
+      }
+    } catch (e, st) {
+      AppLogger.debug('Falha ao carregar marcador de leitura: $e', st);
+    }
+  }
+
+  Future<void> _saveReadingBookmark() async {
+    final db = _tryReadDatabase();
+    final offset = _scrollCtrl.hasClients ? _scrollCtrl.offset : 0.0;
+    final maxExt = _scrollCtrl.hasClients
+        ? _scrollCtrl.position.maxScrollExtent
+        : 0.0;
+    final progress = maxExt > 0 ? (offset / maxExt).clamp(0.0, 1.0) : 0.0;
+    final entry = ReadingBookmarkEntry(
+      itemId: _effectiveBookmarkId,
+      title: widget.title,
+      itemType: widget.itemType,
+      scrollOffset: offset,
+      maxScrollExtent: maxExt,
+      progress: progress,
+      updatedAt: DateTime.now().toUtc(),
+    );
+    if (db != null) {
+      await ReadingBookmarkService.saveBookmark(db, entry: entry);
+    }
+    if (!mounted) return;
+    setState(() => _bookmark = entry);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Marcador de página salvo em ${entry.percent}% da leitura!',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _jumpToBookmark() async {
+    final bm = _bookmark;
+    if (bm == null || !_scrollCtrl.hasClients) return;
+    final maxExt = _scrollCtrl.position.maxScrollExtent;
+    final desired = (bm.maxScrollExtent > 0 && maxExt > 0)
+        ? (bm.progress * maxExt)
+        : bm.scrollOffset;
+    final target = desired.clamp(0.0, maxExt);
+    await _scrollCtrl.animateTo(
+      target,
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  Future<void> _clearReadingBookmark() async {
+    final db = _tryReadDatabase();
+    if (db != null) {
+      await ReadingBookmarkService.clearBookmark(db, _effectiveBookmarkId);
+    }
+    if (!mounted) return;
+    setState(() => _bookmark = null);
   }
 
   void _disposeRecognizers() {
@@ -520,6 +632,22 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                         ),
                       ),
                     IconButton(
+                      key: const Key('btn_reader_bookmark_page'),
+                      icon: Icon(
+                        _bookmark != null
+                            ? Icons.bookmark_rounded
+                            : Icons.bookmark_border_rounded,
+                        size: 20,
+                        color: _bookmark != null
+                            ? const Color(0xFFF59E0B)
+                            : null,
+                      ),
+                      tooltip: _bookmark != null
+                          ? 'Atualizar marcador onde parei'
+                          : 'Marcar página (onde parei)',
+                      onPressed: _saveReadingBookmark,
+                    ),
+                    IconButton(
                       icon: Icon(
                         _isFullScreen
                             ? Icons.close_fullscreen
@@ -693,6 +821,66 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                 ),
               ),
 
+              // Barra de marcador de página ("onde parei")
+              if (_bookmark != null)
+                Container(
+                  key: const Key('banner_reader_bookmark'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF59E0B)
+                        .withValues(alpha: isDark ? 0.16 : 0.11),
+                    border: Border(
+                      bottom: BorderSide(
+                        color: const Color(0xFFF59E0B).withValues(alpha: 0.30),
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.bookmark_rounded,
+                        size: 16,
+                        color: Color(0xFFD97706),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Marcador salvo em ${_bookmark!.percent}% da leitura',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: isDark
+                                ? const Color(0xFFFDE68A)
+                                : const Color(0xFF92400E),
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        key: const Key('btn_reader_jump_bookmark'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: _jumpToBookmark,
+                        icon: const Icon(Icons.my_location_rounded, size: 15),
+                        label: const Text(
+                          'Voltar onde parei',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('btn_reader_clear_bookmark'),
+                        tooltip: 'Remover marcador',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.close, size: 16),
+                        onPressed: _clearReadingBookmark,
+                      ),
+                    ],
+                  ),
+                ),
+
               // Conteúdo Formatado em Markdown com Referências Clicáveis e Sublinhado Direto
               Expanded(
                 child: NotificationListener<ScrollNotification>(
@@ -701,6 +889,7 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                     return false;
                   },
                   child: SingleChildScrollView(
+                    controller: _scrollCtrl,
                     padding: const EdgeInsets.all(20),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -791,7 +980,12 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
       color: isDark ? const Color(0xFFF1F5F9) : const Color(0xFF1E293B),
     );
 
-    if (SecondBrainBlockParser.containsRichBlocks(rawText)) {
+    if (SecondBrainBlockParser.containsRichBlocks(rawText) ||
+        rawText.contains('"imgcfg:') ||
+        RegExp(
+          r'<(?:p|span)\b[^>]*style\s*=',
+          caseSensitive: false,
+        ).hasMatch(rawText)) {
       return RichBlockMarkdownView(
         text: rawText,
         style: baseStyle,
@@ -849,10 +1043,22 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                     if (sel.isValid &&
                         !sel.isCollapsed &&
                         sel.end > sel.start) {
+                      final safeStart = sel.start.clamp(
+                        0,
+                        mapped.plainDisplayText.length,
+                      );
+                      final safeEnd = sel.end.clamp(
+                        safeStart,
+                        mapped.plainDisplayText.length,
+                      );
                       _hlFloating.show(
                         context: context,
                         keyPrefix: 'reader',
                         anchorKey: anchorKey,
+                        selectedText: mapped.plainDisplayText.substring(
+                          safeStart,
+                          safeEnd,
+                        ),
                         onPickColor: (hex) => _applyColorToSelection(
                           segment: seg,
                           mapped: mapped,

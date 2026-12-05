@@ -5,7 +5,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
+import '../../appointments/ministry_schedule_policy.dart';
 import '../../contacts/person_hand_off_helper.dart';
+import '../../sync/crypto/e2ee_service.dart';
 import '../../sync/supabase_sync_service.dart';
 import '../../sync/sync_privacy_policy.dart';
 import '../widgets/e2ee_setup_dialog.dart';
@@ -86,6 +88,7 @@ class TodayScreen extends ConsumerWidget {
       case AppFeature.knowledge:
       case AppFeature.pictureBank:
       case AppFeature.officialDocuments:
+      case AppFeature.hourglass:
         return 0;
     }
   }
@@ -96,12 +99,17 @@ class TodayScreen extends ConsumerWidget {
     final currentUser = _getCurrentSupabaseUser();
     final e2ee = ref.read(e2eeServiceProvider);
     final ownerId = currentUser?.id ?? 'local_user';
-    final isE2eeReady = currentUser != null
-        ? await e2ee.isKeyInstalled(ownerId)
-        : false;
-    final isWebPinLocked = currentUser != null && !isE2eeReady
-        ? await e2ee.isWebPinLocked(ownerId)
-        : false;
+    final keyStatus = currentUser != null
+        ? await e2ee.probeKeyStatus(ownerId)
+        : E2eeKeyStatus.missing;
+    final isE2eeReady = keyStatus == E2eeKeyStatus.installed;
+    final isTransientKeyError = keyStatus == E2eeKeyStatus.transientError;
+    final isWebPinLocked =
+        currentUser != null &&
+        (keyStatus == E2eeKeyStatus.webPinLocked ||
+            (!isE2eeReady &&
+                !isTransientKeyError &&
+                await e2ee.isWebPinLocked(ownerId)));
     final cloudSyncEnabled = SyncPrivacyPolicy.canRunRemoteSync();
 
     if (!context.mounted) return;
@@ -112,16 +120,20 @@ class TodayScreen extends ConsumerWidget {
               ? 'Conectado (${currentUser.email ?? "Usuário"}) — Sincronização em nuvem pausada nesta compilação.'
               : (isE2eeReady
                     ? 'Conectado ao Supabase: ${currentUser.email ?? "Usuário autenticado"}'
-                    : (isWebPinLocked
-                          ? 'Desbloqueio único necessário (${currentUser.email ?? "Usuário"})'
-                          : 'Chave E2EE pendente neste aparelho (${currentUser.email ?? "Usuário"})')));
+                    : (isTransientKeyError
+                          ? 'Retomando cofre seguro (${currentUser.email ?? "Usuário"})'
+                          : (isWebPinLocked
+                                ? 'Desbloqueio único necessário (${currentUser.email ?? "Usuário"})'
+                                : 'Chave E2EE pendente neste aparelho (${currentUser.email ?? "Usuário"})'))));
     final statusSubtitle = currentUser == null
         ? 'Modo offline-first. Conecte sua conta e configure a chave E2EE para sincronizar na nuvem.'
         : (isE2eeReady
               ? 'Conta conectada com Criptografia de Ponta a Ponta (E2EE) desbloqueada neste dispositivo.'
-              : (isWebPinLocked
-                    ? 'Digite seu PIN legado uma última vez para manter a PWA desbloqueada apenas com seu acesso Supabase.'
-                    : 'Restaure sua frase de 24 palavras para sincronizar notas, e-mails e registros entre dispositivos.'));
+              : (isTransientKeyError
+                    ? 'O armazenamento seguro do aparelho ainda está estabilizando após retorno de segundo plano. Suas 24 palavras continuam salvas; toque em Sincronizar Agora.'
+                    : (isWebPinLocked
+                          ? 'Digite seu PIN legado uma última vez para manter a PWA desbloqueada apenas com seu acesso Supabase.'
+                          : 'Restaure sua frase de 24 palavras para sincronizar notas, e-mails e registros entre dispositivos.')));
     final isFullyActive =
         currentUser != null && cloudSyncEnabled && isE2eeReady;
 
@@ -239,7 +251,9 @@ class TodayScreen extends ConsumerWidget {
                 '• Última checagem: ${AppDateUtils.formatDateTime(DateTime.now())}',
               ),
               const SizedBox(height: 18),
-              if (currentUser != null && !isE2eeReady) ...[
+              if (currentUser != null &&
+                  !isE2eeReady &&
+                  !isTransientKeyError) ...[
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
@@ -1656,9 +1670,7 @@ class TodayScreen extends ConsumerWidget {
                       (a) =>
                           (a.personId == null ||
                               !passedPersonIds.contains(a.personId)) &&
-                          a.startTime.day == now.day &&
-                          a.startTime.month == now.month &&
-                          a.startTime.year == now.year &&
+                          MinistrySchedulePolicy.spansDay(a, now) &&
                           a.status != 'cancelado' &&
                           a.status != 'reagendado',
                     )
@@ -1722,7 +1734,9 @@ class TodayScreen extends ConsumerWidget {
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                         subtitle: Text(
-                          'Duração: ${a.durationMinutes} min • Status: ${a.status}',
+                          MinistrySchedulePolicy.isOfficialBanner(a)
+                              ? 'Evento Oficial • ${AppDateUtils.formatDate(a.startTime)} até ${AppDateUtils.formatDate(a.endTime)}'
+                              : 'Duração: ${a.durationMinutes} min • Status: ${a.status}',
                           style: const TextStyle(fontSize: 13),
                         ),
                         trailing: a.isProvisional

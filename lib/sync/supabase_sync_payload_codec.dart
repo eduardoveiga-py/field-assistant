@@ -290,6 +290,40 @@ class SupabaseSyncPayloadCodec {
       case 'ticuna_phrase':
       case 'ticuna_phrases':
         return 'ticuna_phrases';
+      case 'applanguage':
+      case 'applanguages':
+      case 'app_language':
+      case 'app_languages':
+        return 'app_languages';
+      case 'ticunatag':
+      case 'ticunatags':
+      case 'ticunatagdb':
+      case 'ticuna_tag':
+      case 'ticuna_tags':
+        return 'ticuna_tags';
+      case 'studentmanualorder':
+      case 'student_manual_order':
+        return 'student_manual_order';
+      case 'externalcalendarevent':
+      case 'externalcalendarevents':
+      case 'external_calendar_event':
+      case 'external_calendar_events':
+        return 'external_calendar_events';
+      case 'calendareventlink':
+      case 'calendareventlinks':
+      case 'calendar_event_link':
+      case 'calendar_event_links':
+        return 'calendar_event_links';
+      case 'emailremoteaction':
+      case 'emailremoteactions':
+      case 'email_remote_action':
+      case 'email_remote_actions':
+        return 'email_remote_actions';
+      case 'syncedkventry':
+      case 'syncedkventries':
+      case 'synced_kv_entry':
+      case 'synced_kv_entries':
+        return 'synced_kv_entries';
       default:
         return normalized;
     }
@@ -680,6 +714,114 @@ class SupabaseSyncPayloadCodec {
         if (map['tags'] is List) map['tags'] = jsonEncode(map['tags']);
         map['tags'] ??= '[]';
         map['areaId'] = map['areaId'] ?? map['area_id'];
+        break;
+      case 'app_languages':
+        map['diacritics'] ??= '[]';
+        if (map['diacritics'] is List) {
+          map['diacritics'] = jsonEncode(map['diacritics']);
+        }
+        map['isDefault'] = coerceBool(map['isDefault'] ?? map['is_default']);
+        break;
+      case 'ticuna_tags':
+        map['name'] = (map['name']?.toString() ?? '').trim();
+        map['createdAt'] =
+            isoString(map['createdAt']) ??
+            isoString(map['created_at']) ??
+            nowStr;
+        map['updatedAt'] =
+            isoString(map['updatedAt']) ??
+            isoString(map['updated_at']) ??
+            map['createdAt'];
+        break;
+      case 'student_manual_order':
+        map['studyId'] =
+            (map['studyId'] ?? map['study_id'] ?? map['id'])?.toString() ?? '';
+        map['id'] ??= map['studyId'];
+        final rawIdx = map['manualIndex'] ?? map['manual_index'];
+        map['manualIndex'] = rawIdx is int
+            ? rawIdx
+            : int.tryParse(rawIdx?.toString() ?? '0') ?? 0;
+        break;
+      case 'external_calendar_events':
+        map['externalAccount'] =
+            map['externalAccount'] ?? map['external_account'];
+        map['calendarId'] =
+            (map['calendarId'] ?? map['calendar_id'])?.toString() ?? 'primary';
+        map['externalEventId'] =
+            (map['externalEventId'] ?? map['external_event_id'])?.toString() ??
+            map['id']?.toString() ??
+            '';
+        map['iCalUid'] = map['iCalUid'] ?? map['i_cal_uid'] ?? map['ical_uid'];
+        map['timeZone'] = map['timeZone'] ?? map['time_zone'];
+        map['startTime'] =
+            isoString(map['startTime']) ??
+            isoString(map['start_time']) ??
+            nowStr;
+        map['endTime'] =
+            isoString(map['endTime']) ??
+            isoString(map['end_time']) ??
+            map['startTime'];
+        map['isAllDay'] = coerceBool(map['isAllDay'] ?? map['is_all_day']);
+        map['externalStatus'] = map['externalStatus'] ?? map['external_status'];
+        map['lastModifiedExternal'] =
+            isoString(map['lastModifiedExternal']) ??
+            isoString(map['last_modified_external']);
+        map['lastSyncedAt'] =
+            isoString(map['lastSyncedAt']) ?? isoString(map['last_synced_at']);
+        map['isDeletedExternal'] = coerceBool(
+          map['isDeletedExternal'] ?? map['is_deleted_external'],
+        );
+        break;
+      case 'calendar_event_links':
+        map['appointmentId'] =
+            (map['appointmentId'] ?? map['appointment_id'])?.toString() ?? '';
+        map['externalEventId'] =
+            (map['externalEventId'] ?? map['external_event_id'])?.toString() ??
+            '';
+        map['syncStatus'] =
+            (map['syncStatus'] ?? map['sync_status'])?.toString() ??
+            'pending_upload';
+        map['lastError'] = map['lastError'] ?? map['last_error'];
+        final rawLocalRev =
+            map['localRevisionAtSync'] ?? map['local_revision_at_sync'];
+        map['localRevisionAtSync'] = rawLocalRev is int
+            ? rawLocalRev
+            : int.tryParse(rawLocalRev?.toString() ?? '1') ?? 1;
+        map['externalETagAtSync'] =
+            map['externalETagAtSync'] ??
+            map['external_e_tag_at_sync'] ??
+            map['external_etag_at_sync'];
+        map['pendingResolution'] =
+            map['pendingResolution'] ?? map['pending_resolution'];
+        break;
+      case 'email_remote_actions':
+        map['accountId'] =
+            (map['accountId'] ?? map['account_id'])?.toString() ?? '';
+        map['actionType'] =
+            (map['actionType'] ?? map['action_type'])?.toString() ?? '';
+        map['targetEntryId'] = map['targetEntryId'] ?? map['target_entry_id'];
+        if (map['payloadJson'] is Map) {
+          map['payloadJson'] = jsonEncode(map['payloadJson']);
+        }
+        map['payloadJson'] =
+            (map['payloadJson'] ?? map['payload_json'])?.toString() ?? '{}';
+        map['clientRequestId'] =
+            (map['clientRequestId'] ?? map['client_request_id'])?.toString() ??
+            map['id']?.toString() ??
+            '';
+        map['status'] = map['status']?.toString() ?? 'pending';
+        map['claimedByDeviceId'] =
+            map['claimedByDeviceId'] ?? map['claimed_by_device_id'];
+        map['claimedAt'] =
+            isoString(map['claimedAt']) ?? isoString(map['claimed_at']);
+        map['executedAt'] =
+            isoString(map['executedAt']) ?? isoString(map['executed_at']);
+        map['errorMessage'] = map['errorMessage'] ?? map['error_message'];
+        break;
+      case 'synced_kv_entries':
+        map['id'] = map['id']?.toString() ?? '';
+        map['valueJson'] =
+            (map['valueJson'] ?? map['value_json'])?.toString() ?? '';
         break;
     }
     return map;

@@ -15,9 +15,11 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../core/feature_registry.dart';
+import '../../core/tag_normalizer.dart';
 import '../../knowledge/knowledge_backlink_indexer.dart';
 import '../../knowledge/knowledge_manager.dart';
 import '../../knowledge/note_cover_config.dart';
+import '../../knowledge/reading_bookmark_service.dart';
 import '../../knowledge/second_brain_review_service.dart';
 import '../../official_docs/official_doc_manager.dart';
 import '../../official_docs/official_doc_models.dart';
@@ -36,7 +38,9 @@ import '../providers.dart';
 import '../widgets/adaptive_ministry_sheet.dart';
 import '../widgets/app_inline_image_view.dart';
 import '../widgets/app_reference_viewer.dart';
+import '../widgets/emoji_picker_sheet.dart';
 import '../widgets/knowledge/knowledge_ui_components.dart';
+import '../widgets/knowledge/multi_tag_filter_button.dart';
 import '../widgets/knowledge/note_cover_picker_dialog.dart';
 import '../widgets/knowledge/second_brain_database_views.dart';
 import '../widgets/knowledge/second_brain_dialogs.dart';
@@ -47,6 +51,8 @@ import '../widgets/markdown_preview_text.dart';
 import '../widgets/notion/notion_collection_views.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
+import '../widgets/tag_input_with_suggestions.dart';
 import '../widgets/universal_attachment_viewer.dart';
 import 'inbox_screen.dart';
 import 'project_detail_screen.dart';
@@ -82,15 +88,52 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
   NotionViewMode _questionsViewMode = NotionViewMode.list;
   NotionViewMode _docsViewMode = NotionViewMode.list;
   NotionViewMode _resourcesViewMode = NotionViewMode.list;
-  String? _selectedNoteTag;
+  final Set<String> _selectedFilterTags = {};
+  bool _matchAllFilterTags = false;
   String? _selectedNoteId;
   String? _selectedQuestionStatus = 'all'; // 'all', 'answered', 'unanswered'
   String? _selectedQuestionCategory;
   String? _selectedDocCategory;
-  String? _selectedDocTag;
   String? _selectedResourceCategory;
-  String? _selectedResourceTag;
   bool _exportingTabPdf = false;
+
+  bool _matchesTagFilter(String rawTagsJson) {
+    if (_selectedFilterTags.isEmpty) return true;
+    final tags = _decodeNoteTagsSafe(rawTagsJson)
+        .map(TagNormalizer.normalize)
+        .toSet();
+    if (_matchAllFilterTags) {
+      return _selectedFilterTags.every(tags.contains);
+    }
+    return _selectedFilterTags.any(tags.contains);
+  }
+
+  Stream<List<String>> _watchAllKnowledgeTags(AppDatabase db) {
+    return db
+        .customSelect(
+          'SELECT tags FROM knowledge_notes WHERE deleted_at IS NULL '
+          'UNION ALL SELECT tags FROM knowledge_documents WHERE deleted_at IS NULL '
+          'UNION ALL SELECT tags FROM knowledge_resources WHERE deleted_at IS NULL',
+          readsFrom: {
+            db.knowledgeNotes,
+            db.knowledgeDocuments,
+            db.knowledgeResources,
+          },
+        )
+        .watch()
+        .map((rows) {
+          final out = <String>{};
+          for (final row in rows) {
+            final raw = row.data['tags']?.toString() ?? '';
+            for (final t in _decodeNoteTagsSafe(raw)) {
+              final norm = TagNormalizer.normalize(t);
+              if (norm.isNotEmpty) out.add(norm);
+            }
+          }
+          final sorted = out.toList()..sort();
+          return sorted;
+        });
+  }
 
   @override
   void initState() {
@@ -219,9 +262,10 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             tooltip: 'Adicionar à Base',
             onPressed: _handleTabAwareAdd,
           ),
-          PopupMenuButton<String>(
+          SearchablePopupMenuButton<String>(
             key: const Key('btn_kb_more_menu'),
             tooltip: 'Segundo Cérebro & Importações',
+            menuTitle: 'Segundo Cérebro & Importações',
             icon: const Icon(Icons.more_vert),
             onSelected: (val) {
               if (val == 'areas') _openManageAreasModal();
@@ -312,65 +356,144 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
       floatingActionButton: _buildTabAwareFab(),
       body: Column(
         children: [
-          // Barra de Pesquisa Rápida na Base
+          // Barra de Pesquisa Rápida + Filtro Múltiplo de Tags na Página Inicial
           Container(
             color: isDark ? const Color(0xFF0E1422) : Colors.white,
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-            child: TextField(
-              controller: _searchCtrl,
-              onChanged: (val) => setState(() => _searchQuery = val.trim()),
-              decoration: InputDecoration(
-                hintText: 'Pesquisar em toda a base de conhecimento...',
-                hintStyle: TextStyle(
-                  color: isDark
-                      ? const Color(0xFF64748B)
-                      : const Color(0xFF94A3B8),
-                  fontSize: 13.5,
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _searchCtrl,
+                        onChanged: (val) =>
+                            setState(() => _searchQuery = val.trim()),
+                        decoration: InputDecoration(
+                          hintText:
+                              'Pesquisar em toda a base de conhecimento...',
+                          hintStyle: TextStyle(
+                            color: isDark
+                                ? const Color(0xFF64748B)
+                                : const Color(0xFF94A3B8),
+                            fontSize: 13.5,
+                          ),
+                          prefixIcon: Icon(
+                            Icons.search_rounded,
+                            size: 20,
+                            color: themePrimary,
+                          ),
+                          suffixIcon: _searchQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.clear, size: 18),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() => _searchQuery = '');
+                                  },
+                                )
+                              : null,
+                          isDense: true,
+                          filled: true,
+                          fillColor: isDark
+                              ? const Color(0xFF151E32)
+                              : const Color(0xFFF1F5F9),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.08)
+                                  : const Color(0xFFE2E8F0),
+                            ),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.08)
+                                  : const Color(0xFFE2E8F0),
+                            ),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(
+                              color: themePrimary,
+                              width: 1.5,
+                            ),
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 11,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_tabController.index != 1 && _tabController.index < 4)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: StreamBuilder<List<String>>(
+                          stream: _watchAllKnowledgeTags(
+                            ref.watch(databaseProvider),
+                          ),
+                          builder: (ctx, tagSnap) => MultiTagFilterButton(
+                            key: const Key('btn_kb_home_tag_filter'),
+                            availableTags: tagSnap.data ?? const [],
+                            selectedTags: _selectedFilterTags,
+                            matchAllTags: _matchAllFilterTags,
+                            onMatchAllChanged: (val) =>
+                                setState(() => _matchAllFilterTags = val),
+                            onChanged: (next) => setState(() {
+                              _selectedFilterTags
+                                ..clear()
+                                ..addAll(next);
+                            }),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-                prefixIcon: Icon(
-                  Icons.search_rounded,
-                  size: 20,
-                  color: themePrimary,
-                ),
-                suffixIcon: _searchQuery.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear, size: 18),
-                        onPressed: () {
-                          _searchCtrl.clear();
-                          setState(() => _searchQuery = '');
-                        },
-                      )
-                    : null,
-                isDense: true,
-                filled: true,
-                fillColor: isDark
-                    ? const Color(0xFF151E32)
-                    : const Color(0xFFF1F5F9),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.08)
-                        : const Color(0xFFE2E8F0),
+                if (_selectedFilterTags.isNotEmpty &&
+                    _tabController.index != 1 &&
+                    _tabController.index < 4) ...[
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final t in (_selectedFilterTags.toList()..sort()))
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: InputChip(
+                              key: Key('chip_active_tag_$t'),
+                              label: Text(
+                                '#$t',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              selected: true,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              onDeleted: () =>
+                                  setState(() => _selectedFilterTags.remove(t)),
+                            ),
+                          ),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () =>
+                              setState(() => _selectedFilterTags.clear()),
+                          icon: const Icon(Icons.close, size: 14),
+                          label: const Text(
+                            'Limpar tags',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.08)
-                        : const Color(0xFFE2E8F0),
-                  ),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(color: themePrimary, width: 1.5),
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 11,
-                ),
-              ),
+                ],
+              ],
             ),
           ),
           if (_tabController.index < 4)
@@ -452,6 +575,7 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
 
   Widget _buildNotesTab(bool isDark) {
     final km = ref.watch(knowledgeManagerProvider);
+    final db = ref.watch(databaseProvider);
 
     return StreamBuilder<List<KnowledgeAreaEntry>>(
       stream: km.watchAreas(),
@@ -459,446 +583,446 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
         final areas = areasSnap.data ?? const <KnowledgeAreaEntry>[];
         final areasById = {for (final a in areas) a.id: a};
 
-        return StreamBuilder<List<KnowledgeNoteEntry>>(
-          stream: km.watchNotes(
-            areaId: _selectedAreaId,
-            query: _searchQuery.isNotEmpty ? _searchQuery : null,
-          ),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting &&
-                !snapshot.hasData) {
-              return const Center(child: CircularProgressIndicator());
-            }
+        return StreamBuilder<Map<String, ReadingBookmarkEntry>>(
+          stream: ReadingBookmarkService.watchAll(db),
+          builder: (context, bmSnap) {
+            final bookmarksById =
+                bmSnap.data ?? const <String, ReadingBookmarkEntry>{};
 
-            final allNotes = (snapshot.data ?? [])
-                .where(
-                  (n) => !OfficialDocManager.isReservedCategory(n.category),
-                )
-                .toList();
-            if (allNotes.isEmpty) {
-              return _buildEmptyState(
-                icon: Icons.note_outlined,
-                title: 'Nenhuma nota registrada',
-                subtitle: _selectedAreaId != null
-                    ? 'Nenhuma nota nesta Área P.A.R.A. ainda.'
-                    : 'Guarde anotações temáticas, ideias de pregações ou notas pastorais.',
-                isDark: isDark,
-                actionLabel: 'Nova Nota',
-                onAction: _showCreateNoteModal,
-              );
-            }
-
-            final allTags = <String>{};
-            for (final n in allNotes) {
-              try {
-                final list = jsonDecode(n.tags) as List;
-                for (final item in list) {
-                  final t = item.toString().trim();
-                  if (t.isNotEmpty && !t.startsWith('research:')) {
-                    allTags.add(t);
-                  }
+            return StreamBuilder<List<KnowledgeNoteEntry>>(
+              stream: km.watchNotes(
+                areaId: _selectedAreaId,
+                query: _searchQuery.isNotEmpty ? _searchQuery : null,
+              ),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting &&
+                    !snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
                 }
-              } catch (e, st) {
-                AppLogger.debug(
-                  'Falha ao ler tags JSON da nota (${n.id}): $e',
-                  st,
-                );
-              }
-            }
 
-            final notes = allNotes.where((n) {
-              if (_selectedNoteTag == null) return true;
-              try {
-                final list = (jsonDecode(n.tags) as List)
-                    .map((e) => e.toString())
+                final allNotes = (snapshot.data ?? [])
+                    .where(
+                      (n) => !OfficialDocManager.isReservedCategory(n.category),
+                    )
                     .toList();
-                return list.contains(_selectedNoteTag);
-              } catch (e, st) {
-                AppLogger.debug(
-                  'Falha ao filtrar tags da nota (${n.id}): $e',
-                  st,
-                );
-                return false;
-              }
-            }).toList();
+                if (allNotes.isEmpty) {
+                  return _buildEmptyState(
+                    icon: Icons.note_outlined,
+                    title: 'Nenhuma nota registrada',
+                    subtitle: _selectedAreaId != null
+                        ? 'Nenhuma nota nesta Área P.A.R.A. ainda.'
+                        : 'Guarde anotações temáticas, ideias de pregações ou notas pastorais.',
+                    isDark: isDark,
+                    actionLabel: 'Nova Nota',
+                    onAction: _showCreateNoteModal,
+                  );
+                }
 
-            final viewSwitcherBar = Container(
-              height: 46,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  for (final mode in NotesDatabaseViewMode.values)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        key: Key('view_mode_chip_${mode.name}'),
-                        avatar: Icon(mode.icon, size: 15),
-                        label: Text(
-                          mode.label,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        selected: _notesViewMode == mode,
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        onSelected: (selected) {
-                          if (selected) {
-                            setState(() => _notesViewMode = mode);
-                          }
-                        },
-                      ),
-                    ),
-                  if (allTags.isNotEmpty) ...[
-                    const VerticalDivider(width: 16),
-                    FilterChip(
-                      label: const Text('Todas as Tags'),
-                      selected: _selectedNoteTag == null,
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      onSelected: (_) =>
-                          setState(() => _selectedNoteTag = null),
-                    ),
-                    const SizedBox(width: 6),
-                    for (final tag in allTags)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: FilterChip(
-                          avatar: const Icon(Icons.tag, size: 13),
-                          label: Text(tag),
-                          selected: _selectedNoteTag == tag,
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                          onSelected: (val) => setState(
-                            () => _selectedNoteTag = val ? tag : null,
+                final notes = allNotes
+                    .where((n) => _matchesTagFilter(n.tags))
+                    .toList();
+
+                final viewSwitcherBar = Container(
+                  height: 46,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 5,
+                  ),
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      for (final mode in NotesDatabaseViewMode.values)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            key: Key('view_mode_chip_${mode.name}'),
+                            avatar: Icon(mode.icon, size: 15),
+                            label: Text(
+                              mode.label,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            selected: _notesViewMode == mode,
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            onSelected: (selected) {
+                              if (selected) {
+                                setState(() => _notesViewMode = mode);
+                              }
+                            },
                           ),
                         ),
-                      ),
-                  ],
-                ],
-              ),
-            );
+                    ],
+                  ),
+                );
 
-            void openSingleNote(
-              KnowledgeNoteEntry note, {
-              bool fullScreen = false,
-            }) {
-              List<String> noteTags = [];
-              try {
-                noteTags = (jsonDecode(note.tags) as List)
-                    .map((e) => e.toString())
-                    .where((t) => !t.startsWith('research:'))
-                    .toList();
-              } catch (_) {}
-              showKnowledgeItemReader(
-                context,
-                initialFullScreen: fullScreen,
-                title: note.title,
-                content: note.content,
-                category: note.category,
-                itemType: 'Nota',
-                updatedAt: note.updatedAt,
-                tags: noteTags,
-                allowHighlights: true,
-                backlinkTargetType: 'note',
-                backlinkTargetId: note.id,
-                onContentUpdated: (updated) async {
-                  await km.updateNote(note.id, content: updated);
-                },
-                onEdit: () => _showEditNoteModal(note),
-                onDelete: () => km.softDeleteNote(note.id),
-                onExport: () => _exportNote(note),
-                onExportPdf: () => _exportNotePdf(note),
-              );
-            }
+                void openSingleNote(
+                  KnowledgeNoteEntry note, {
+                  bool fullScreen = false,
+                }) {
+                  final noteTags = _decodeNoteTagsSafe(note.tags);
+                  showKnowledgeItemReader(
+                    context,
+                    initialFullScreen: fullScreen,
+                    title: note.title,
+                    content: note.content,
+                    category: note.category,
+                    itemType: 'Nota',
+                    updatedAt: note.updatedAt,
+                    tags: noteTags,
+                    allowHighlights: true,
+                    backlinkTargetType: 'note',
+                    backlinkTargetId: note.id,
+                    bookmarkItemId: 'note:${note.id}',
+                    onContentUpdated: (updated) async {
+                      await km.updateNote(note.id, content: updated);
+                    },
+                    onEdit: () => _showEditNoteModal(note),
+                    onDelete: () => km.softDeleteNote(note.id),
+                    onExport: () => _exportNote(note),
+                    onExportPdf: () => _exportNotePdf(note),
+                  );
+                }
 
-            return Column(
-              children: [
-                viewSwitcherBar,
-                Expanded(
-                  child: Builder(
-                    builder: (context) {
-                      if (_notesViewMode == NotesDatabaseViewMode.table) {
-                        return NotesTableView(
-                          notes: notes,
-                          areasById: areasById,
-                          isDark: isDark,
-                          formatDate: _formatDate,
-                          onOpenNote: openSingleNote,
-                        );
-                      }
-
-                      if (_notesViewMode == NotesDatabaseViewMode.kanban) {
-                        return NotesKanbanView(
-                          notes: notes,
-                          areasById: areasById,
-                          isDark: isDark,
-                          onOpenNote: openSingleNote,
-                          onChangeStatus: (note, newStatus) async {
-                            final props = KnowledgeManager.decodeProperties(
-                              note.propertiesJson,
+                return Column(
+                  children: [
+                    viewSwitcherBar,
+                    Expanded(
+                      child: Builder(
+                        builder: (context) {
+                          if (notes.isEmpty && _selectedFilterTags.isNotEmpty) {
+                            return Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.sell_outlined,
+                                    size: 40,
+                                    color: Colors.grey,
+                                  ),
+                                  const SizedBox(height: 10),
+                                  const Text(
+                                    'Nenhuma nota encontrada com as tags selecionadas.',
+                                    style: TextStyle(color: Colors.grey),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  OutlinedButton(
+                                    onPressed: () => setState(
+                                      () => _selectedFilterTags.clear(),
+                                    ),
+                                    child: const Text('Limpar filtros de tag'),
+                                  ),
+                                ],
+                              ),
                             );
-                            props['status'] = newStatus;
-                            await km.updateNote(note.id, properties: props);
-                          },
-                          onCreateInStatus: (status) =>
-                              _showCreateNoteModal(initialStatus: status),
-                        );
-                      }
-
-                      if (_notesViewMode == NotesDatabaseViewMode.gallery) {
-                        return NotesGalleryView(
-                          notes: notes,
-                          areasById: areasById,
-                          isDark: isDark,
-                          formatDate: _formatDate,
-                          onOpenNote: openSingleNote,
-                        );
-                      }
-
-                      return LayoutBuilder(
-                        builder: (context, constraints) {
-                          final isWide = constraints.maxWidth >= 900;
-                          KnowledgeNoteEntry? selectedNote;
-                          if (_selectedNoteId != null) {
-                            for (final n in notes) {
-                              if (n.id == _selectedNoteId) {
-                                selectedNote = n;
-                                break;
-                              }
-                            }
+                          }
+                          if (_notesViewMode == NotesDatabaseViewMode.table) {
+                            return NotesTableView(
+                              notes: notes,
+                              areasById: areasById,
+                              isDark: isDark,
+                              formatDate: _formatDate,
+                              onOpenNote: openSingleNote,
+                            );
                           }
 
-                          final listPane = ListView.separated(
-                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 92),
-                            itemCount: notes.length,
-                            separatorBuilder: (ctx, i) =>
-                                const SizedBox(height: 10),
-                            itemBuilder: (ctx, i) {
-                              final note = notes[i];
-                              List<String> noteTags = [];
-                              try {
-                                noteTags = (jsonDecode(note.tags) as List)
-                                    .map((e) => e.toString())
-                                    .where((t) => !t.startsWith('research:'))
-                                    .toList();
-                              } catch (e, st) {
-                                AppLogger.debug(
-                                  'Falha ao exibir tags da nota (${note.id}): $e',
-                                  st,
+                          if (_notesViewMode == NotesDatabaseViewMode.kanban) {
+                            return NotesKanbanView(
+                              notes: notes,
+                              areasById: areasById,
+                              bookmarksById: bookmarksById,
+                              isDark: isDark,
+                              onOpenNote: openSingleNote,
+                              onChangeStatus: (note, newStatus) async {
+                                final props = KnowledgeManager.decodeProperties(
+                                  note.propertiesJson,
                                 );
+                                props['status'] = newStatus;
+                                await km.updateNote(note.id, properties: props);
+                              },
+                              onCreateInStatus: (status) =>
+                                  _showCreateNoteModal(initialStatus: status),
+                            );
+                          }
+
+                          if (_notesViewMode == NotesDatabaseViewMode.gallery) {
+                            return NotesGalleryView(
+                              notes: notes,
+                              areasById: areasById,
+                              bookmarksById: bookmarksById,
+                              isDark: isDark,
+                              formatDate: _formatDate,
+                              onOpenNote: openSingleNote,
+                            );
+                          }
+
+                          return LayoutBuilder(
+                            builder: (context, constraints) {
+                              final isWide = constraints.maxWidth >= 900;
+                              KnowledgeNoteEntry? selectedNote;
+                              if (_selectedNoteId != null) {
+                                for (final n in notes) {
+                                  if (n.id == _selectedNoteId) {
+                                    selectedNote = n;
+                                    break;
+                                  }
+                                }
                               }
 
-                              final isSelectedInSplit =
-                                  isWide && _selectedNoteId == note.id;
-                              return KnowledgeNoteListCard(
-                                note: note,
-                                tags: noteTags,
-                                formattedDate: _formatDate(note.updatedAt),
-                                isSelected: isSelectedInSplit,
-                                isDark: isDark,
-                                onTap: () {
-                                  if (isWide) {
-                                    setState(() => _selectedNoteId = note.id);
-                                    return;
-                                  }
-                                  openSingleNote(note);
-                                },
-                                trailingMenu: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                      icon: const Icon(
-                                        Icons.open_in_full,
-                                        size: 18,
-                                      ),
-                                      tooltip: 'Abrir em tela cheia',
-                                      visualDensity: VisualDensity.compact,
-                                      onPressed: () => openSingleNote(
-                                        note,
-                                        fullScreen: true,
-                                      ),
-                                    ),
-                                    PopupMenuButton<String>(
-                                      icon: const Icon(
-                                        Icons.more_vert,
-                                        size: 20,
-                                      ),
-                                      onSelected: (val) {
-                                        if (val == 'pin') {
-                                          km.togglePinNote(note.id);
-                                        }
-                                        if (val == 'edit') {
-                                          _showEditNoteModal(note);
-                                        }
-                                        if (val == 'research') {
-                                          _transformNoteToResearch(note);
-                                        }
-                                        if (val == 'export_pdf') {
-                                          _exportNotePdf(note);
-                                        }
-                                        if (val == 'export') {
-                                          _exportNote(note);
-                                        }
-                                        if (val == 'delete') {
-                                          km.softDeleteNote(note.id);
-                                        }
-                                      },
-                                      itemBuilder: (ctx) => [
-                                        PopupMenuItem(
-                                          value: 'pin',
-                                          child: Text(
-                                            note.isPinned
-                                                ? 'Desafixar'
-                                                : 'Fixar no Topo',
+                              final listPane = ListView.separated(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  12,
+                                  16,
+                                  92,
+                                ),
+                                itemCount: notes.length,
+                                separatorBuilder: (ctx, i) =>
+                                    const SizedBox(height: 10),
+                                itemBuilder: (ctx, i) {
+                                  final note = notes[i];
+                                  final noteTags = _decodeNoteTagsSafe(
+                                    note.tags,
+                                  );
+                                  final isSelectedInSplit =
+                                      isWide && _selectedNoteId == note.id;
+                                  return KnowledgeNoteListCard(
+                                    note: note,
+                                    tags: noteTags,
+                                    formattedDate: _formatDate(note.updatedAt),
+                                    isSelected: isSelectedInSplit,
+                                    isDark: isDark,
+                                    areas: areas,
+                                    readingBookmark:
+                                        bookmarksById['note:${note.id}'],
+                                    onTap: () {
+                                      if (isWide) {
+                                        setState(
+                                          () => _selectedNoteId = note.id,
+                                        );
+                                        return;
+                                      }
+                                      openSingleNote(note);
+                                    },
+                                    trailingMenu: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          icon: const Icon(
+                                            Icons.open_in_full,
+                                            size: 18,
+                                          ),
+                                          tooltip: 'Abrir em tela cheia',
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () => openSingleNote(
+                                            note,
+                                            fullScreen: true,
                                           ),
                                         ),
-                                        const PopupMenuItem(
-                                          value: 'edit',
-                                          child: Text('Editar Nota'),
-                                        ),
-                                        const PopupMenuItem(
-                                          value: 'research',
-                                          child: Text(
-                                            'Transformar em Pesquisa',
+                                        SearchablePopupMenuButton<String>(
+                                          icon: const Icon(
+                                            Icons.more_vert,
+                                            size: 20,
                                           ),
-                                        ),
-                                        const PopupMenuItem(
-                                          value: 'export_pdf',
-                                          child: Text('Baixar PDF (.pdf)'),
-                                        ),
-                                        const PopupMenuItem(
-                                          value: 'export',
-                                          child: Text('Exportar Nota'),
-                                        ),
-                                        const PopupMenuItem(
-                                          value: 'delete',
-                                          child: Text(
-                                            'Excluir Nota',
-                                            style: TextStyle(
-                                              color: Colors.redAccent,
+                                          menuTitle: 'Opções da Nota',
+                                          onSelected: (val) {
+                                            if (val == 'pin') {
+                                              km.togglePinNote(note.id);
+                                            }
+                                            if (val == 'edit') {
+                                              _showEditNoteModal(note);
+                                            }
+                                            if (val == 'research') {
+                                              _transformNoteToResearch(note);
+                                            }
+                                            if (val == 'export_pdf') {
+                                              _exportNotePdf(note);
+                                            }
+                                            if (val == 'export') {
+                                              _exportNote(note);
+                                            }
+                                            if (val == 'delete') {
+                                              km.softDeleteNote(note.id);
+                                            }
+                                          },
+                                          itemBuilder: (ctx) => [
+                                            PopupMenuItem(
+                                              value: 'pin',
+                                              child: Text(
+                                                note.isPinned
+                                                    ? 'Desafixar'
+                                                    : 'Fixar no Topo',
+                                              ),
                                             ),
-                                          ),
+                                            const PopupMenuItem(
+                                              value: 'edit',
+                                              child: Text('Editar Nota'),
+                                            ),
+                                            const PopupMenuItem(
+                                              value: 'research',
+                                              child: Text(
+                                                'Transformar em Pesquisa',
+                                              ),
+                                            ),
+                                            const PopupMenuItem(
+                                              value: 'export_pdf',
+                                              child: Text('Baixar PDF (.pdf)'),
+                                            ),
+                                            const PopupMenuItem(
+                                              value: 'export',
+                                              child: Text('Exportar Nota'),
+                                            ),
+                                            const PopupMenuItem(
+                                              value: 'delete',
+                                              child: Text(
+                                                'Excluir Nota',
+                                                style: TextStyle(
+                                                  color: Colors.redAccent,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),
-                                  ],
-                                ),
+                                  );
+                                },
+                              );
+
+                              if (!isWide) {
+                                return listPane;
+                              }
+
+                              return Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  SizedBox(width: 400, child: listPane),
+                                  const VerticalDivider(width: 1),
+                                  Expanded(
+                                    child: selectedNote == null
+                                        ? Container(
+                                            color: isDark
+                                                ? const Color(0xFF090D16)
+                                                : const Color(0xFFF1F5F9),
+                                            child: Center(
+                                              child: Semantics(
+                                                label: 'Selecione uma nota para leitura completa',
+                                                child: Container(
+                                                  constraints:
+                                                      const BoxConstraints(
+                                                        maxWidth: 360,
+                                                      ),
+                                                  padding: const EdgeInsets.all(
+                                                    28,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: isDark
+                                                        ? const Color(
+                                                            0xFF111827,
+                                                          )
+                                                        : Colors.white,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          20,
+                                                        ),
+                                                    border: Border.all(
+                                                      color: isDark
+                                                          ? Colors.white
+                                                                .withValues(
+                                                                  alpha: 0.08,
+                                                                )
+                                                          : const Color(
+                                                              0xFFE2E8F0,
+                                                            ),
+                                                    ),
+                                                  ),
+                                                  child: Column(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Container(
+                                                        padding:
+                                                            const EdgeInsets.all(
+                                                              16,
+                                                            ),
+                                                        decoration:
+                                                            BoxDecoration(
+                                                              color: AppTheme
+                                                                  .primaryBlue
+                                                                  .withValues(
+                                                                    alpha: 0.14,
+                                                                  ),
+                                                              shape: BoxShape
+                                                                  .circle,
+                                                            ),
+                                                        child: const Icon(
+                                                          Icons
+                                                              .menu_book_rounded,
+                                                          size: 36,
+                                                          color: AppTheme
+                                                              .primaryBlue,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(
+                                                        height: 16,
+                                                      ),
+                                                      Text(
+                                                        'Selecione uma nota para leitura completa',
+                                                        textAlign:
+                                                            TextAlign.center,
+                                                        style: TextStyle(
+                                                          color: isDark
+                                                              ? const Color(
+                                                                  0xFFE2E8F0,
+                                                                )
+                                                              : AppTheme
+                                                                    .textDark,
+                                                          fontSize: 15.5,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(height: 6),
+                                                      Text(
+                                                        'Toque em um cartão à esquerda para ler referências bíblicas, blocos estilo Notion, backlinks e subpáginas.',
+                                                        textAlign:
+                                                            TextAlign.center,
+                                                        style: TextStyle(
+                                                          color: isDark
+                                                              ? const Color(
+                                                                  0xFF94A3B8,
+                                                                )
+                                                              : AppTheme
+                                                                    .textMuted,
+                                                          fontSize: 12.5,
+                                                          height: 1.45,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          )
+                                        : _buildNoteDetailSidePane(
+                                            context,
+                                            km,
+                                            selectedNote,
+                                            areasById,
+                                            bookmarksById,
+                                            isDark,
+                                          ),
+                                  ),
+                                ],
                               );
                             },
                           );
-
-                          if (!isWide) {
-                            return listPane;
-                          }
-
-                          return Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              SizedBox(width: 400, child: listPane),
-                              const VerticalDivider(width: 1),
-                              Expanded(
-                                child: selectedNote == null
-                                    ? Container(
-                                        color: isDark
-                                            ? const Color(0xFF090D16)
-                                            : const Color(0xFFF1F5F9),
-                                        child: Center(
-                                          child: Semantics(
-                                            label: 'Selecione uma nota para leitura completa',
-                                            child: Container(
-                                              constraints: const BoxConstraints(
-                                                maxWidth: 360,
-                                              ),
-                                              padding: const EdgeInsets.all(28),
-                                              decoration: BoxDecoration(
-                                                color: isDark
-                                                    ? const Color(0xFF111827)
-                                                    : Colors.white,
-                                                borderRadius:
-                                                    BorderRadius.circular(20),
-                                                border: Border.all(
-                                                  color: isDark
-                                                      ? Colors.white.withValues(
-                                                          alpha: 0.08,
-                                                        )
-                                                      : const Color(0xFFE2E8F0),
-                                                ),
-                                              ),
-                                              child: Column(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Container(
-                                                    padding:
-                                                        const EdgeInsets.all(
-                                                          16,
-                                                        ),
-                                                    decoration: BoxDecoration(
-                                                      color: AppTheme
-                                                          .primaryBlue
-                                                          .withValues(
-                                                            alpha: 0.14,
-                                                          ),
-                                                      shape: BoxShape.circle,
-                                                    ),
-                                                    child: const Icon(
-                                                      Icons.menu_book_rounded,
-                                                      size: 36,
-                                                      color:
-                                                          AppTheme.primaryBlue,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(height: 16),
-                                                  Text(
-                                                    'Selecione uma nota para leitura completa',
-                                                    textAlign: TextAlign.center,
-                                                    style: TextStyle(
-                                                      color: isDark
-                                                          ? const Color(
-                                                              0xFFE2E8F0,
-                                                            )
-                                                          : AppTheme.textDark,
-                                                      fontSize: 15.5,
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(height: 6),
-                                                  Text(
-                                                    'Toque em um cartão à esquerda para ler referências bíblicas, blocos estilo Notion, backlinks e subpáginas.',
-                                                    textAlign: TextAlign.center,
-                                                    style: TextStyle(
-                                                      color: isDark
-                                                          ? const Color(
-                                                              0xFF94A3B8,
-                                                            )
-                                                          : AppTheme.textMuted,
-                                                      fontSize: 12.5,
-                                                      height: 1.45,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                    : _buildNoteDetailSidePane(
-                                        context,
-                                        km,
-                                        selectedNote,
-                                        areasById,
-                                        isDark,
-                                      ),
-                              ),
-                            ],
-                          );
                         },
-                      );
-                    },
-                  ),
-                ),
-              ],
+                      ),
+                    ),
+                  ],
+                );
+              },
             );
           },
         );
@@ -911,20 +1035,21 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
     KnowledgeManager km,
     KnowledgeNoteEntry selectedNote,
     Map<String, KnowledgeAreaEntry> areasById,
+    Map<String, ReadingBookmarkEntry> bookmarksById,
     bool isDark,
   ) {
     final db = ref.read(databaseProvider);
-    List<String> selectedNoteTags = [];
-    try {
-      selectedNoteTags = (jsonDecode(selectedNote.tags) as List)
-          .map((e) => e.toString())
-          .where((t) => !t.startsWith('research:'))
-          .toList();
-    } catch (_) {}
+    final selectedNoteTags = _decodeNoteTagsSafe(selectedNote.tags);
 
     final area = selectedNote.areaId != null
         ? areasById[selectedNote.areaId!]
         : null;
+    final effectiveCover = NoteCoverConfig.resolveEffectiveCover(
+      note: selectedNote,
+      areas: areasById.values,
+      decodedTags: selectedNoteTags,
+    );
+    final activeBookmark = bookmarksById['note:${selectedNote.id}'];
 
     return FutureBuilder<List<KnowledgeNoteEntry>>(
       future: km.getNoteAncestors(selectedNote.id),
@@ -949,6 +1074,25 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                   isDark: isDark,
                   areaName: area?.name,
                   areaColorHex: area?.colorHex,
+                  effectiveCover: effectiveCover,
+                  readingBookmark: activeBookmark,
+                  onSaveBookmark: (entry) async {
+                    await ReadingBookmarkService.saveBookmark(db, entry: entry);
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Marcador salvo em ${entry.percent}% da leitura!',
+                        ),
+                      ),
+                    );
+                  },
+                  onClearBookmark: () async {
+                    await ReadingBookmarkService.clearBookmark(
+                      db,
+                      'note:${selectedNote.id}',
+                    );
+                  },
                   breadcrumbAncestors: ancestors,
                   subpages: subpages,
                   backlinks: backlinks,
@@ -1337,8 +1481,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                                   onPressed: () =>
                                       openQuestionReader(q, fullScreen: true),
                                 ),
-                                PopupMenuButton<String>(
+                                SearchablePopupMenuButton<String>(
                                   icon: const Icon(Icons.more_vert, size: 20),
+                                  menuTitle: 'Opções da Dúvida',
                                   onSelected: (val) {
                                     if (val == 'answer') {
                                       _showAnswerQuestionModal(q);
@@ -1431,39 +1576,8 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           );
         }
 
-        // Extrai todas as tags únicas dos documentos
-        final allDocTags = <String>{};
-        for (final d in allDocs) {
-          try {
-            final list = jsonDecode(d.tags) as List;
-            for (final item in list) {
-              final t = item.toString().trim();
-              if (t.isNotEmpty) allDocTags.add(t);
-            }
-          } catch (e, st) {
-            AppLogger.debug(
-              'Falha ao ler tags JSON do documento (${d.id}): $e',
-              st,
-            );
-          }
-        }
-
-        // Filtro opcional por tag
-        final docs = allDocs.where((d) {
-          if (_selectedDocTag == null) return true;
-          try {
-            final list = (jsonDecode(d.tags) as List)
-                .map((e) => e.toString())
-                .toList();
-            return list.contains(_selectedDocTag);
-          } catch (e, st) {
-            AppLogger.debug(
-              'Falha ao filtrar tags do documento (${d.id}): $e',
-              st,
-            );
-            return false;
-          }
-        }).toList();
+        // Filtro múltiplo por tag (controlado na página inicial da Base)
+        final docs = allDocs.where((d) => _matchesTagFilter(d.tags)).toList();
 
         return Column(
           children: [
@@ -1507,51 +1621,6 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                 ],
               ),
             ),
-
-            // Filtros de Tags dos Documentos
-            if (allDocTags.isNotEmpty)
-              Container(
-                height: 44,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 4,
-                ),
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  children: [
-                    FilterChip(
-                      label: const Text('Todas as Tags'),
-                      selected: _selectedDocTag == null,
-                      onSelected: (val) =>
-                          setState(() => _selectedDocTag = null),
-                      backgroundColor: isDark
-                          ? const Color(0xFF1E293B)
-                          : const Color(0xFFF1F5F9),
-                    ),
-                    const SizedBox(width: 8),
-                    ...allDocTags.map((tag) {
-                      final isSelected = _selectedDocTag == tag;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: FilterChip(
-                          avatar: Icon(
-                            Icons.tag,
-                            size: 14,
-                            color: isSelected
-                                ? Colors.white
-                                : AppTheme.primaryBlue,
-                          ),
-                          label: Text(tag),
-                          selected: isSelected,
-                          onSelected: (val) => setState(
-                            () => _selectedDocTag = val ? tag : null,
-                          ),
-                        ),
-                      );
-                    }),
-                  ],
-                ),
-              ),
 
             NotionViewModeBar(
               mode: _docsViewMode,
@@ -1833,8 +1902,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                                   onPressed: () =>
                                       openDocDetails(fullScreen: true),
                                 ),
-                                PopupMenuButton<String>(
+                                SearchablePopupMenuButton<String>(
                                   icon: const Icon(Icons.more_vert, size: 20),
+                                  menuTitle: 'Opções da Dúvida',
                                   onSelected: (val) {
                                     if (val == 'open') _openDocument(doc);
                                     if (val == 'details') openDocDetails();
@@ -1926,84 +1996,12 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           );
         }
 
-        // Extrai todas as tags únicas dos recursos
-        final allResourceTags = <String>{};
-        for (final r in allResources) {
-          try {
-            final list = jsonDecode(r.tags) as List;
-            for (final item in list) {
-              final t = item.toString().trim();
-              if (t.isNotEmpty) allResourceTags.add(t);
-            }
-          } catch (e, st) {
-            AppLogger.debug(
-              'Falha ao ler tags JSON de recurso (${r.id}): $e',
-              st,
-            );
-          }
-        }
-
-        final resources = allResources.where((r) {
-          if (_selectedResourceTag == null) return true;
-          try {
-            final list = (jsonDecode(r.tags) as List)
-                .map((e) => e.toString())
-                .toList();
-            return list.contains(_selectedResourceTag);
-          } catch (e, st) {
-            AppLogger.debug(
-              'Falha ao filtrar tags JSON de recurso (${r.id}): $e',
-              st,
-            );
-            return false;
-          }
-        }).toList();
+        final resources = allResources
+            .where((r) => _matchesTagFilter(r.tags))
+            .toList();
 
         return Column(
           children: [
-            // Filtros de Tags dos Recursos
-            if (allResourceTags.isNotEmpty)
-              Container(
-                height: 44,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 4,
-                ),
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  children: [
-                    FilterChip(
-                      label: const Text('Todas as Tags'),
-                      selected: _selectedResourceTag == null,
-                      onSelected: (val) =>
-                          setState(() => _selectedResourceTag = null),
-                      backgroundColor: isDark
-                          ? const Color(0xFF1E293B)
-                          : const Color(0xFFF1F5F9),
-                    ),
-                    const SizedBox(width: 8),
-                    ...allResourceTags.map((tag) {
-                      final isSelected = _selectedResourceTag == tag;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: FilterChip(
-                          avatar: Icon(
-                            Icons.tag,
-                            size: 14,
-                            color: isSelected ? Colors.white : Colors.teal,
-                          ),
-                          label: Text(tag),
-                          selected: isSelected,
-                          onSelected: (val) => setState(
-                            () => _selectedResourceTag = val ? tag : null,
-                          ),
-                        ),
-                      );
-                    }),
-                  ],
-                ),
-              ),
-
             NotionViewModeBar(
               mode: _resourcesViewMode,
               availableModes: const [
@@ -2323,8 +2321,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                                     );
                                   },
                                 ),
-                                PopupMenuButton<String>(
+                                SearchablePopupMenuButton<String>(
                                   icon: const Icon(Icons.more_vert, size: 20),
+                                  menuTitle: 'Opções da Dúvida',
                                   onSelected: (val) {
                                     if (val == 'open' &&
                                         r.url != null &&
@@ -2559,11 +2558,13 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
 
   void _openManageAreasModal() {
     final km = ref.read(knowledgeManagerProvider);
+    final db = ref.read(repositoryProvider).db;
     unawaited(
       showManageAreasDialog(
         context,
         km: km,
         currentAreaId: _selectedAreaId,
+        pictureBankDb: db,
         onAreaSelected: (areaId) {
           if (mounted) setState(() => _selectedAreaId = areaId);
         },
@@ -2635,7 +2636,7 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             : null;
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: DropdownButtonFormField<String?>(
+          child: SearchableDropdownFormField<String?>(
             initialValue: effective,
             decoration: const InputDecoration(
               labelText: 'Área P.A.R.A. (Opcional)',
@@ -2678,7 +2679,7 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             : null;
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: DropdownButtonFormField<String?>(
+          child: SearchableDropdownFormField<String?>(
             initialValue: effective,
             decoration: const InputDecoration(
               labelText: 'Subpágina de (Nota Pai)',
@@ -2771,6 +2772,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
               : 'normal')
         : 'normal';
     bool spacedReviewEnabled = isEdit && existingNote.nextReviewAt != null;
+    bool coverExplicitNone =
+        isEdit &&
+        NoteCoverConfig.isCoverExplicitlyDisabled(existingNote.propertiesJson);
     NoteCoverConfig? coverConfig = isEdit
         ? NoteCoverConfig.fromPropertiesJson(existingNote.propertiesJson)
         : null;
@@ -2810,11 +2814,7 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             final content = RichFormattedEditingController.readMarkup(
               contentCtrl,
             ).trim();
-            final rawTags = tagsCtrl.text
-                .split(',')
-                .map((t) => t.trim())
-                .where((t) => t.isNotEmpty)
-                .toList();
+            final rawTags = TagNormalizer.parseAndNormalize(tagsCtrl.text);
 
             if (isEdit) {
               try {
@@ -2835,6 +2835,7 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                 NoteCoverConfig.mergeCoverIntoPropertiesMap(
                     propMap,
                     coverConfig,
+                    explicitNone: coverExplicitNone,
                   )
                   ..['status'] = statusProp
                   ..['priority'] = priorityProp;
@@ -2894,353 +2895,383 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             }
           }
 
-          return StatefulBuilder(
-            builder: (ctx, setSheetState) {
-              final keyboardOpen = MediaQuery.viewInsetsOf(ctx).bottom > 40;
-              final catLabel =
-                  const {
-                    'general': 'Geral',
-                    'ministry': 'Ministério',
-                    'research': 'Pesquisa',
-                    'pastoral': 'Pastoral',
-                  }[category] ??
-                  category;
-              final statusLabel = NotePropertyMeta.statusLabel(statusProp);
-              final propSummary = '$catLabel • $statusLabel • $priorityProp';
+          return StreamBuilder<List<KnowledgeAreaEntry>>(
+            stream: km.watchAreas(),
+            builder: (ctx, areasSnap) {
+              final areas = areasSnap.data ?? const <KnowledgeAreaEntry>[];
+              return StatefulBuilder(
+                builder: (ctx, setSheetState) {
+                  final keyboardOpen = MediaQuery.viewInsetsOf(ctx).bottom > 40;
+                  final currentFormTags = TagNormalizer.parseAndNormalize(
+                    tagsCtrl.text,
+                  );
+                  final inherited = NoteCoverConfig.resolveInheritedAreaCover(
+                    areaId: areaId,
+                    noteTags: currentFormTags,
+                    areas: areas,
+                  );
+                  final effectivePreviewCover = coverExplicitNone
+                      ? null
+                      : (coverConfig ?? inherited?.cover);
+                  final catLabel =
+                      const {
+                        'general': 'Geral',
+                        'ministry': 'Ministério',
+                        'research': 'Pesquisa',
+                        'pastoral': 'Pastoral',
+                      }[category] ??
+                      category;
+                  final statusLabel = NotePropertyMeta.statusLabel(statusProp);
+                  final propSummary =
+                      '$catLabel • $statusLabel • $priorityProp';
 
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Flexible(
-                    child: SingleChildScrollView(
-                      controller: scroll,
-                      physics: const ClampingScrollPhysics(),
-                      padding: EdgeInsets.fromLTRB(
-                        16,
-                        keyboardOpen ? 6 : 16,
-                        16,
-                        keyboardOpen ? 6 : 12,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (coverConfig != null &&
-                              coverConfig!.hasCustomCover &&
-                              !keyboardOpen) ...[
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(12),
-                              child: Stack(
-                                children: [
-                                  NoteCoverHeaderBackground(
-                                    cover: coverConfig!,
-                                    height: 68,
-                                  ),
-                                  Positioned(
-                                    right: 8,
-                                    top: 8,
-                                    child: FilledButton.tonalIcon(
-                                      style: FilledButton.styleFrom(
-                                        visualDensity: VisualDensity.compact,
-                                        backgroundColor: Colors.black
-                                            .withValues(alpha: 0.45),
-                                        foregroundColor: Colors.white,
+                  Future<void> pickNoteCover() async {
+                    final picked = await showNoteCoverPickerDialog(
+                      ctx,
+                      initialCover: coverConfig,
+                      inheritedAreaCover: inherited?.cover,
+                      inheritedAreaName: inherited?.area.name,
+                      pictureBankDb: db,
+                      previewTitle: titleCtrl.text,
+                    );
+                    if (picked != null) {
+                      setSheetState(() {
+                        if (picked.inheritAreaDefault) {
+                          coverConfig = null;
+                          coverExplicitNone = false;
+                        } else if (picked.cleared) {
+                          coverConfig = null;
+                          coverExplicitNone = picked.explicitNone;
+                        } else {
+                          coverConfig = picked.cover;
+                          coverExplicitNone = false;
+                        }
+                      });
+                    }
+                  }
+
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Flexible(
+                        child: SingleChildScrollView(
+                          controller: scroll,
+                          physics: const ClampingScrollPhysics(),
+                          padding: EdgeInsets.fromLTRB(
+                            16,
+                            keyboardOpen ? 6 : 16,
+                            16,
+                            keyboardOpen ? 6 : 12,
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (effectivePreviewCover != null &&
+                                  effectivePreviewCover.hasCustomCover &&
+                                  !keyboardOpen) ...[
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Stack(
+                                    children: [
+                                      NoteCoverHeaderBackground(
+                                        cover: effectivePreviewCover,
+                                        height: 68,
                                       ),
-                                      onPressed: () async {
-                                        final picked =
-                                            await showNoteCoverPickerDialog(
-                                              ctx,
-                                              initialCover: coverConfig,
-                                              pictureBankDb: db,
-                                              previewTitle: titleCtrl.text,
-                                            );
-                                        if (picked != null) {
-                                          setSheetState(() {
-                                            coverConfig = picked.cleared
-                                                ? null
-                                                : picked.cover;
-                                          });
-                                        }
-                                      },
+                                      Positioned(
+                                        right: 8,
+                                        top: 8,
+                                        child: FilledButton.tonalIcon(
+                                          style: FilledButton.styleFrom(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            backgroundColor: Colors.black
+                                                .withValues(alpha: 0.45),
+                                            foregroundColor: Colors.white,
+                                          ),
+                                          onPressed: pickNoteCover,
+                                          icon: const Icon(
+                                            Icons.palette_outlined,
+                                            size: 15,
+                                          ),
+                                          label: Text(
+                                            coverConfig == null &&
+                                                    inherited != null
+                                                ? 'Capa (${inherited.area.name})'
+                                                : 'Capa',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                              ],
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: titleCtrl,
+                                      autofocus: !isEdit,
+                                      decoration: InputDecoration(
+                                        labelText: 'Título da Nota',
+                                        isDense: keyboardOpen,
+                                        border: const OutlineInputBorder(),
+                                        suffixIcon: EmojiFieldButton(
+                                          controller: titleCtrl,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  if (effectivePreviewCover == null ||
+                                      !effectivePreviewCover.hasCustomCover ||
+                                      keyboardOpen) ...[
+                                    const SizedBox(width: 8),
+                                    OutlinedButton.icon(
+                                      key: const Key('btn_note_form_cover'),
+                                      style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 12,
+                                        ),
+                                      ),
+                                      onPressed: pickNoteCover,
                                       icon: const Icon(
                                         Icons.palette_outlined,
-                                        size: 15,
+                                        size: 18,
                                       ),
-                                      label: const Text(
-                                        'Capa',
-                                        style: TextStyle(fontSize: 12),
-                                      ),
+                                      label: const Text('Capa'),
                                     ),
-                                  ),
+                                  ],
                                 ],
                               ),
-                            ),
-                            const SizedBox(height: 10),
-                          ],
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: titleCtrl,
-                                  autofocus: !isEdit,
-                                  decoration: InputDecoration(
-                                    labelText: 'Título da Nota',
-                                    isDense: keyboardOpen,
-                                    border: const OutlineInputBorder(),
-                                  ),
-                                ),
+                              SizedBox(height: keyboardOpen ? 8 : 10),
+                              // Editor Principal priorizado logo no topo para digitação confortável
+                              SecondBrainRichEditor(
+                                controller: contentCtrl,
+                                labelText: 'Conteúdo da Nota',
+                                minLines: keyboardOpen ? 5 : (isEdit ? 10 : 8),
+                                maxLines: keyboardOpen ? 10 : 20,
+                                onCreateInlineNote: (title) =>
+                                    _createInlineNoteFromEditor(title, areaId),
                               ),
-                              if (coverConfig == null ||
-                                  !coverConfig!.hasCustomCover ||
-                                  keyboardOpen) ...[
-                                const SizedBox(width: 8),
-                                OutlinedButton.icon(
-                                  key: const Key('btn_note_form_cover'),
-                                  style: OutlinedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 12,
-                                    ),
-                                  ),
-                                  onPressed: () async {
-                                    final picked =
-                                        await showNoteCoverPickerDialog(
-                                          ctx,
-                                          initialCover: coverConfig,
-                                          pictureBankDb: db,
-                                          previewTitle: titleCtrl.text,
-                                        );
-                                    if (picked != null) {
-                                      setSheetState(() {
-                                        coverConfig = picked.cleared
-                                            ? null
-                                            : picked.cover;
-                                      });
-                                    }
-                                  },
-                                  icon: const Icon(
-                                    Icons.palette_outlined,
-                                    size: 18,
-                                  ),
-                                  label: const Text('Capa'),
-                                ),
-                              ],
-                            ],
-                          ),
-                          SizedBox(height: keyboardOpen ? 8 : 10),
-                          // Editor Principal priorizado logo no topo para digitação confortável
-                          SecondBrainRichEditor(
-                            controller: contentCtrl,
-                            labelText: 'Conteúdo da Nota',
-                            minLines: keyboardOpen ? 5 : (isEdit ? 10 : 8),
-                            maxLines: keyboardOpen ? 10 : 20,
-                            onCreateInlineNote: (title) =>
-                                _createInlineNoteFromEditor(title, areaId),
-                          ),
-                          SizedBox(height: keyboardOpen ? 8 : 12),
-                          // Propriedades recolhíveis (não ocupam o espaço de digitação!)
-                          CollapsibleMetadataSection(
-                            key: const Key('note_form_metadata_section'),
-                            title: 'Propriedades da Nota',
-                            summary: propSummary,
-                            initiallyExpanded: false,
-                            children: [
-                              const SizedBox(height: 6),
-                              Row(
+                              SizedBox(height: keyboardOpen ? 8 : 12),
+                              // Propriedades recolhíveis (não ocupam o espaço de digitação!)
+                              CollapsibleMetadataSection(
+                                key: const Key('note_form_metadata_section'),
+                                title: 'Propriedades da Nota',
+                                summary: propSummary,
+                                initiallyExpanded: false,
                                 children: [
-                                  Expanded(
-                                    child: DropdownButtonFormField<String>(
-                                      initialValue:
-                                          [
-                                            'general',
-                                            'ministry',
-                                            'research',
-                                            'pastoral',
-                                          ].contains(category)
-                                          ? category
-                                          : 'general',
-                                      decoration: const InputDecoration(
-                                        labelText: 'Categoria',
-                                        isDense: true,
-                                        border: OutlineInputBorder(),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child:
+                                            SearchableDropdownFormField<String>(
+                                              initialValue:
+                                                  [
+                                                    'general',
+                                                    'ministry',
+                                                    'research',
+                                                    'pastoral',
+                                                  ].contains(category)
+                                                  ? category
+                                                  : 'general',
+                                              decoration: const InputDecoration(
+                                                labelText: 'Categoria',
+                                                isDense: true,
+                                                border: OutlineInputBorder(),
+                                              ),
+                                              items: const [
+                                                DropdownMenuItem(
+                                                  value: 'general',
+                                                  child: Text('Geral'),
+                                                ),
+                                                DropdownMenuItem(
+                                                  value: 'ministry',
+                                                  child: Text('Ministério'),
+                                                ),
+                                                DropdownMenuItem(
+                                                  value: 'research',
+                                                  child: Text('Pesquisa'),
+                                                ),
+                                                DropdownMenuItem(
+                                                  value: 'pastoral',
+                                                  child: Text('Pastoral'),
+                                                ),
+                                              ],
+                                              onChanged: (v) => setSheetState(
+                                                () => category = v ?? 'general',
+                                              ),
+                                            ),
                                       ),
-                                      items: const [
-                                        DropdownMenuItem(
-                                          value: 'general',
-                                          child: Text('Geral'),
-                                        ),
-                                        DropdownMenuItem(
-                                          value: 'ministry',
-                                          child: Text('Ministério'),
-                                        ),
-                                        DropdownMenuItem(
-                                          value: 'research',
-                                          child: Text('Pesquisa'),
-                                        ),
-                                        DropdownMenuItem(
-                                          value: 'pastoral',
-                                          child: Text('Pastoral'),
-                                        ),
-                                      ],
-                                      onChanged: (v) => setSheetState(
-                                        () => category = v ?? 'general',
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child:
+                                            SearchableDropdownFormField<String>(
+                                              initialValue: statusProp,
+                                              decoration: const InputDecoration(
+                                                labelText: 'Status (Kanban)',
+                                                isDense: true,
+                                                border: OutlineInputBorder(),
+                                              ),
+                                              items: const [
+                                                DropdownMenuItem(
+                                                  value: 'rascunho',
+                                                  child: Text('Rascunho'),
+                                                ),
+                                                DropdownMenuItem(
+                                                  value: 'em_estudo',
+                                                  child: Text('Em Estudo'),
+                                                ),
+                                                DropdownMenuItem(
+                                                  value: 'revisar',
+                                                  child: Text('Revisar'),
+                                                ),
+                                                DropdownMenuItem(
+                                                  value: 'concluido',
+                                                  child: Text('Concluído'),
+                                                ),
+                                              ],
+                                              onChanged: (v) => setSheetState(
+                                                () => statusProp =
+                                                    v ?? 'rascunho',
+                                              ),
+                                            ),
                                       ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  _buildAreaDropdown(
+                                    km: km,
+                                    selectedAreaId: areaId,
+                                    onChanged: (v) =>
+                                        setSheetState(() => areaId = v),
+                                  ),
+                                  _buildParentNoteDropdown(
+                                    km: km,
+                                    excludeNoteId: existingNote?.id,
+                                    selectedParentId: parentNoteId,
+                                    onChanged: (v) =>
+                                        setSheetState(() => parentNoteId = v),
+                                  ),
+                                  TagInputWithSuggestions(
+                                    tagsTextController: tagsCtrl,
+                                    labelText: 'Tags / Etiquetas',
+                                    hintText:
+                                        'Ex: pregacao, consolo, promessas',
+                                    accentColor: AppTheme.primaryBlue,
+                                  ),
+                                  const SizedBox(height: 10),
+                                  SearchableDropdownFormField<String>(
+                                    initialValue: priorityProp,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Prioridade',
+                                      isDense: true,
+                                      border: OutlineInputBorder(),
+                                    ),
+                                    items: const [
+                                      DropdownMenuItem(
+                                        value: 'baixa',
+                                        child: Text('Baixa'),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'normal',
+                                        child: Text('Normal'),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'alta',
+                                        child: Text('Alta'),
+                                      ),
+                                    ],
+                                    onChanged: (v) => setSheetState(
+                                      () => priorityProp = v ?? 'normal',
                                     ),
                                   ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: DropdownButtonFormField<String>(
-                                      initialValue: statusProp,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Status (Kanban)',
-                                        isDense: true,
-                                        border: OutlineInputBorder(),
-                                      ),
-                                      items: const [
-                                        DropdownMenuItem(
-                                          value: 'rascunho',
-                                          child: Text('Rascunho'),
-                                        ),
-                                        DropdownMenuItem(
-                                          value: 'em_estudo',
-                                          child: Text('Em Estudo'),
-                                        ),
-                                        DropdownMenuItem(
-                                          value: 'revisar',
-                                          child: Text('Revisar'),
-                                        ),
-                                        DropdownMenuItem(
-                                          value: 'concluido',
-                                          child: Text('Concluído'),
-                                        ),
-                                      ],
-                                      onChanged: (v) => setSheetState(
-                                        () => statusProp = v ?? 'rascunho',
-                                      ),
+                                  SwitchListTile.adaptive(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text(
+                                      'Incluir na Revisão Espaçada (SM-2)',
+                                      style: TextStyle(fontSize: 13.5),
+                                    ),
+                                    value: spacedReviewEnabled,
+                                    onChanged: (val) => setSheetState(
+                                      () => spacedReviewEnabled = val,
                                     ),
                                   ),
                                 ],
-                              ),
-                              const SizedBox(height: 10),
-                              _buildAreaDropdown(
-                                km: km,
-                                selectedAreaId: areaId,
-                                onChanged: (v) =>
-                                    setSheetState(() => areaId = v),
-                              ),
-                              _buildParentNoteDropdown(
-                                km: km,
-                                excludeNoteId: existingNote?.id,
-                                selectedParentId: parentNoteId,
-                                onChanged: (v) =>
-                                    setSheetState(() => parentNoteId = v),
-                              ),
-                              TextField(
-                                controller: tagsCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Tags (separadas por vírgula)',
-                                  hintText: 'Ex: pregação, consolo, promessas',
-                                  prefixIcon: Icon(Icons.tag, size: 18),
-                                  isDense: true,
-                                  border: OutlineInputBorder(),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              DropdownButtonFormField<String>(
-                                initialValue: priorityProp,
-                                decoration: const InputDecoration(
-                                  labelText: 'Prioridade',
-                                  isDense: true,
-                                  border: OutlineInputBorder(),
-                                ),
-                                items: const [
-                                  DropdownMenuItem(
-                                    value: 'baixa',
-                                    child: Text('Baixa'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'normal',
-                                    child: Text('Normal'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'alta',
-                                    child: Text('Alta'),
-                                  ),
-                                ],
-                                onChanged: (v) => setSheetState(
-                                  () => priorityProp = v ?? 'normal',
-                                ),
-                              ),
-                              SwitchListTile.adaptive(
-                                contentPadding: EdgeInsets.zero,
-                                title: const Text(
-                                  'Incluir na Revisão Espaçada (SM-2)',
-                                  style: TextStyle(fontSize: 13.5),
-                                ),
-                                value: spacedReviewEnabled,
-                                onChanged: (val) => setSheetState(
-                                  () => spacedReviewEnabled = val,
-                                ),
                               ),
                             ],
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  // Barra fixa inferior sempre visível para salvar mesmo com teclado aberto
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-                    decoration: BoxDecoration(
-                      border: Border(
-                        top: BorderSide(
-                          color: Theme.of(ctx).brightness == Brightness.dark
-                              ? Colors.white.withValues(alpha: 0.08)
-                              : Colors.black.withValues(alpha: 0.08),
                         ),
                       ),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            icon: const Icon(Icons.auto_stories, size: 16),
-                            label: Text(
-                              keyboardOpen ? 'Pesquisar' : 'Salvar & Pesquisar',
-                              overflow: TextOverflow.ellipsis,
+                      // Barra fixa inferior sempre visível para salvar mesmo com teclado aberto
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            top: BorderSide(
+                              color: Theme.of(ctx).brightness == Brightness.dark
+                                  ? Colors.white.withValues(alpha: 0.08)
+                                  : Colors.black.withValues(alpha: 0.08),
                             ),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: const Color(0xFF8B5CF6),
-                              side: const BorderSide(color: Color(0xFF8B5CF6)),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                            onPressed: () => save(sendToResearch: true),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: ElevatedButton(
-                            key: const Key('btn_note_form_save'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF8B5CF6),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                            onPressed: () => save(sendToResearch: false),
-                            child: Text(
-                              isEdit ? 'Salvar Alterações' : 'Salvar Nota',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                icon: const Icon(Icons.auto_stories, size: 16),
+                                label: Text(
+                                  keyboardOpen
+                                      ? 'Pesquisar'
+                                      : 'Salvar & Pesquisar',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFF8B5CF6),
+                                  side: const BorderSide(
+                                    color: Color(0xFF8B5CF6),
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 12,
+                                  ),
+                                ),
+                                onPressed: () => save(sendToResearch: true),
                               ),
                             ),
-                          ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ElevatedButton(
+                                key: const Key('btn_note_form_save'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF8B5CF6),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 12,
+                                  ),
+                                ),
+                                onPressed: () => save(sendToResearch: false),
+                                child: Text(
+                                  isEdit ? 'Salvar Alterações' : 'Salvar Nota',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
-                ],
+                      ),
+                    ],
+                  );
+                },
               );
             },
           );
@@ -3281,9 +3312,10 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                 children: [
                   TextField(
                     controller: qCtrl,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Pergunta do Morador ou Pesquisa',
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
+                      suffixIcon: EmojiFieldButton(controller: qCtrl),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -3423,9 +3455,10 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                   children: [
                     TextField(
                       controller: titleCtrl,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Título do Documento',
-                        border: OutlineInputBorder(),
+                        border: const OutlineInputBorder(),
+                        suffixIcon: EmojiFieldButton(controller: titleCtrl),
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -3447,7 +3480,7 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                       initiallyExpanded: false,
                       children: [
                         const SizedBox(height: 6),
-                        DropdownButtonFormField<String>(
+                        SearchableDropdownFormField<String>(
                           initialValue:
                               [
                                 'manual',
@@ -3489,15 +3522,11 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                           selectedAreaId: areaId,
                           onChanged: (v) => setSheetState(() => areaId = v),
                         ),
-                        TextField(
-                          controller: tagsCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Tags (separadas por vírgula)',
-                            hintText: 'Ex: ministério, apostilas, roteiros',
-                            prefixIcon: Icon(Icons.tag, size: 18),
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
+                        TagInputWithSuggestions(
+                          tagsTextController: tagsCtrl,
+                          labelText: 'Tags / Etiquetas',
+                          hintText: 'Ex: ministerio, apostilas, roteiros',
+                          accentColor: AppTheme.primaryBlue,
                         ),
                       ],
                     ),
@@ -3514,11 +3543,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                         final desc = RichFormattedEditingController.readMarkup(
                           descCtrl,
                         ).trim();
-                        final rawTags = tagsCtrl.text
-                            .split(',')
-                            .map((t) => t.trim())
-                            .where((t) => t.isNotEmpty)
-                            .toList();
+                        final rawTags = TagNormalizer.parseAndNormalize(
+                          tagsCtrl.text,
+                        );
                         await km.updateDocument(
                           doc.id,
                           title: title,
@@ -3597,9 +3624,10 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                   children: [
                     TextField(
                       controller: titleCtrl,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Título do Recurso',
-                        border: OutlineInputBorder(),
+                        border: const OutlineInputBorder(),
+                        suffixIcon: EmojiFieldButton(controller: titleCtrl),
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -3634,18 +3662,14 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                           selectedAreaId: areaId,
                           onChanged: (v) => setSheetState(() => areaId = v),
                         ),
-                        TextField(
-                          controller: tagsCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Tags (separadas por vírgula)',
-                            hintText: 'Ex: jw, vídeos, pregação',
-                            prefixIcon: Icon(Icons.tag, size: 18),
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
+                        TagInputWithSuggestions(
+                          tagsTextController: tagsCtrl,
+                          labelText: 'Tags / Etiquetas',
+                          hintText: 'Ex: jw, videos, pregacao',
+                          accentColor: Colors.teal,
                         ),
                         const SizedBox(height: 10),
-                        DropdownButtonFormField<String>(
+                        SearchableDropdownFormField<String>(
                           initialValue:
                               [
                                 'jw_pub',
@@ -3702,11 +3726,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                         final descText =
                             RichFormattedEditingController.readMarkup(descCtrl)
                                 .trim();
-                        final rawTags = tagsCtrl.text
-                            .split(',')
-                            .map((t) => t.trim())
-                            .where((t) => t.isNotEmpty)
-                            .toList();
+                        final rawTags = TagNormalizer.parseAndNormalize(
+                          tagsCtrl.text,
+                        );
                         await km.updateResource(
                           resource.id,
                           title: title,
@@ -3744,7 +3766,7 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
       title: note.title,
       summary: summary,
       content: note.content,
-      tags: [note.category, 'Nota Vinculada', 'knowledge_note:${note.id}'],
+      tags: [note.category, 'nota-vinculada', 'knowledge_note:${note.id}'],
     );
 
     // Mantém os dois conectados adicionando o vínculo nas tags da nota
@@ -3798,9 +3820,19 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
   Future<void> _customizeNoteCover(KnowledgeNoteEntry note) async {
     final db = ref.read(repositoryProvider).db;
     final km = ref.read(knowledgeManagerProvider);
+    final areas = await km.watchAreas().first;
+    final noteTags = _decodeNoteTagsSafe(note.tags);
+    final inherited = NoteCoverConfig.resolveInheritedAreaCover(
+      areaId: note.areaId,
+      noteTags: noteTags,
+      areas: areas,
+    );
+    if (!mounted) return;
     final outcome = await showNoteCoverPickerDialog(
       context,
       initialCover: NoteCoverConfig.fromPropertiesJson(note.propertiesJson),
+      inheritedAreaCover: inherited?.cover,
+      inheritedAreaName: inherited?.area.name,
       pictureBankDb: db,
       previewTitle: note.title,
     );
@@ -3810,16 +3842,21 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
     );
     final nextProps = NoteCoverConfig.mergeCoverIntoPropertiesMap(
       currentProps,
-      outcome.cleared ? null : outcome.cover,
+      outcome.inheritAreaDefault
+          ? null
+          : (outcome.cleared ? null : outcome.cover),
+      explicitNone: outcome.explicitNone,
     );
     await km.updateNote(note.id, properties: nextProps);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            outcome.cleared
-                ? 'Capa da nota removida.'
-                : 'Capa da nota atualizada!',
+            outcome.inheritAreaDefault
+                ? 'Capa restaurada para o padrão da Área.'
+                : (outcome.cleared
+                      ? 'Capa da nota removida.'
+                      : 'Capa da nota atualizada!'),
           ),
         ),
       );
@@ -3828,14 +3865,22 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
 
   Future<void> _exportNotePdf(KnowledgeNoteEntry note) async {
     try {
+      final km = ref.read(knowledgeManagerProvider);
+      final areas = await km.watchAreas().first;
+      final noteTags = _decodeNoteTagsSafe(note.tags);
+      final effectiveCover = NoteCoverConfig.resolveEffectiveCover(
+        note: note,
+        areas: areas,
+        decodedTags: noteTags,
+      );
       await KnowledgeAndEmailPdfService.exportSingleItemPdf(
         title: note.title,
         content: note.content,
         itemType: 'Nota',
         category: note.category,
-        tags: _decodeNoteTagsSafe(note.tags),
+        tags: noteTags,
         updatedAt: note.updatedAt,
-        cover: NoteCoverConfig.fromPropertiesJson(note.propertiesJson),
+        cover: effectiveCover,
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -3953,7 +3998,7 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           ? '${summary.substring(0, 120)}...'
           : summary,
       content: contentBuffer.toString(),
-      tags: ['Dúvida Teocrática', 'knowledge_question:${q.id}'],
+      tags: ['duvida-teocratica', 'knowledge_question:${q.id}'],
     );
 
     if (mounted) {
@@ -4134,9 +4179,10 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                   TextField(
                     controller: qCtrl,
                     autofocus: true,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Pergunta do Morador ou Pesquisa',
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
+                      suffixIcon: EmojiFieldButton(controller: qCtrl),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -4529,9 +4575,10 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                   TextField(
                     controller: titleCtrl,
                     autofocus: true,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Título do Recurso',
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
+                      suffixIcon: EmojiFieldButton(controller: titleCtrl),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -4565,15 +4612,11 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                         selectedAreaId: areaId,
                         onChanged: (v) => setSheetState(() => areaId = v),
                       ),
-                      TextField(
-                        controller: tagsCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Tags (separadas por vírgula)',
-                          hintText: 'Ex: jw, vídeos, pregação',
-                          prefixIcon: Icon(Icons.tag, size: 18),
-                          isDense: true,
-                          border: OutlineInputBorder(),
-                        ),
+                      TagInputWithSuggestions(
+                        tagsTextController: tagsCtrl,
+                        labelText: 'Tags / Etiquetas',
+                        hintText: 'Ex: jw, videos, pregacao',
+                        accentColor: Colors.teal,
                       ),
                     ],
                   ),
@@ -4591,11 +4634,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                       final descText =
                           RichFormattedEditingController.readMarkup(descCtrl)
                               .trim();
-                      final rawTags = tagsCtrl.text
-                          .split(',')
-                          .map((t) => t.trim())
-                          .where((t) => t.isNotEmpty)
-                          .toList();
+                      final rawTags = TagNormalizer.parseAndNormalize(
+                        tagsCtrl.text,
+                      );
                       await km.createResource(
                         title: title,
                         resourceType: 'link',
@@ -4908,19 +4949,12 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           final allNotes = (await km.watchNotes(query: q).first)
               .where((n) => !OfficialDocManager.isReservedCategory(n.category))
               .toList();
-          final filtered = allNotes.where((n) {
-            if (_selectedNoteTag == null) return true;
-            try {
-              final list = (jsonDecode(n.tags) as List)
-                  .map((e) => e.toString())
-                  .toList();
-              return list.contains(_selectedNoteTag);
-            } catch (_) {
-              return false;
-            }
-          }).toList();
+          final filtered = allNotes
+              .where((n) => _matchesTagFilter(n.tags))
+              .toList();
           final filterParts = <String>[
-            if (_selectedNoteTag != null) 'Tag: #$_selectedNoteTag',
+            if (_selectedFilterTags.isNotEmpty)
+              'Tags: ${_selectedFilterTags.map((t) => '#$t').join(', ')}',
             if (q != null) 'Busca: "$q"',
           ];
           await KnowledgeAndEmailPdfService.exportNotesListPdf(
@@ -4961,21 +4995,14 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           final allDocs = await km
               .watchDocuments(category: _selectedDocCategory, query: q)
               .first;
-          final filtered = allDocs.where((d) {
-            if (_selectedDocTag == null) return true;
-            try {
-              final list = (jsonDecode(d.tags) as List)
-                  .map((e) => e.toString())
-                  .toList();
-              return list.contains(_selectedDocTag);
-            } catch (_) {
-              return false;
-            }
-          }).toList();
+          final filtered = allDocs
+              .where((d) => _matchesTagFilter(d.tags))
+              .toList();
           final filterParts = <String>[
             if (_selectedDocCategory != null)
               'Categoria: $_selectedDocCategory',
-            if (_selectedDocTag != null) 'Tag: #$_selectedDocTag',
+            if (_selectedFilterTags.isNotEmpty)
+              'Tags: ${_selectedFilterTags.map((t) => '#$t').join(', ')}',
             if (q != null) 'Busca: "$q"',
           ];
           await KnowledgeAndEmailPdfService.exportDocumentsListPdf(
@@ -4991,19 +5018,12 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           final allRes = await km
               .watchResources(category: _selectedResourceCategory, query: q)
               .first;
-          final filtered = allRes.where((r) {
-            if (_selectedResourceTag == null) return true;
-            try {
-              final list = (jsonDecode(r.tags) as List)
-                  .map((e) => e.toString())
-                  .toList();
-              return list.contains(_selectedResourceTag);
-            } catch (_) {
-              return false;
-            }
-          }).toList();
+          final filtered = allRes
+              .where((r) => _matchesTagFilter(r.tags))
+              .toList();
           final filterParts = <String>[
-            if (_selectedResourceTag != null) 'Tag: #$_selectedResourceTag',
+            if (_selectedFilterTags.isNotEmpty)
+              'Tags: ${_selectedFilterTags.map((t) => '#$t').join(', ')}',
             if (q != null) 'Busca: "$q"',
           ];
           await KnowledgeAndEmailPdfService.exportResourcesListPdf(

@@ -122,6 +122,7 @@ final currentActiveLanguageProvider = Provider<AppLanguageEntry>((ref) {
     isDefault: true,
     createdAt: DateTime.now(),
     updatedAt: DateTime.now(),
+    revision: 1,
   );
 });
 

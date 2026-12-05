@@ -261,9 +261,13 @@ mixin _SyncQueueRepository on _AppRepositoryBase {
     'research_tags',
     'territory_sectors',
     'student_manual_order',
+    'app_languages',
+    'ticuna_tags',
     'external_calendar_events',
     'calendar_event_links',
     'inbox_entries',
+    'email_remote_actions',
+    'synced_kv_entries',
     'projects',
     'tasks',
     'knowledge_notes',
@@ -303,15 +307,26 @@ mixin _SyncQueueRepository on _AppRepositoryBase {
       'researcharticle' || 'researcharticles' => 'research_articles',
       'researchtag' || 'researchtags' => 'research_tags',
       'territorysector' || 'territorysectors' => 'territory_sectors',
+      'applanguage' || 'applanguages' => 'app_languages',
+      'ticunatag' || 'ticunatags' => 'ticuna_tags',
+      'studentmanualorder' => 'student_manual_order',
+      'externalcalendarevent' ||
+      'externalcalendarevents' => 'external_calendar_events',
+      'calendareventlink' || 'calendareventlinks' => 'calendar_event_links',
+      'emailremoteaction' || 'emailremoteactions' => 'email_remote_actions',
+      'syncedkventry' || 'syncedkventries' => 'synced_kv_entries',
       _ => normalized,
     };
     if (!_revisionedTables.contains(tableName)) return;
-    final unixSeconds = updatedAt.millisecondsSinceEpoch ~/ 1000;
+    final pkCol = tableName == 'student_manual_order' ? 'study_id' : 'id';
+    final updatedVal = tableName == 'ticuna_tags'
+        ? Variable.withString(updatedAt.toUtc().toIso8601String())
+        : Variable.withInt(updatedAt.millisecondsSinceEpoch ~/ 1000);
     await db.customUpdate(
-      'UPDATE $tableName SET revision = ?, updated_at = ? WHERE id = ?',
+      'UPDATE $tableName SET revision = ?, updated_at = ? WHERE $pkCol = ?',
       variables: [
         Variable.withInt(revision),
-        Variable.withInt(unixSeconds),
+        updatedVal,
         Variable.withString(entityId),
       ],
     );

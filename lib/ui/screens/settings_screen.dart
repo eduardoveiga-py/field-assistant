@@ -15,6 +15,7 @@ import 'package:eas_client/eas_client.dart' as eas;
 
 import '../widgets/email_remote_image.dart';
 
+import '../../picture_bank/picture_entry_model.dart';
 import '../../ticuna/ticuna_providers.dart';
 
 import '../../inbox/exchange_service.dart';
@@ -24,7 +25,9 @@ import '../../inbox/email_sync_coordinator.dart';
 import '../../inbox/gmail_oauth_service.dart';
 import '../../inbox/microsoft_oauth_service.dart';
 import '../../inbox/oauth_token_store.dart';
+import '../../appointments/calendar_provider.dart';
 import '../../appointments/calendar_sync_coordinator.dart';
+import '../../appointments/ministry_schedule_policy.dart';
 import '../../core/app_logger.dart';
 import '../../database/app_database.dart';
 import '../../inbox/jw_email_service.dart';
@@ -32,6 +35,7 @@ import '../../sync/media_bytes.dart';
 import '../../sync/crypto/web_key_persistence.dart';
 import '../../sync/gdrive_e2ee_media_bridge.dart';
 import '../../sync/media_sync_preference_service.dart';
+import '../../sync/crypto/e2ee_service.dart';
 import '../../sync/supabase_config.dart';
 import '../../sync/supabase_keepalive_service.dart';
 import '../../sync/supabase_media_migration_service.dart';
@@ -68,6 +72,7 @@ import '../widgets/settings/backup_and_pin_dialogs.dart';
 import '../widgets/settings/offline_library_dialog.dart';
 import '../widgets/settings/sync_queue_management_sheet.dart';
 import '../widgets/settings/sync_status_summary.dart';
+import '../widgets/searchable_select.dart';
 import '../../bible/nwt_bible_service.dart';
 import '../../publications/imported_publications_service.dart';
 
@@ -116,21 +121,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final _exchangePasswordCtrl = TextEditingController();
   final _exchangeHostCtrl = TextEditingController();
   late Future<DateTime?> _lastSilentBackupFuture;
-  Future<({bool installed, WebKeyUnlockMode webMode})>? _e2eeFuture;
+  Future<({E2eeKeyStatus status, WebKeyUnlockMode webMode})>? _e2eeFuture;
   String? _lastEffectiveUserId;
+  int _lastE2eeEpoch = -1;
   int _importedBiblesCount = 0;
   int _importedPublicationsCount = 0;
+  Timer? _deferredBackupTimer;
+  bool _manualBackupInProgress = false;
+  bool _backgroundBackupRunning = false;
 
-  Future<({bool installed, WebKeyUnlockMode webMode})> _getE2eeFuture(
+  Future<({E2eeKeyStatus status, WebKeyUnlockMode webMode})> _getE2eeFuture(
     String effectiveUserId,
+    int epoch,
   ) {
-    if (_e2eeFuture == null || _lastEffectiveUserId != effectiveUserId) {
+    if (_e2eeFuture == null ||
+        _lastEffectiveUserId != effectiveUserId ||
+        _lastE2eeEpoch != epoch) {
       _lastEffectiveUserId = effectiveUserId;
+      _lastE2eeEpoch = epoch;
       _e2eeFuture = () async {
         final e2ee = ref.read(e2eeServiceProvider);
-        final installed = await e2ee.isKeyInstalled(effectiveUserId);
+        final status = await e2ee.probeKeyStatus(effectiveUserId);
         final webMode = await e2ee.getWebUnlockMode(effectiveUserId);
-        return (installed: installed, webMode: webMode);
+        return (status: status, webMode: webMode);
       }();
     }
     return _e2eeFuture!;
@@ -141,18 +154,63 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     super.initState();
     final backupSvc = ref.read(backupServiceProvider);
     _lastSilentBackupFuture = backupSvc.getLastSilentBackupDate();
+    // Carrega painéis leves sem bloquear a transição de abertura no iPad/iOS.
     Future.microtask(() async {
-      await backupSvc.performSilentBackupIfNeeded();
+      await _loadJwEmailConfig();
+      await _loadPinStatus();
+      await _loadOfflineLibraryCounts();
+      await _loadGoogleStatus();
+    });
+    // Adia o backup silencioso para após o primeiro frame assentado, evitando congelamento de UI ao abrir Ajustes.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _deferredBackupTimer?.cancel();
+      _deferredBackupTimer = Timer(const Duration(milliseconds: 650), () {
+        if (!mounted) return;
+        unawaited(_triggerSilentBackup(force: false));
+      });
+    });
+  }
+
+  Future<bool> _triggerSilentBackup({required bool force}) async {
+    if (force) {
+      if (_manualBackupInProgress) return false;
       if (mounted) {
+        setState(() => _manualBackupInProgress = true);
+      } else {
+        _manualBackupInProgress = true;
+      }
+    } else {
+      if (_backgroundBackupRunning || _manualBackupInProgress) return false;
+      _backgroundBackupRunning = true;
+    }
+    try {
+      final backupSvc = ref.read(backupServiceProvider);
+      final ran = await backupSvc.performSilentBackupIfNeeded(force: force);
+      if (mounted && (ran || force)) {
         setState(() {
           _lastSilentBackupFuture = backupSvc.getLastSilentBackupDate();
         });
       }
-      await _loadGoogleStatus();
-      await _loadJwEmailConfig();
-      await _loadPinStatus();
-      await _loadOfflineLibraryCounts();
-    });
+      return ran;
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha não-bloqueante ao disparar backup em Ajustes',
+        e,
+        st,
+      );
+      return false;
+    } finally {
+      if (force) {
+        if (mounted) {
+          setState(() => _manualBackupInProgress = false);
+        } else {
+          _manualBackupInProgress = false;
+        }
+      } else {
+        _backgroundBackupRunning = false;
+      }
+    }
   }
 
   Future<void> _loadOfflineLibraryCounts() async {
@@ -224,6 +282,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   @override
   void dispose() {
+    _deferredBackupTimer?.cancel();
     _exchangeEmailCtrl.dispose();
     _exchangePasswordCtrl.dispose();
     _exchangeHostCtrl.dispose();
@@ -239,9 +298,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _loadGoogleStatus() async {
     try {
       final coordinator = ref.read(calendarSyncCoordinatorProvider);
-      final isAuth = await coordinator.googleProvider.isAuthorized();
-      final account = await coordinator.googleProvider
-          .getConnectedAccountName();
+      final isAuth = await coordinator.googleProvider.isAuthorized().timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => false,
+      );
+      final account = isAuth
+          ? await coordinator.googleProvider.getConnectedAccountName().timeout(
+              const Duration(seconds: 3),
+              onTimeout: () => null,
+            )
+          : null;
       if (mounted) {
         setState(() {
           _isGoogleConnected = isAuth;
@@ -253,23 +319,147 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Future<void> _switchGoogleCalendarAccount(BuildContext context) async {
+    final coord = ref.read(calendarSyncCoordinatorProvider);
+    final db = ref.read(databaseProvider);
+    final accounts = await EmailAccountsManager.loadAccounts(db);
+    final gmailAccounts = accounts
+        .where((a) => a.isActive && a.isGmailApi && a.email.trim().isNotEmpty)
+        .toList();
+
+    if (!context.mounted) return;
+    String? choice;
+    if (gmailAccounts.isNotEmpty) {
+      choice = await showModalBottomSheet<String>(
+        context: context,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        builder: (sheetCtx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Trocar Conta Google Conectada',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Selecione uma conta Gmail já conectada ou autentique outra conta Google para o Calendário:',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                ...gmailAccounts.map((acc) {
+                  final isCurrent =
+                      _googleAccountEmail != null &&
+                      _googleAccountEmail!.trim().toLowerCase() ==
+                          acc.email.trim().toLowerCase();
+                  return ListTile(
+                    leading: Icon(
+                      Icons.account_circle,
+                      color: isCurrent ? Colors.green : const Color(0xFF4285F4),
+                    ),
+                    title: Text(acc.email),
+                    subtitle: Text(
+                      isCurrent
+                          ? 'Conta ativa no momento'
+                          : 'Usar esta conta para Google Agenda & Drive',
+                    ),
+                    trailing: isCurrent
+                        ? const Chip(label: Text('Atual'))
+                        : const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.pop(sheetCtx, 'gmail:${acc.id}'),
+                  );
+                }),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.person_add_alt_1_rounded),
+                  title: const Text(
+                    'Escolher / Conectar Outra Conta Google...',
+                  ),
+                  subtitle: const Text(
+                    'Abre o seletor oficial de contas Google',
+                  ),
+                  onTap: () => Navigator.pop(sheetCtx, 'interactive_switch'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (choice == null || !context.mounted) return;
+    } else {
+      choice = 'interactive_switch';
+    }
+
+    var switched = false;
+    String? feedbackMsg;
+    if (choice.startsWith('gmail:')) {
+      final accountId = choice.substring('gmail:'.length);
+      final switchedAcc =
+          await GoogleMasterAccountService.setPrimaryGoogleAccount(
+            db,
+            accountId,
+            secureStorage: const FlutterSecureStorage(),
+          );
+      switched = true;
+      feedbackMsg =
+          'Conta Google alterada para ${switchedAcc.email}. Sincronizando...';
+    } else {
+      switched = await coord.googleProvider.switchAccount();
+      if (switched) {
+        final newEmail = await coord.googleProvider.getConnectedAccountName();
+        feedbackMsg = newEmail != null
+            ? 'Conta Google alterada para $newEmail.'
+            : 'Conta Google atualizada com sucesso.';
+      } else {
+        feedbackMsg =
+            coord.googleProvider.lastError ??
+            'Não foi possível trocar a conta Google.';
+      }
+    }
+
+    await _loadGoogleStatus();
+    if (switched) {
+      unawaited(coord.syncAll(providers: const {CalendarProviderType.google}));
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(feedbackMsg)));
+    }
+  }
+
   Future<void> _loadJwEmailConfig() async {
     try {
       final db = ref.read(repositoryProvider).db;
-      final email = await (db.select(
+      const kvKeys = [
+        'jw_imap_email',
+        'jw_imap_password',
+        'jw_eas_email',
+        'jw_eas_host',
+        'jw_imap_host',
+        'jw_imap_port',
+        'jw_smtp_host',
+        'jw_smtp_port',
+        'jw_smtp_security',
+      ];
+      final kvRows = await (db.select(
         db.appKvStore,
-      )..where((t) => t.key.equals('jw_imap_email'))).getSingleOrNull();
+      )..where((t) => t.key.isIn(kvKeys))).get();
+      final kvMap = <String, String>{for (final r in kvRows) r.key: r.value};
+
       const secureStorage = FlutterSecureStorage();
       String? pass = await secureStorage.read(key: 'jw_imap_password');
 
       // Migração automática retroativa: se a senha ainda estava em texto puro no SQLite,
       // migra com segurança para o Keychain/KeyStore e elimina do banco relacional
       if (pass == null || pass.isEmpty) {
-        final legacyPass = await (db.select(
-          db.appKvStore,
-        )..where((t) => t.key.equals('jw_imap_password'))).getSingleOrNull();
-        if (legacyPass != null && legacyPass.value.isNotEmpty) {
-          pass = legacyPass.value;
+        final legacyPass = kvMap['jw_imap_password'];
+        if (legacyPass != null && legacyPass.isNotEmpty) {
+          pass = legacyPass;
           await secureStorage.write(key: 'jw_imap_password', value: pass);
           await (db.delete(
             db.appKvStore,
@@ -277,54 +467,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         }
       }
 
-      final easEmail = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_eas_email'))).getSingleOrNull();
-      final easHost = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_eas_host'))).getSingleOrNull();
+      final easEmail = kvMap['jw_eas_email'];
+      final easHost = kvMap['jw_eas_host'];
       final easPassword = await secureStorage.read(key: 'jw_eas_password');
-      final host = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_imap_host'))).getSingleOrNull();
-      final port = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_imap_port'))).getSingleOrNull();
-      final smtpHost = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_smtp_host'))).getSingleOrNull();
-      final smtpPort = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_smtp_port'))).getSingleOrNull();
-      final smtpSecurity = await (db.select(
-        db.appKvStore,
-      )..where((t) => t.key.equals('jw_smtp_security'))).getSingleOrNull();
+      final email = kvMap['jw_imap_email'];
+      final host = kvMap['jw_imap_host'];
+      final port = kvMap['jw_imap_port'];
+      final smtpHost = kvMap['jw_smtp_host'];
+      final smtpPort = kvMap['jw_smtp_port'];
+      final smtpSecurity = kvMap['jw_smtp_security'];
 
       if (mounted) {
         setState(() {
-          if (easEmail != null) _exchangeEmailCtrl.text = easEmail.value;
-          if (easHost != null) _exchangeHostCtrl.text = easHost.value;
+          if (easEmail != null) _exchangeEmailCtrl.text = easEmail;
+          if (easHost != null) _exchangeHostCtrl.text = easHost;
           if (easPassword != null) _exchangePasswordCtrl.text = easPassword;
-          if (email != null) _jwEmailCtrl.text = email.value;
+          if (email != null) _jwEmailCtrl.text = email;
           if (pass != null) _jwPasswordCtrl.text = pass;
-          if (host != null && host.value.isNotEmpty) {
-            _jwHostCtrl.text = host.value;
+          if (host != null && host.isNotEmpty) {
+            _jwHostCtrl.text = host;
           }
-          if (port != null && port.value.isNotEmpty) {
-            _jwPortCtrl.text = port.value;
+          if (port != null && port.isNotEmpty) {
+            _jwPortCtrl.text = port;
           }
-          if (smtpHost != null && smtpHost.value.isNotEmpty) {
-            _jwSmtpHostCtrl.text = smtpHost.value;
-          } else if (host != null && host.value.isNotEmpty) {
-            _jwSmtpHostCtrl.text = host.value;
+          if (smtpHost != null && smtpHost.isNotEmpty) {
+            _jwSmtpHostCtrl.text = smtpHost;
+          } else if (host != null && host.isNotEmpty) {
+            _jwSmtpHostCtrl.text = host;
           }
-          if (smtpPort != null && smtpPort.value.isNotEmpty) {
-            _jwSmtpPortCtrl.text = smtpPort.value;
+          if (smtpPort != null && smtpPort.isNotEmpty) {
+            _jwSmtpPortCtrl.text = smtpPort;
           }
           if (smtpSecurity != null &&
-              (smtpSecurity.value == 'starttls' ||
-                  smtpSecurity.value == 'ssl')) {
-            _jwSmtpSecurity = smtpSecurity.value;
+              (smtpSecurity == 'starttls' || smtpSecurity == 'ssl')) {
+            _jwSmtpSecurity = smtpSecurity;
           }
         });
       }
@@ -380,7 +556,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                       ),
                       const SizedBox(height: 14),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedType,
                         isExpanded: true,
                         decoration: const InputDecoration(
@@ -601,6 +777,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ? null
                             : locationController.text.trim(),
                         status: 'confirmado',
+                        blockCategory:
+                            MinistrySchedulePolicy.categoryOfficialBanner,
                       );
 
                       if (ctx.mounted) Navigator.pop(ctx);
@@ -816,24 +994,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           spacing: 4,
                           children: [
                             TextButton(
-                              onPressed: () async {
-                                final coord = ref.read(
-                                  calendarSyncCoordinatorProvider,
-                                );
-                                final ok = await coord.googleProvider
-                                    .requestAuthorization();
-                                if (ok) {
-                                  await _loadGoogleStatus();
-                                } else if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        coord.googleProvider.lastError ?? 'Não foi possível autenticar com a conta Google.',
-                                      ),
-                                    ),
-                                  );
-                                }
-                              },
+                              onPressed: () =>
+                                  _switchGoogleCalendarAccount(context),
                               child: const Text('Trocar'),
                             ),
                             IconButton(
@@ -1067,33 +1229,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                             ),
-                            icon: const Icon(Icons.sync, size: 14),
-                            label: const Text(
-                              'Executar Agora',
-                              style: TextStyle(fontSize: 11),
-                            ),
-                            onPressed: () async {
-                              final backupSvc = ref.read(backupServiceProvider);
-                              final success = await backupSvc
-                                  .performSilentBackupIfNeeded(force: true);
-                              if (mounted) {
-                                setState(() {
-                                  _lastSilentBackupFuture = backupSvc
-                                      .getLastSilentBackupDate();
-                                });
-                              }
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      success
-                                          ? 'Backup silencioso concluído com sucesso!'
-                                          : 'Erro ao gerar backup silencioso.',
+                            icon: _manualBackupInProgress
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
                                     ),
-                                  ),
-                                );
-                              }
-                            },
+                                  )
+                                : const Icon(Icons.sync, size: 14),
+                            label: Text(
+                              _manualBackupInProgress
+                                  ? 'Executando...'
+                                  : 'Executar Agora',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            onPressed: _manualBackupInProgress
+                                ? null
+                                : () async {
+                                    final success = await _triggerSilentBackup(
+                                      force: true,
+                                    );
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                success
+                                                    ? 'Backup silencioso concluído com sucesso!'
+                                                    : 'Erro ao gerar backup silencioso.',
+                                              ),
+                                            ),
+                                          );
+                                    }
+                                  },
                           ),
                         ],
                       );
@@ -1529,6 +1698,53 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                       OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFB45309),
+                          side: const BorderSide(color: Color(0xFFB45309)),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 12,
+                          ),
+                        ),
+                        icon: const Icon(
+                          Icons.cleaning_services_outlined,
+                          size: 18,
+                        ),
+                        label: const Text(
+                          'Limpar Residuais (Ticuna/Holder)',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        onPressed: () async {
+                          final db = ref.read(databaseProvider);
+                          final ticunaRepo = ref.read(ticunaRepositoryProvider);
+                          final resTicuna = await ticunaRepo
+                              .purgeBuiltInSeedItems();
+                          final resPics =
+                              await PictureBankManager.purgePlaceholderSeedPictures(
+                                db,
+                              );
+                          ref.invalidate(ticunaWordsStreamProvider);
+                          ref.invalidate(ticunaPhrasesStreamProvider);
+                          ref.invalidate(ticunaTagsStreamProvider);
+                          if (context.mounted) {
+                            final total =
+                                resTicuna.words +
+                                resTicuna.phrases +
+                                resTicuna.tags +
+                                resPics;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  total > 0
+                                      ? 'Removidos e bloqueados na sincronização: ${resTicuna.words} palavras, ${resTicuna.phrases} frases, ${resTicuna.tags} tags e $resPics imagens placeholder.'
+                                      : 'Proteção ativada: itens iniciais Ticuna e gravuras placeholder não voltarão mais.',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
                           foregroundColor: AppTheme.alertRed,
                           side: const BorderSide(color: AppTheme.alertRed),
                           padding: const EdgeInsets.symmetric(
@@ -1577,6 +1793,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 .insertOnConflictUpdate(
                                   AppKvStoreCompanion.insert(
                                     key: 'ticuna_skip_initial_seed',
+                                    value: 'true',
+                                    updatedAt: Value(DateTime.now()),
+                                  ),
+                                );
+                            await db
+                                .into(db.appKvStore)
+                                .insertOnConflictUpdate(
+                                  AppKvStoreCompanion.insert(
+                                    key: 'picture_bank_skip_seed',
                                     value: 'true',
                                     updatedAt: Value(DateTime.now()),
                                   ),

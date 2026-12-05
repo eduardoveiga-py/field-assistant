@@ -8,6 +8,7 @@ import 'package:ministerio_pessoal/database/repository.dart';
 import 'package:ministerio_pessoal/inbox/inbox_manager.dart';
 import 'package:ministerio_pessoal/knowledge/knowledge_manager.dart';
 import 'package:ministerio_pessoal/ui/providers.dart';
+import 'package:ministerio_pessoal/ui/main_navigation_shell.dart';
 import 'package:ministerio_pessoal/ui/screens/inbox_screen.dart';
 import 'package:ministerio_pessoal/ui/screens/knowledge_base_screen.dart';
 import 'package:ministerio_pessoal/ui/screens/studies_screen.dart';
@@ -195,6 +196,72 @@ void main() {
           findsNothing,
         );
         expect(find.textContaining('Detalhe da Captura'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
+
+    testWidgets(
+      'MainNavigationShell collapses and expands desktop NavigationRail and persists preference',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = AppRepository(db);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              repositoryProvider.overrideWithValue(repo),
+              biometricAuthServiceProvider.overrideWithValue(
+                _AlwaysUnlockedBiometricService(),
+              ),
+            ],
+            child: const MaterialApp(home: MainNavigationShell()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(NavigationRail), findsOneWidget);
+        expect(
+          find.byKey(const Key('btn_toggle_sidebar_collapse')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('btn_expand_sidebar')), findsNothing);
+
+        await tester.tap(find.byKey(const Key('btn_toggle_sidebar_collapse')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(NavigationRail), findsNothing);
+        expect(find.byKey(const Key('btn_expand_sidebar')), findsOneWidget);
+
+        var savedRow =
+            await (db.select(db.appKvStore)
+                  ..where((t) => t.key.equals('ui_desktop_sidebar_collapsed')))
+                .getSingleOrNull();
+        expect(savedRow?.value, 'true');
+
+        await tester.tap(find.byKey(const Key('btn_expand_sidebar')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(NavigationRail), findsOneWidget);
+        expect(
+          find.byKey(const Key('btn_toggle_sidebar_collapse')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('btn_expand_sidebar')), findsNothing);
+
+        savedRow =
+            await (db.select(db.appKvStore)
+                  ..where((t) => t.key.equals('ui_desktop_sidebar_collapsed')))
+                .getSingleOrNull();
+        expect(savedRow?.value, 'false');
 
         await tester.pumpWidget(const SizedBox());
         await tester.pump(const Duration(milliseconds: 50));

@@ -137,6 +137,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
       0,
     );
     int firstStudyDuration = 60;
+    String? selectedParentBlockId;
 
     showDialog(
       context: context,
@@ -198,13 +199,16 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                       ),
                       TextField(
                         controller: titleController,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Título do estudo *',
                           hintText: 'Ex: Estudo da Família Lima',
+                          suffixIcon: EmojiFieldButton(
+                            controller: titleController,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedStatus,
                         decoration: const InputDecoration(
                           labelText: 'Situação Inicial *',
@@ -296,7 +300,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedPublicationId,
                         isExpanded: true,
                         decoration: const InputDecoration(
@@ -319,7 +323,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedLanguage,
                         decoration: const InputDecoration(
                           labelText: 'Idioma do estudo',
@@ -366,7 +370,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedFrequency,
                         decoration: const InputDecoration(
                           labelText: 'Frequência do estudo',
@@ -439,6 +443,9 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                             setDialogState(() => firstStudyDuration = d),
                         existingAppointments:
                             ref.read(appointmentsStreamProvider).value ?? [],
+                        selectedParentBlockId: selectedParentBlockId,
+                        onParentBlockChanged: (id) =>
+                            setDialogState(() => selectedParentBlockId = id),
                       ),
                     ],
                   ),
@@ -464,6 +471,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                           startTime: firstStudyDateTime,
                           durationMinutes: firstStudyDuration,
                           existingAppointments: allAppts,
+                          targetParentBlockId: selectedParentBlockId,
                         );
                         final canProceed =
                             await GlobalAppointmentSchedulingSection.confirmConflictIfNeeded(
@@ -523,6 +531,9 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                           locationNotes: person.address != null
                               ? 'Local: ${person.address}'
                               : null,
+                          parentBlockId: selectedParentBlockId,
+                          blockCategory:
+                              MinistrySchedulePolicy.categoryStudySlot,
                         );
                       }
 
@@ -586,12 +597,15 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                     children: [
                       TextField(
                         controller: titleController,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Título do estudo *',
+                          suffixIcon: EmojiFieldButton(
+                            controller: titleController,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedStatus,
                         decoration: const InputDecoration(
                           labelText: 'Situação do Estudo',
@@ -714,7 +728,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedPublicationId,
                         isExpanded: true,
                         decoration: const InputDecoration(
@@ -737,7 +751,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedLanguage,
                         decoration: const InputDecoration(
                           labelText: 'Idioma do estudo',
@@ -760,7 +774,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedFrequency,
                         decoration: const InputDecoration(
                           labelText: 'Frequência do estudo',
@@ -877,8 +891,6 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
           (text) => RichFormattedEditingController.fromMarkup(text),
         ],
         builder: (ctx, ctrls) {
-          final tagController = ctrls[0];
-
           return StatefulBuilder(
             builder: (ctx, setDialogState) {
               return AlertDialog(
@@ -899,73 +911,19 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                         style: TextStyle(fontSize: 12),
                       ),
                       const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: tagController,
-                              decoration: const InputDecoration(
-                                labelText: 'Nova tag',
-                                hintText: 'Ex: jovem, interessado, bíblia',
-                                isDense: true,
-                              ),
-                              onSubmitted: (val) {
-                                final t = val.trim();
-                                if (t.isNotEmpty && !currentTags.contains(t)) {
-                                  setDialogState(() {
-                                    currentTags.add(t);
-                                    tagController.clear();
-                                  });
-                                }
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton(
-                            icon: const Icon(
-                              Icons.add_circle,
-                              color: AppTheme.primaryBlue,
-                            ),
-                            onPressed: () {
-                              final t = tagController.text.trim();
-                              if (t.isNotEmpty && !currentTags.contains(t)) {
-                                setDialogState(() {
-                                  currentTags.add(t);
-                                  tagController.clear();
-                                });
-                              }
-                            },
-                          ),
-                        ],
+                      TagInputWithSuggestions(
+                        selectedTags: currentTags,
+                        labelText: 'Nova tag',
+                        hintText: 'Ex: jovem, interessado, biblia',
+                        accentColor: AppTheme.primaryBlue,
+                        onTagsChanged: (next) {
+                          setDialogState(() {
+                            currentTags
+                              ..clear()
+                              ..addAll(next);
+                          });
+                        },
                       ),
-                      const SizedBox(height: 14),
-                      if (currentTags.isEmpty)
-                        const Text(
-                          'Nenhuma tag cadastrada ainda.',
-                          style: TextStyle(
-                            color: AppTheme.textMuted,
-                            fontSize: 13,
-                          ),
-                        )
-                      else
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: currentTags
-                              .map(
-                                (t) => Chip(
-                                  label: Text(
-                                    t,
-                                    style: const TextStyle(fontSize: 12),
-                                  ),
-                                  deleteIcon: const Icon(Icons.close, size: 14),
-                                  onDeleted: () {
-                                    setDialogState(() => currentTags.remove(t));
-                                  },
-                                ),
-                              )
-                              .toList(),
-                        ),
                     ],
                   ),
                 ),
@@ -1138,7 +1096,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                     ],
 
                     const SizedBox(height: 14),
-                    DropdownButtonFormField<String>(
+                    SearchableDropdownFormField<String>(
                       initialValue: selectedReason,
                       isExpanded: true,
                       decoration: const InputDecoration(
@@ -1312,6 +1270,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
     );
     int attendanceCount = 1;
     bool scheduleNextStudy = true;
+    String? selectedNextParentBlockId = existingUpcomingAppt?.parentBlockId;
 
     // Frequência do estudo
     final freq = study.frequency.toLowerCase();
@@ -1567,7 +1526,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                                 ),
                               ),
                               const SizedBox(height: 10),
-                              DropdownButtonFormField<String>(
+                              SearchableDropdownFormField<String>(
                                 initialValue: failureMotive,
                                 isExpanded: true,
                                 decoration: const InputDecoration(
@@ -1669,7 +1628,7 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                         const SizedBox(height: 14),
 
                         // Seletor Inteligente de Unidade / Lição e Subtópicos
-                        DropdownButtonFormField<String>(
+                        SearchableDropdownFormField<String>(
                           initialValue:
                               allUnits.any((u) => u.id == selectedUnitId)
                               ? selectedUnitId
@@ -1993,6 +1952,10 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                             ref.read(appointmentsStreamProvider).value ?? [],
                         existingPersonAppointment: existingUpcomingAppt,
                         frequencyText: freqLabel,
+                        selectedParentBlockId: selectedNextParentBlockId,
+                        onParentBlockChanged: (id) => setDialogState(
+                          () => selectedNextParentBlockId = id,
+                        ),
                       ),
                     ],
                   ),
@@ -2017,6 +1980,8 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                           startTime: nextStudyDateTime,
                           durationMinutes: nextStudyDuration,
                           existingAppointments: allAppts,
+                          excludeAppointmentId: existingUpcomingAppt?.id,
+                          targetParentBlockId: selectedNextParentBlockId,
                         );
                         final canProceed =
                             await GlobalAppointmentSchedulingSection.confirmConflictIfNeeded(
@@ -2104,6 +2069,10 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                           (a) =>
                               a.deletedAt == null &&
                               a.status != 'cancelado' &&
+                              !MinistrySchedulePolicy.isOfficialBanner(a) &&
+                              !MinistrySchedulePolicy.canHoldFittedActivities(
+                                a,
+                              ) &&
                               a.personId == person.id &&
                               a.startTime.year == nextStudyDateTime.year &&
                               a.startTime.month == nextStudyDateTime.month &&
@@ -2120,6 +2089,10 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                               ),
                               durationMinutes: nextStudyDuration,
                               status: 'confirmado',
+                              parentBlockId: Value(selectedNextParentBlockId),
+                              blockCategory: Value(
+                                MinistrySchedulePolicy.categoryStudySlot,
+                              ),
                             ),
                           );
                         } else {
@@ -2136,6 +2109,9 @@ extension _PersonDetailStudyDialogs on _PersonDetailScreenState {
                             locationNotes: person.address != null
                                 ? 'Local: ${person.address}'
                                 : null,
+                            parentBlockId: selectedNextParentBlockId,
+                            blockCategory:
+                                MinistrySchedulePolicy.categoryStudySlot,
                           );
                         }
                       }

@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
+import '../../core/tag_normalization_service.dart';
+import '../../core/tag_normalizer.dart';
 import '../../inbox/email_contacts_manager.dart';
 import '../../inbox/email_html_sanitizer.dart';
 import '../providers.dart';
@@ -24,6 +26,7 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   List<EmailContact> _allContacts = [];
   List<EmailContact> _filteredContacts = [];
+  List<String> _appRegisteredTags = const [];
   bool _isLoading = true;
   String? _selectedTag;
 
@@ -56,6 +59,10 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
     try {
       final db = ref.read(repositoryProvider).db;
       final contacts = await EmailContactsManager.getAllSuggestions(db);
+      final globalTags = await TagNormalizationService.collectAllRegisteredTags(
+        db,
+        extraSuggestions: EmailContactsManager.extractAllTags(contacts),
+      );
       if (!mounted) return;
       if (_selectedTag != null &&
           !EmailContactsManager.extractAllTags(contacts)
@@ -64,6 +71,7 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
       }
       setState(() {
         _allContacts = contacts;
+        _appRegisteredTags = globalTags;
         _isLoading = false;
       });
       _applyFilter();
@@ -105,7 +113,10 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
         existing: existing,
         allContacts: _allContacts,
         initialTags: existing?.tags ?? const [],
-        availableTags: EmailContactsManager.extractAllTags(_allContacts),
+        availableTags: {
+          ...EmailContactsManager.extractAllTags(_allContacts),
+          ..._appRegisteredTags,
+        }.toList(),
         onSave:
             ({
               required String name,
@@ -542,11 +553,11 @@ class _AddOrEditContactDialogState extends State<_AddOrEditContactDialog> {
   late final List<String> _selectedTags;
 
   static const List<String> _defaultTags = [
-    'Congregação',
-    'Família',
-    'Anciãos',
-    'Trabalho',
-    'Pessoal',
+    'congregacao',
+    'familia',
+    'anciaos',
+    'trabalho',
+    'pessoal',
   ];
   late final TextEditingController _emailCtrl;
   String? _errorText;
@@ -558,7 +569,7 @@ class _AddOrEditContactDialogState extends State<_AddOrEditContactDialog> {
     _nameCtrl = TextEditingController(text: widget.existing?.name ?? '');
     _emailCtrl = TextEditingController(text: widget.existing?.email ?? '');
     _customTagCtrl = TextEditingController();
-    _selectedTags = List<String>.from(widget.initialTags);
+    _selectedTags = TagNormalizer.normalizeList(widget.initialTags);
   }
 
   @override
@@ -570,20 +581,16 @@ class _AddOrEditContactDialogState extends State<_AddOrEditContactDialog> {
   }
 
   void _addCustomTag() {
-    final tag = _customTagCtrl.text.trim();
-    if (tag.isEmpty) return;
-    final allOptions = <String>{
-      ..._defaultTags,
-      ...widget.availableTags,
-      ..._selectedTags,
-    };
-    final canonical = allOptions.firstWhere(
-      (existing) => existing.toLowerCase() == tag.toLowerCase(),
-      orElse: () => tag,
-    );
+    final parsed = TagNormalizer.parseAndNormalize(_customTagCtrl.text);
+    if (parsed.isEmpty) {
+      _customTagCtrl.clear();
+      return;
+    }
     setState(() {
-      if (!_selectedTags.contains(canonical)) {
-        _selectedTags.add(canonical);
+      for (final tag in parsed) {
+        if (!_selectedTags.contains(tag)) {
+          _selectedTags.add(tag);
+        }
       }
       _customTagCtrl.clear();
     });
@@ -593,11 +600,11 @@ class _AddOrEditContactDialogState extends State<_AddOrEditContactDialog> {
   Widget build(BuildContext context) {
     final isEditing = widget.existing != null;
 
-    final allTagOptions = <String>{
+    final allTagOptions = TagNormalizer.normalizeList([
       ..._defaultTags,
       ...widget.availableTags,
       ..._selectedTags,
-    }.toList();
+    ]);
     return AlertDialog(
       title: Row(
         children: [

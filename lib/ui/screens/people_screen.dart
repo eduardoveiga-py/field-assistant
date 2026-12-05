@@ -24,6 +24,8 @@ import '../widgets/add_person_dialog.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/person_deletion_dialog.dart';
 import '../widgets/adaptive_app_bar_title.dart';
+import '../widgets/searchable_select.dart';
+import '../widgets/tag_input_with_suggestions.dart';
 import '../../inbox/email_html_sanitizer.dart';
 
 export '../widgets/add_person_dialog.dart';
@@ -123,8 +125,6 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
       builder: (ctx) => ManagedTextControllers(
         initialTexts: const [''],
         builder: (ctx, ctrls) {
-          final tagController = ctrls[0];
-
           return StatefulBuilder(
             builder: (ctx, setDialogState) {
               return AlertDialog(
@@ -145,70 +145,19 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
                         style: TextStyle(fontSize: 12),
                       ),
                       const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: tagController,
-                              decoration: const InputDecoration(
-                                labelText: 'Nova Etiqueta',
-                                hintText: 'Ex: Jovem, Idoso, Espanhol, Cartas',
-                              ),
-                              onSubmitted: (val) {
-                                final t = val.trim();
-                                if (t.isNotEmpty && !currentTags.contains(t)) {
-                                  setDialogState(() {
-                                    currentTags.add(t);
-                                    tagController.clear();
-                                  });
-                                }
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton(
-                            icon: const Icon(
-                              Icons.add_circle,
-                              color: AppTheme.primaryBlue,
-                              size: 28,
-                            ),
-                            onPressed: () {
-                              final t = tagController.text.trim();
-                              if (t.isNotEmpty && !currentTags.contains(t)) {
-                                setDialogState(() {
-                                  currentTags.add(t);
-                                  tagController.clear();
-                                });
-                              }
-                            },
-                          ),
-                        ],
+                      TagInputWithSuggestions(
+                        selectedTags: currentTags,
+                        labelText: 'Nova Etiqueta',
+                        hintText: 'Ex: jovem, idoso, espanhol, cartas',
+                        accentColor: AppTheme.primaryBlue,
+                        onTagsChanged: (next) {
+                          setDialogState(() {
+                            currentTags
+                              ..clear()
+                              ..addAll(next);
+                          });
+                        },
                       ),
-                      const SizedBox(height: 14),
-                      if (currentTags.isEmpty)
-                        const Text(
-                          'Nenhuma etiqueta cadastrada.',
-                          style: TextStyle(
-                            color: AppTheme.textMuted,
-                            fontSize: 13,
-                          ),
-                        )
-                      else
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: currentTags.map((t) {
-                            return Chip(
-                              label: Text(t),
-                              deleteIcon: const Icon(Icons.close, size: 16),
-                              onDeleted: () {
-                                setDialogState(() {
-                                  currentTags.remove(t);
-                                });
-                              },
-                            );
-                          }).toList(),
-                        ),
                     ],
                   ),
                 ),
@@ -304,7 +253,7 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
                     style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
                   ),
                   const SizedBox(height: 14),
-                  DropdownButtonFormField<String>(
+                  SearchableDropdownFormField<String>(
                     initialValue: selectedStatus,
                     decoration: const InputDecoration(
                       labelText: 'Filtrar por Situação',
@@ -334,7 +283,7 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
                     },
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
+                  SearchableDropdownFormField<String>(
                     initialValue: selectedSector,
                     decoration: const InputDecoration(
                       labelText: 'Filtrar por Bairro / Setor',
@@ -1184,8 +1133,9 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
                                           ],
                                         ),
                                       ),
-                                      PopupMenuButton<String>(
+                                      SearchablePopupMenuButton<String>(
                                         tooltip: 'Alterar situação com 1 toque',
+                                        menuTitle: 'Alterar situação',
                                         initialValue: person.status,
                                         onSelected: (newStatus) async {
                                           if (newStatus ==

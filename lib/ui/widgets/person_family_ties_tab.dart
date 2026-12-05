@@ -7,6 +7,7 @@ import '../../family/family_ties_manager.dart';
 import '../providers.dart';
 import '../screens/person_detail_screen.dart';
 import 'managed_text_controllers.dart';
+import 'searchable_select.dart';
 
 class PersonFamilyTiesTab extends ConsumerStatefulWidget {
   final PersonEntry person;
@@ -133,7 +134,7 @@ class _PersonFamilyTiesTabState extends ConsumerState<PersonFamilyTiesTab> {
                             ),
                           )
                         else
-                          DropdownButtonFormField<PersonEntry>(
+                          SearchableDropdownFormField<PersonEntry>(
                             initialValue: selectedPerson,
                             isExpanded: true,
                             decoration: const InputDecoration(
@@ -164,7 +165,7 @@ class _PersonFamilyTiesTabState extends ConsumerState<PersonFamilyTiesTab> {
                       ],
                       const SizedBox(height: 12),
 
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedRelationship,
                         decoration: const InputDecoration(
                           labelText: 'Grau de Parentesco / Relação *',
@@ -305,7 +306,7 @@ class _PersonFamilyTiesTabState extends ConsumerState<PersonFamilyTiesTab> {
                     ),
                     const SizedBox(height: 10),
                   ],
-                  DropdownButtonFormField<String>(
+                  SearchableDropdownFormField<String>(
                     initialValue: selectedRelationship,
                     decoration: const InputDecoration(
                       labelText: 'Parentesco / Relação',
@@ -509,7 +510,8 @@ class _PersonFamilyTiesTabState extends ConsumerState<PersonFamilyTiesTab> {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        PopupMenuButton<String>(
+                        SearchablePopupMenuButton<String>(
+                          menuTitle: 'Opções de Parentesco',
                           padding: EdgeInsets.zero,
                           iconSize: 16,
                           onSelected: (val) async {

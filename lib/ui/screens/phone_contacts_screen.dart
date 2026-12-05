@@ -13,6 +13,8 @@ import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
+import '../widgets/tag_input_with_suggestions.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 import 'person_detail_screen.dart';
 
@@ -202,7 +204,6 @@ class _PhoneContactsScreenState extends ConsumerState<PhoneContactsScreen> {
           final waInfoController = ctrls[3];
           final socialHandleController = ctrls[4];
           final notesController = ctrls[5];
-          final tagInputController = ctrls[6];
 
           return StatefulBuilder(
             builder: (ctx, setDialogState) {
@@ -273,7 +274,7 @@ class _PhoneContactsScreenState extends ConsumerState<PhoneContactsScreen> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedOrigin,
                         decoration: const InputDecoration(
                           labelText: 'Origem do Contato',
@@ -363,7 +364,7 @@ class _PhoneContactsScreenState extends ConsumerState<PhoneContactsScreen> {
                           children: [
                             Expanded(
                               flex: 2,
-                              child: DropdownButtonFormField<String>(
+                              child: SearchableDropdownFormField<String>(
                                 initialValue: selectedPlatform,
                                 decoration: const InputDecoration(
                                   labelText: 'Rede',
@@ -417,57 +418,18 @@ class _PhoneContactsScreenState extends ConsumerState<PhoneContactsScreen> {
 
                       const SizedBox(height: 10),
                       // TAGS
-                      const Text(
-                        'Tags / Categorias:',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        children: tags.map((t) {
-                          return Chip(
-                            label: Text(
-                              t,
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                            deleteIcon: const Icon(Icons.close, size: 14),
-                            onDeleted: () =>
-                                setDialogState(() => tags.remove(t)),
-                            visualDensity: VisualDensity.compact,
-                          );
-                        }).toList(),
-                      ),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: tagInputController,
-                              decoration: const InputDecoration(
-                                labelText: 'Nova tag',
-                                hintText: 'Ex: jovem, interessado, bíblia',
-                                isDense: true,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            icon: const Icon(
-                              Icons.add_circle,
-                              color: AppTheme.primaryBlue,
-                            ),
-                            onPressed: () {
-                              final text = tagInputController.text.trim();
-                              if (text.isNotEmpty && !tags.contains(text)) {
-                                setDialogState(() {
-                                  tags.add(text);
-                                  tagInputController.clear();
-                                });
-                              }
-                            },
-                          ),
-                        ],
+                      TagInputWithSuggestions(
+                        selectedTags: tags,
+                        labelText: 'Nova tag',
+                        hintText: 'Ex: jovem, interessado, biblia',
+                        accentColor: AppTheme.primaryBlue,
+                        onTagsChanged: (next) {
+                          setDialogState(() {
+                            tags
+                              ..clear()
+                              ..addAll(next);
+                          });
+                        },
                       ),
                       const SizedBox(height: 10),
                       RichMarkdownToolbar(
@@ -631,7 +593,7 @@ class _PhoneContactsScreenState extends ConsumerState<PhoneContactsScreen> {
                         autofocus: true,
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedStatus,
                         decoration: const InputDecoration(
                           labelText: 'Situação Inicial',
@@ -1275,7 +1237,8 @@ class _PhoneContactsScreenState extends ConsumerState<PhoneContactsScreen> {
                                             ),
                                           ),
                                         const SizedBox(width: 6),
-                                        PopupMenuButton<String>(
+                                        SearchablePopupMenuButton<String>(
+                                          menuTitle: 'Ações do Contato',
                                           padding: EdgeInsets.zero,
                                           onSelected: (val) async {
                                             if (val == 'edit') {
