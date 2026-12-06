@@ -8,6 +8,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ministerio_pessoal/core/feature_registry.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
+import 'package:ministerio_pessoal/hourglass/hourglass_map_pdf_service.dart';
+import 'package:ministerio_pessoal/hourglass/hourglass_map_projection.dart';
 import 'package:ministerio_pessoal/hourglass/hourglass_models.dart';
 import 'package:ministerio_pessoal/hourglass/hourglass_pdf_service.dart';
 import 'package:ministerio_pessoal/hourglass/hourglass_port_service.dart';
@@ -16,6 +18,9 @@ import 'package:ministerio_pessoal/knowledge/knowledge_manager.dart';
 import 'package:ministerio_pessoal/knowledge/knowledge_search_common.dart';
 import 'package:ministerio_pessoal/ui/main_navigation_shell.dart';
 import 'package:ministerio_pessoal/ui/providers.dart';
+import 'package:ministerio_pessoal/ui/screens/hourglass/hourglass_geojson_map_dialog.dart';
+import 'package:ministerio_pessoal/ui/screens/hourglass/hourglass_publisher_dossier_dialog.dart';
+import 'package:ministerio_pessoal/ui/screens/hourglass/hourglass_slippy_map_widget.dart';
 import 'package:ministerio_pessoal/ui/screens/hourglass_hub_screen.dart';
 
 String _syntheticHourglassJson() => jsonEncode({
@@ -98,9 +103,17 @@ String _syntheticHourglassJson() => jsonEncode({
       {
         'month': '2026-10',
         'attendanceGroupId': 0,
+        'mw1': 45,
+        'mw2': 50,
+        'mw3': 48,
+        'mw4': 49,
         'mwAvg': 48,
         'mwCount': 4,
         'mwTotal': 192,
+        'we1': 54,
+        'we2': 58,
+        'we3': 56,
+        'we4': 56,
         'weAvg': 56,
         'weCount': 4,
         'weTotal': 224,
@@ -108,9 +121,17 @@ String _syntheticHourglassJson() => jsonEncode({
       {
         'month': '2026-11',
         'attendanceGroupId': 0,
+        'mw1': 50,
+        'mw2': 52,
+        'mw3': 50,
+        'mw4': 52,
         'mwAvg': 51,
         'mwCount': 4,
         'mwTotal': 204,
+        'we1': 58,
+        'we2': 61,
+        'we3': 60,
+        'we4': 61,
         'weAvg': 60,
         'weCount': 4,
         'weTotal': 240,
@@ -198,8 +219,30 @@ String _syntheticHourglassJson() => jsonEncode({
           ],
         ],
       }),
+      'annotations': jsonEncode({
+        'type': 'FeatureCollection',
+        'features': [
+          {
+            'type': 'Feature',
+            'geometry': {
+              'type': 'Point',
+              'coordinates': [-68.0014, -3.1013],
+            },
+            'properties': {'text': '01 ', 'hgType': 1},
+          },
+        ],
+      }),
       'disabled': false,
-      'tags': ['betania'],
+      'tags': [
+        {
+          'id': 8620,
+          'name': 'Betânia',
+          'category': 'terr',
+          'color': 'warning',
+          'allow_multi': true,
+          'global': false,
+        },
+      ],
     },
     {
       'id': 302,
@@ -209,7 +252,16 @@ String _syntheticHourglassJson() => jsonEncode({
       'url': '',
       'boundaries': null,
       'disabled': false,
-      'tags': [],
+      'tags': [
+        {
+          'id': 20547,
+          'name': 'Cidade ',
+          'category': 'terr',
+          'color': 'danger',
+          'allow_multi': true,
+          'global': false,
+        },
+      ],
     },
   ],
   'territoryRecords': [
@@ -376,13 +428,36 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.textContaining('Congregação Modelo Teste'), findsWidgets);
-        expect(find.text('Painel & Estatísticas'), findsOneWidget);
+        expect(find.text('Painel & Campo'), findsOneWidget);
+        expect(find.text('Assistência'), findsOneWidget);
+        expect(find.text('Relatórios'), findsOneWidget);
         expect(find.text('Territórios & S-13'), findsOneWidget);
+        expect(find.text('Privilégios'), findsNothing);
 
         await tester.tap(find.text('Territórios & S-13'));
         await tester.pumpAndSettle();
         expect(find.text('T-01'), findsOneWidget);
         expect(find.text('T-02'), findsOneWidget);
+
+        // Filtra por tag normalizada do Hourglass ('Cidade ' -> 'Cidade')
+        await tester.tap(find.text('Cidade (1)'));
+        await tester.pumpAndSettle();
+        expect(find.text('T-02'), findsOneWidget);
+        expect(find.text('T-01'), findsNothing);
+        await tester.tap(find.text('Todas Regiões (2)'));
+        await tester.pumpAndSettle();
+
+        // Alterna para Folha S-13 & Fechamento e Mapa Geral sem overflows
+        await tester.tap(find.text('Folha S-13 & Fechamento'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Fechamento de Territórios por Região'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Mapa Geral'));
+        await tester.pumpAndSettle();
+        expect(find.byType(HourglassSlippyMapWidget), findsOneWidget);
 
         // FeatureRegistry preserva toggle da aba Hourglass
         expect(
@@ -398,6 +473,239 @@ void main() {
 
         await tester.pumpWidget(const SizedBox());
         await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
+
+    test('HourglassTerritory tags, S-13 por região, assistência semanal, projeção Mercator e PDFs de Mapa/S-13 funcionam ponta a ponta', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = HourglassRepository(db: db);
+      final ws = await repo.importBackupJson(_syntheticHourglassJson());
+
+      // Tags normalizadas + lossless preservation
+      expect(ws.availableTerritoryTags, containsAll(['Cidade', 'Betânia']));
+      expect(ws.resolvePersonName(0), equals('Congregação / Geral'));
+      final t301 = ws.territories.firstWhere((t) => t.id == 301);
+      expect(t301.hasTag('betânia'), isTrue);
+      expect(t301.extractAnnotations().single.label, equals('01'));
+      final exportedTags = jsonDecode(
+        HourglassPortService.exportToJson(ws),
+      )['territories'][0]['tags'];
+      expect(exportedTags, isList);
+      expect(exportedTags.first, isA<Map>());
+
+      // Weekly attendance parsing & recalculation
+      final octAtt = ws.attendance.firstWhere((a) => a.month == '2026-10');
+      expect(octAtt.hasWeeklyBreakdown, isTrue);
+      expect(octAtt.mwWeeks.whereType<int>(), equals([45, 50, 48, 49]));
+      final editedAtt = HourglassAttendanceRow.fromWeeklyCounts(
+        month: '2026-12',
+        midweekWeeks: const [30, 32, 34, null, null],
+        weekendWeeks: const [40, 42, null, null, null],
+      );
+      expect(editedAtt.mwCount, equals(3));
+      expect(editedAtt.mwTotal, equals(96));
+      expect(editedAtt.mwAvg, equals(32));
+      await repo.upsertAttendanceMonth(editedAtt);
+
+      // S-21 upsert + polygon save
+      await repo.upsertReport(
+        const HourglassReport(
+          id: 0,
+          userId: 103,
+          month: 10,
+          year: 2026,
+          minutes: 2400,
+          studies: 2,
+          pioneer: 'Regular',
+        ),
+      );
+      await repo.updateTerritoryGeoData(
+        territoryId: 302,
+        polygons: const [
+          [
+            GeoPointLatLng(-3.105, -67.951),
+            GeoPointLatLng(-3.105, -67.953),
+            GeoPointLatLng(-3.107, -67.953),
+          ],
+        ],
+        annotations: const [
+          HourglassMapAnnotation(
+            label: 'A1',
+            point: GeoPointLatLng(-3.106, -67.952),
+          ),
+        ],
+      );
+
+      final updated = await repo.loadWorkspace();
+      final t302 = updated.territories.firstWhere((t) => t.id == 302);
+      expect(t302.extractPolygons().single.length, equals(4)); // auto-fechou
+      expect(t302.extractAnnotations().single.label, equals('A1'));
+      expect(
+        updated.reports.where((r) => r.userId == 103).single.hours,
+        closeTo(40.0, 0.01),
+      );
+
+      // Resumo de fechamento S-13 por região
+      final summaries = updated.buildRegionCoverageSummaries(
+        now: DateTime(2026, 3, 1),
+      );
+      expect(summaries.any((s) => s.tagName == 'Betânia'), isTrue);
+      expect(summaries.any((s) => s.tagName == 'Cidade'), isTrue);
+
+      // Round-trip de projeção Mercator
+      final px = HourglassMapProjection.lon2pixelX(-67.952, 16);
+      final py = HourglassMapProjection.lat2pixelY(-3.106, 16);
+      expect(HourglassMapProjection.pixelX2lon(px, 16), closeTo(-67.952, 1e-5));
+      expect(HourglassMapProjection.pixelY2lat(py, 16), closeTo(-3.106, 1e-5));
+
+      // PDFs de Mapa GeoJSON + Endereços (com mosaico de tiles PNG reais e fallback offline) e Folha S-13
+      final tinyPng = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      );
+      final mapPdf = await HourglassMapPdfService.generateTerritoryMapPdfBytes(
+        updated,
+        [t301, t302],
+        includeTiles: true,
+        tileFetcher: (_, _, _, _) async => tinyPng,
+      );
+      expect(mapPdf.length, greaterThan(2000));
+      expect(utf8.decode(mapPdf.sublist(0, 4)), equals('%PDF'));
+
+      final mapPdfOffline =
+          await HourglassMapPdfService.generateTerritoryMapPdfBytes(updated, [
+            t301,
+          ], includeTiles: false);
+      expect(utf8.decode(mapPdfOffline.sublist(0, 4)), equals('%PDF'));
+
+      final s13Pdf = await HourglassMapPdfService.generateS13SheetPdfBytes(
+        updated,
+        tagFilter: 'Betânia',
+        referenceNow: DateTime(2026, 12, 5),
+      );
+      expect(s13Pdf.length, greaterThan(2000));
+      expect(utf8.decode(s13Pdf.sublist(0, 4)), equals('%PDF'));
+    });
+
+    testWidgets(
+      'HourglassGeoJsonMapDialog abre mapa real com editor de polígono e botão PDF em Desktop e Mobile',
+      (tester) async {
+        tester.view.physicalSize = const Size(1024, 768);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = HourglassRepository(db: db);
+        await repo.importBackupJson(_syntheticHourglassJson());
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [databaseProvider.overrideWithValue(db)],
+            child: const MaterialApp(
+              home: Scaffold(body: HourglassGeoJsonMapDialog(territoryId: 301)),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(HourglassSlippyMapWidget), findsOneWidget);
+        expect(find.text('PDF Mapa'), findsOneWidget);
+        expect(find.text('Editar Polígono'), findsOneWidget);
+        expect(find.text('Rua das Flores, 42'), findsOneWidget);
+
+        await tester.tap(find.text('Editar Polígono'));
+        await tester.pumpAndSettle();
+        expect(find.text('Salvar Divisa'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Valida também em tela Mobile (390x844) sem overflows
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [databaseProvider.overrideWithValue(db)],
+            child: const MaterialApp(
+              home: Scaffold(body: HourglassGeoJsonMapDialog(territoryId: 301)),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(HourglassSlippyMapWidget), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
+
+    testWidgets(
+      'HourglassHubScreen e Dossiê S-21 navegam por Assistência e Relatórios sem overflows em Mobile (390x844)',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = HourglassRepository(db: db);
+        final ws = await repo.importBackupJson(_syntheticHourglassJson());
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [databaseProvider.overrideWithValue(db)],
+            child: const MaterialApp(home: HourglassHubScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Assistência semanal (rola o ListView em tela mobile para materializar o card inferior)
+        await tester.ensureVisible(find.text('Assistência'));
+        await tester.tap(find.text('Assistência'));
+        await tester.pumpAndSettle();
+        expect(find.text('Lançar / Editar Assistência'), findsOneWidget);
+        await tester.drag(find.byType(ListView).first, const Offset(0, -450));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Detalhe Semana a Semana'), findsOneWidget);
+
+        // Relatórios S-1, S-21 e Grupos
+        await tester.ensureVisible(find.text('Relatórios'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Relatórios'));
+        await tester.pumpAndSettle();
+        expect(find.text('Totais S-1'), findsOneWidget);
+        await tester.ensureVisible(find.text('S-21'));
+        await tester.tap(find.text('S-21'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Grupos'));
+        await tester.tap(find.text('Grupos'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Grupo 1'), findsOneWidget);
+
+        // Abre Dossiê de campo S-21
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [databaseProvider.overrideWithValue(db)],
+            child: MaterialApp(
+              home: Scaffold(
+                body: HourglassPublisherDossierDialog(
+                  workspace: ws,
+                  publisher: ws.publishers.first,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Lançar S-21'), findsOneWidget);
+        expect(find.text('Designações & Privilégios'), findsNothing);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 100));
       },
     );
 

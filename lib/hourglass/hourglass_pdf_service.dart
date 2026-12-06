@@ -22,7 +22,8 @@ class HourglassPdfService {
     final sortedAtt = List<HourglassAttendanceRow>.from(ws.attendance)
       ..removeWhere((a) => a.mwAvg <= 0 && a.weAvg <= 0)
       ..sort((a, b) => b.month.compareTo(a.month));
-    final recentAtt = sortedAtt.take(6).toList();
+    final regionSummaries = ws.buildRegionCoverageSummaries();
+    final recentAtt = sortedAtt.take(8).toList();
 
     final congLabel = ws.congregation.name.trim().isNotEmpty
         ? '${ws.congregation.name} (${ws.congregation.number})'
@@ -198,6 +199,59 @@ class HourglassPdfService {
                       ),
                       _cell(
                         '${recentAtt[i].weAvg.toStringAsFixed(0)} (${recentAtt[i].weCount} reuniões)',
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+            pw.SizedBox(height: 14),
+          ],
+          if (regionSummaries.length > 1) ...[
+            pw.Text(
+              'COBERTURA & FECHAMENTO S-13 POR REGIÃO',
+              style: pw.TextStyle(
+                fontSize: 10,
+                fontWeight: pw.FontWeight.bold,
+                color: navy,
+              ),
+            ),
+            pw.SizedBox(height: 6),
+            pw.Table(
+              border: pw.TableBorder.all(color: border, width: 0.6),
+              children: [
+                pw.TableRow(
+                  decoration: pw.BoxDecoration(color: navy),
+                  children: [
+                    _cell('Região', bold: true, color: PdfColors.white),
+                    _cell('Mapas', bold: true, color: PdfColors.white),
+                    _cell(
+                      'Fechados (180d)',
+                      bold: true,
+                      color: PdfColors.white,
+                    ),
+                    _cell('Cobertura %', bold: true, color: PdfColors.white),
+                    _cell(
+                      'Em Campo / Nunca',
+                      bold: true,
+                      color: PdfColors.white,
+                    ),
+                  ],
+                ),
+                for (var i = 0; i < regionSummaries.length; i++)
+                  pw.TableRow(
+                    decoration: pw.BoxDecoration(
+                      color: i.isOdd ? lightBg : PdfColors.white,
+                    ),
+                    children: [
+                      _cell(regionSummaries[i].tagName, bold: true),
+                      _cell('${regionSummaries[i].totalTerritories}'),
+                      _cell('${regionSummaries[i].workedInPeriodCount}'),
+                      _cell(
+                        '${(regionSummaries[i].closingProgressRatio * 100).round()}%',
+                        bold: true,
+                      ),
+                      _cell(
+                        '${regionSummaries[i].assignedNowCount} em campo · ${regionSummaries[i].neverWorkedCount} novos',
                       ),
                     ],
                   ),

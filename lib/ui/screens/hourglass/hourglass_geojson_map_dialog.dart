@@ -1,15 +1,20 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-import '../../../core/app_theme.dart';
+import '../../../core/app_logger.dart';
+import '../../../hourglass/hourglass_map_pdf_service.dart';
 import '../../../hourglass/hourglass_models.dart';
+import '../../../reports/binary_file_saver.dart';
+import '../../../territory/geolocation_helper.dart';
+import '../../../territory/routing/external_navigation_launcher.dart';
+import '../../../territory/tile_cache/tile_cache_service.dart';
 import '../../providers.dart';
+import 'hourglass_slippy_map_widget.dart';
 
-/// Modal offline-first que desenha as divisas GeoJSON (`MultiPolygon` / `Polygon`)
-/// do território do Hourglass e plota todos os endereços cadastrados / DNC (Não Bater).
+/// Modal interativo offline-first com mapa real (OSM / Satélite / Relevo / MBTiles),
+/// desenho/ajuste de polígonos GeoJSON, cadastro/edição de endereços e marcações,
+/// navegação externa e geração de PDF cartográfico completo do território.
 class HourglassGeoJsonMapDialog extends ConsumerStatefulWidget {
   final int territoryId;
 
@@ -31,6 +36,15 @@ class _HourglassGeoJsonMapDialogState
     extends ConsumerState<HourglassGeoJsonMapDialog> {
   final TextEditingController _searchCtrl = TextEditingController();
   bool _onlyDnc = false;
+  bool _busyPdf = false;
+  MapLayerStyle _mapStyle = TileCacheService.instance.activeStyle;
+  HourglassMapInteractionMode _mode = HourglassMapInteractionMode.browse;
+  int _fitRevision = 0;
+
+  // Estado do editor de polígonos GeoJSON
+  List<List<GeoPointLatLng>> _editingPolygons = [];
+  int _activePolygonIndex = 0;
+  int? _selectedVertexIdx;
 
   @override
   void dispose() {
@@ -38,105 +52,508 @@ class _HourglassGeoJsonMapDialogState
     super.dispose();
   }
 
-  Future<void> _openExternalCoords(double lat, double lon) async {
-    final uri = Uri.parse('geo:$lat,$lon?q=$lat,$lon');
-    final fallback = Uri.parse(
-      'https://maps.google.com/?q=${lat.toStringAsFixed(6)},${lon.toStringAsFixed(6)}',
+  void _showSnack(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: isError ? Colors.redAccent : null,
+      ),
     );
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } else {
-      await launchUrl(fallback, mode: LaunchMode.externalApplication);
+  }
+
+  void _enterPolygonEdit(HourglassTerritory territory) {
+    final polys = territory.extractPolygons();
+    setState(() {
+      _mode = HourglassMapInteractionMode.drawPolygon;
+      _editingPolygons = [
+        for (final ring in polys) List<GeoPointLatLng>.from(ring),
+      ];
+      if (_editingPolygons.isEmpty) {
+        _editingPolygons.add(<GeoPointLatLng>[]);
+      }
+      _activePolygonIndex = 0;
+      _selectedVertexIdx = null;
+    });
+  }
+
+  List<GeoPointLatLng> get _activeRing =>
+      (_activePolygonIndex >= 0 &&
+          _activePolygonIndex < _editingPolygons.length)
+      ? _editingPolygons[_activePolygonIndex]
+      : const <GeoPointLatLng>[];
+
+  Future<void> _savePolygons(HourglassTerritory territory) async {
+    try {
+      final validRings = _editingPolygons.where((r) => r.length >= 3).toList();
+      await ref
+          .read(hourglassRepositoryProvider)
+          .updateTerritoryGeoData(
+            territoryId: territory.id,
+            polygons: validRings,
+          );
+      if (!mounted) return;
+      setState(() {
+        _mode = HourglassMapInteractionMode.browse;
+        _selectedVertexIdx = null;
+        _fitRevision++;
+      });
+      _showSnack(
+        validRings.isEmpty
+            ? 'Polígonos removidos deste território.'
+            : 'Divisa GeoJSON salva (${validRings.length} polígono(s))!',
+      );
+    } catch (e, st) {
+      AppLogger.warning('Erro ao salvar polígono GeoJSON do território', e, st);
+      _showSnack('Falha ao salvar divisa: $e', isError: true);
     }
   }
 
-  Future<void> _showAddAddressDialog(
-    BuildContext context,
-    HourglassTerritory territory,
-  ) async {
-    final line1Ctrl = TextEditingController();
-    final line2Ctrl = TextEditingController();
-    final notesCtrl = TextEditingController();
-    var isDnc = false;
-    final centroid = territory.centroidPoint();
+  Future<void> _openRawGeoJsonEditor(HourglassTerritory territory) async {
+    final currentJson = HourglassTerritory.encodeMultiPolygonJson(
+      _editingPolygons,
+    );
+    final ctrl = TextEditingController(text: currentJson);
+    try {
+      final result = await showDialog<String>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: Text('GeoJSON da Divisa — ${territory.number}'),
+          content: SizedBox(
+            width: 500,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Aceita GeoJSON Polygon, MultiPolygon ou FeatureCollection.',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: ctrl,
+                  maxLines: 9,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                  decoration: const InputDecoration(
+                    hintText: '{"type": "MultiPolygon", "coordinates": [...]}',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton.icon(
+              icon: const Icon(Icons.copy, size: 16),
+              label: const Text('Copiar'),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: ctrl.text));
+                _showSnack('GeoJSON copiado para a área de transferência.');
+              },
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dCtx, ctrl.text),
+              child: const Text('Aplicar'),
+            ),
+          ],
+        ),
+      );
+      if (result == null) return;
+      final trimmed = result.trim();
+      if (trimmed.isEmpty) {
+        setState(() {
+          _editingPolygons = [<GeoPointLatLng>[]];
+          _activePolygonIndex = 0;
+          _selectedVertexIdx = null;
+        });
+        return;
+      }
+      // Valida usando parser GeoJSON do modelo
+      final probe = territory.copyWith(boundariesJson: trimmed);
+      final parsed = probe.extractPolygons();
+      if (parsed.isEmpty) {
+        _showSnack(
+          'Não foi possível identificar nenhum polígono válido nesse GeoJSON.',
+          isError: true,
+        );
+        return;
+      }
+      setState(() {
+        _editingPolygons = parsed
+            .map((r) => List<GeoPointLatLng>.from(r))
+            .toList();
+        _activePolygonIndex = 0;
+        _selectedVertexIdx = null;
+      });
+    } catch (e, st) {
+      AppLogger.warning('Falha ao interpretar GeoJSON colado', e, st);
+      _showSnack('GeoJSON inválido: $e', isError: true);
+    } finally {
+      ctrl.dispose();
+    }
+  }
+
+  Future<void> _showAddOrEditAddressDialog(
+    HourglassTerritory territory, {
+    HourglassTerritoryAddress? existing,
+    GeoPointLatLng? pickedCoord,
+    List<HourglassTerritoryAddress> allAddresses = const [],
+  }) async {
+    final line1Ctrl = TextEditingController(text: existing?.line1 ?? '');
+    final line2Ctrl = TextEditingController(text: existing?.line2 ?? '');
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final phoneCtrl = TextEditingController(text: existing?.phone ?? '');
+    final langCtrl = TextEditingController(text: existing?.lang ?? '');
+    final notesCtrl = TextEditingController(text: existing?.notes ?? '');
+
+    final fallback =
+        pickedCoord ??
+        (existing?.latitude != null && existing?.longitude != null
+            ? GeoPointLatLng(existing!.latitude!, existing.longitude!)
+            : territory.centroidPoint(linkedAddresses: allAddresses));
+    final latCtrl = TextEditingController(
+      text: fallback?.latitude.toStringAsFixed(6) ?? '',
+    );
+    final lonCtrl = TextEditingController(
+      text: fallback?.longitude.toStringAsFixed(6) ?? '',
+    );
+    var isDnc = existing?.dnc ?? false;
 
     try {
-      final saved = await showDialog<bool>(
+      final action = await showDialog<String>(
         context: context,
         builder: (dCtx) => StatefulBuilder(
           builder: (dCtx, setDState) => AlertDialog(
-            title: Text('Novo Endereço — ${territory.number}'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: line1Ctrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Rua / Travessa / Logradouro',
+            title: Text(
+              existing == null
+                  ? 'Novo Endereço — ${territory.number}'
+                  : 'Editar Endereço — ${existing.displayTitle}',
+            ),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: line1Ctrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Rua / Código da Casa (ex: D015)',
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: line2Ctrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Número / Complemento',
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: line2Ctrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Número / Complemento / Quadra',
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: notesCtrl,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Observações (morador, idioma, DNC)',
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: nameCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Morador (opcional)',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: phoneCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Telefone',
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Não Bater (DNC)'),
-                    value: isDnc,
-                    onChanged: (v) => setDState(() => isDnc = v),
-                  ),
-                ],
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: langCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Idioma (opcional, ex: Ticuna, Espanhol)',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: notesCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText:
+                            'Observações (referência, horário, motivo DNC)',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: latCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              signed: true,
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Latitude',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: lonCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              signed: true,
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Longitude',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        IconButton(
+                          tooltip: 'Capturar GPS atual',
+                          icon: const Icon(Icons.my_location),
+                          onPressed: () async {
+                            final res =
+                                await GeolocationHelper.getCurrentLocationWithStatus();
+                            final c = res.coordinates;
+                            if (res.isSuccess && c != null) {
+                              setDState(() {
+                                latCtrl.text = c.latitude.toStringAsFixed(6);
+                                lonCtrl.text = c.longitude.toStringAsFixed(6);
+                              });
+                            } else {
+                              _showSnack(res.userMessage, isError: true);
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Não Bater (DNC)'),
+                      value: isDnc,
+                      onChanged: (v) => setDState(() => isDnc = v),
+                    ),
+                  ],
+                ),
               ),
             ),
             actions: [
+              if (existing != null)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.redAccent,
+                  ),
+                  onPressed: () => Navigator.pop(dCtx, 'delete'),
+                  child: const Text('Excluir'),
+                ),
               TextButton(
-                onPressed: () => Navigator.pop(dCtx, false),
+                onPressed: () => Navigator.pop(dCtx, 'cancel'),
                 child: const Text('Cancelar'),
               ),
               FilledButton(
-                onPressed: () => Navigator.pop(dCtx, true),
-                child: const Text('Adicionar'),
+                onPressed: () => Navigator.pop(dCtx, 'save'),
+                child: Text(existing == null ? 'Adicionar' : 'Salvar'),
               ),
             ],
           ),
         ),
       );
-      if (saved != true) return;
-      if (line1Ctrl.text.trim().isEmpty && notesCtrl.text.trim().isEmpty) {
+      if (action == 'delete' && existing != null) {
+        await ref
+            .read(hourglassRepositoryProvider)
+            .deleteTerritoryAddress(existing.id);
         return;
       }
+      if (action != 'save') return;
+      if (line1Ctrl.text.trim().isEmpty &&
+          nameCtrl.text.trim().isEmpty &&
+          notesCtrl.text.trim().isEmpty) {
+        return;
+      }
+      final parsedLat = double.tryParse(
+        latCtrl.text.trim().replaceAll(',', '.'),
+      );
+      final parsedLon = double.tryParse(
+        lonCtrl.text.trim().replaceAll(',', '.'),
+      );
+
+      final nextAddr = HourglassTerritoryAddress(
+        id: existing?.id ?? 0,
+        territoryId: territory.id,
+        sortOrder: existing?.sortOrder ?? allAddresses.length + 1,
+        line1: line1Ctrl.text.trim(),
+        line2: line2Ctrl.text.trim(),
+        city: existing?.city.isNotEmpty == true
+            ? existing!.city
+            : territory.locality,
+        state: existing?.state ?? '',
+        postalcode: existing?.postalcode ?? '',
+        notes: notesCtrl.text.trim(),
+        name: nameCtrl.text.trim(),
+        phone: phoneCtrl.text.trim(),
+        lastWorked: existing?.lastWorked,
+        lastWorkedBy: existing?.lastWorkedBy,
+        dnc: isDnc,
+        lang: langCtrl.text.trim(),
+        status: existing?.status ?? '',
+        latitude: parsedLat,
+        longitude: parsedLon,
+        hideOnMap: existing?.hideOnMap ?? false,
+        tags: existing?.tags ?? const [],
+        raw: existing?.raw ?? const {},
+      );
       await ref
           .read(hourglassRepositoryProvider)
-          .upsertTerritoryAddress(
-            HourglassTerritoryAddress(
-              id: 0,
-              territoryId: territory.id,
-              line1: line1Ctrl.text.trim(),
-              line2: line2Ctrl.text.trim(),
-              city: territory.locality,
-              notes: notesCtrl.text.trim(),
-              dnc: isDnc,
-              latitude: centroid?.latitude,
-              longitude: centroid?.longitude,
-            ),
-          );
+          .upsertTerritoryAddress(nextAddr);
+      if (!mounted) return;
+      setState(() => _mode = HourglassMapInteractionMode.browse);
+    } catch (e, st) {
+      AppLogger.warning('Falha ao salvar endereço Hourglass', e, st);
+      _showSnack('Erro ao salvar endereço: $e', isError: true);
     } finally {
       line1Ctrl.dispose();
       line2Ctrl.dispose();
+      nameCtrl.dispose();
+      phoneCtrl.dispose();
+      langCtrl.dispose();
       notesCtrl.dispose();
+      latCtrl.dispose();
+      lonCtrl.dispose();
+    }
+  }
+
+  Future<void> _showAddOrEditAnnotationDialog(
+    HourglassTerritory territory, {
+    GeoPointLatLng? pickedCoord,
+    HourglassMapAnnotation? existing,
+  }) async {
+    final annotations = territory.extractAnnotations();
+    final labelCtrl = TextEditingController(text: existing?.label ?? '');
+    try {
+      final action = await showDialog<String>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: Text(
+            existing == null ? 'Nova Marcação no Mapa' : 'Editar Marcação',
+          ),
+          content: TextField(
+            controller: labelCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Rótulo (ex: 01, Ponto de Saída, Escola)',
+            ),
+          ),
+          actions: [
+            if (existing != null)
+              TextButton(
+                style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+                onPressed: () => Navigator.pop(dCtx, 'delete'),
+                child: const Text('Excluir'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx, 'cancel'),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dCtx, 'save'),
+              child: const Text('Salvar'),
+            ),
+          ],
+        ),
+      );
+
+      final updated = List<HourglassMapAnnotation>.from(annotations);
+      if (action == 'delete' && existing != null) {
+        updated.removeWhere(
+          (a) =>
+              a.label == existing.label &&
+              (a.point.latitude - existing.point.latitude).abs() < 1e-7 &&
+              (a.point.longitude - existing.point.longitude).abs() < 1e-7,
+        );
+      } else if (action == 'save') {
+        final lbl = labelCtrl.text.trim();
+        if (lbl.isEmpty) return;
+        if (existing != null) {
+          final idx = updated.indexWhere(
+            (a) =>
+                a.label == existing.label &&
+                (a.point.latitude - existing.point.latitude).abs() < 1e-7,
+          );
+          final replacement = HourglassMapAnnotation(
+            label: lbl,
+            point: existing.point,
+            hgType: existing.hgType,
+            raw: existing.raw,
+          );
+          if (idx >= 0) {
+            updated[idx] = replacement;
+          } else {
+            updated.add(replacement);
+          }
+        } else if (pickedCoord != null) {
+          updated.add(HourglassMapAnnotation(label: lbl, point: pickedCoord));
+        }
+      } else {
+        return;
+      }
+
+      await ref
+          .read(hourglassRepositoryProvider)
+          .updateTerritoryGeoData(
+            territoryId: territory.id,
+            annotations: updated,
+          );
+      if (!mounted) return;
+      setState(() => _mode = HourglassMapInteractionMode.browse);
+    } catch (e, st) {
+      AppLogger.warning('Falha ao atualizar marcação no mapa GeoJSON', e, st);
+      _showSnack('Erro ao salvar marcação: $e', isError: true);
+    } finally {
+      labelCtrl.dispose();
+    }
+  }
+
+  Future<void> _exportTerritoryPdf(
+    HourglassWorkspace ws,
+    HourglassTerritory territory,
+  ) async {
+    setState(() => _busyPdf = true);
+    try {
+      final bytes = await HourglassMapPdfService.generateTerritoryMapPdfBytes(
+        ws,
+        [territory],
+        tileStyle: _mapStyle,
+      );
+      final safeNum = territory.number.replaceAll(
+        RegExp(r'[^A-Za-z0-9_-]'),
+        '_',
+      );
+      final fileName = 'mapa_territorio_$safeNum.pdf';
+      await BinaryFileSaver.saveBytes(
+        fileName: fileName,
+        bytes: bytes,
+        mimeType: 'application/pdf',
+        dialogTitle: 'Salvar Mapa PDF — ${territory.number}',
+      );
+      _showSnack('PDF "$fileName" gerado com sucesso!');
+    } catch (e, st) {
+      AppLogger.warning('Falha ao gerar PDF do mapa GeoJSON', e, st);
+      _showSnack('Erro ao gerar PDF do mapa: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busyPdf = false);
     }
   }
 
@@ -163,7 +580,14 @@ class _HourglassGeoJsonMapDialogState
     final addresses = ws.territoryAddresses
         .where((a) => a.territoryId == territory.id)
         .toList();
-    final polygons = territory.extractPolygons();
+    final polygons = _mode == HourglassMapInteractionMode.drawPolygon
+        ? [
+            for (var i = 0; i < _editingPolygons.length; i++)
+              if (i != _activePolygonIndex) _editingPolygons[i],
+          ]
+        : territory.extractPolygons();
+    final annotations = territory.extractAnnotations();
+
     final q = _searchCtrl.text.trim().toLowerCase();
     final filteredAddr = addresses.where((a) {
       if (_onlyDnc && !a.dnc) return false;
@@ -174,57 +598,84 @@ class _HourglassGeoJsonMapDialogState
     }).toList();
 
     final isWide = MediaQuery.of(context).size.width >= 820;
-    final centroid = territory.centroidPoint();
+    final centroid = territory.centroidPoint(linkedAddresses: addresses);
+    final tagsBadge = territory.tags.isNotEmpty
+        ? territory.tags.join(' · ')
+        : territory.locality;
 
     return Dialog(
-      insetPadding: const EdgeInsets.all(16),
+      insetPadding: const EdgeInsets.all(14),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 720),
+        constraints: const BoxConstraints(maxWidth: 1140, maxHeight: 780),
         child: Column(
           children: [
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               color: const Color(0xFF1B365D),
               child: Row(
                 children: [
-                  const Icon(Icons.polyline_rounded, color: Colors.white),
+                  const Icon(Icons.map_rounded, color: Colors.white),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Território ${territory.number} · ${territory.locality}',
+                          '${territory.number} · $tagsBadge',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.bold,
-                            fontSize: 16,
+                            fontSize: 15.5,
                           ),
                         ),
                         Text(
-                          '${polygons.length} polígono(s) GeoJSON · ${addresses.length} endereço(s) · ${addresses.where((a) => a.dnc).length} DNC (Não Bater)',
+                          '${territory.extractPolygons().length} polígono(s) · ${annotations.length} marcação(ões) · ${addresses.length} endereço(s) (${addresses.where((a) => a.dnc).length} DNC)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: Color(0xFFBFDBFE),
-                            fontSize: 12,
+                            fontSize: 11.5,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  if (centroid != null)
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Colors.white54),
-                      ),
-                      icon: const Icon(Icons.open_in_new, size: 16),
-                      label: const Text('GPS'),
-                      onPressed: () => _openExternalCoords(
-                        centroid.latitude,
-                        centroid.longitude,
-                      ),
+                  FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white.withValues(alpha: 0.16),
+                      foregroundColor: Colors.white,
                     ),
-                  const SizedBox(width: 8),
+                    icon: _busyPdf
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                    label: const Text('PDF Mapa'),
+                    onPressed: _busyPdf
+                        ? null
+                        : () => _exportTerritoryPdf(ws, territory),
+                  ),
+                  if (centroid != null) ...[
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: 'Abrir em Apps Externos (Organic Maps / Maps)',
+                      icon: const Icon(Icons.directions, color: Colors.white),
+                      onPressed: () =>
+                          ExternalNavigationLauncher.showNavigationSheet(
+                            context,
+                            lat: centroid.latitude,
+                            lng: centroid.longitude,
+                            label: 'Território ${territory.number}',
+                          ),
+                    ),
+                  ],
                   IconButton(
                     icon: const Icon(Icons.close, color: Colors.white),
                     onPressed: () => Navigator.pop(context),
@@ -232,13 +683,20 @@ class _HourglassGeoJsonMapDialogState
                 ],
               ),
             ),
+            _buildEditorToolbar(territory, addresses),
+            const Divider(height: 1),
             Expanded(
               child: isWide
                   ? Row(
                       children: [
                         Expanded(
-                          flex: 5,
-                          child: _buildPolygonCanvas(polygons, addresses),
+                          flex: 6,
+                          child: _buildMapPane(
+                            territory,
+                            polygons,
+                            annotations,
+                            addresses,
+                          ),
                         ),
                         const VerticalDivider(width: 1),
                         Expanded(
@@ -247,6 +705,7 @@ class _HourglassGeoJsonMapDialogState
                             context,
                             territory,
                             filteredAddr,
+                            addresses,
                           ),
                         ),
                       ],
@@ -254,8 +713,13 @@ class _HourglassGeoJsonMapDialogState
                   : Column(
                       children: [
                         SizedBox(
-                          height: 240,
-                          child: _buildPolygonCanvas(polygons, addresses),
+                          height: 290,
+                          child: _buildMapPane(
+                            territory,
+                            polygons,
+                            annotations,
+                            addresses,
+                          ),
                         ),
                         const Divider(height: 1),
                         Expanded(
@@ -263,6 +727,7 @@ class _HourglassGeoJsonMapDialogState
                             context,
                             territory,
                             filteredAddr,
+                            addresses,
                           ),
                         ),
                       ],
@@ -274,79 +739,194 @@ class _HourglassGeoJsonMapDialogState
     );
   }
 
-  Widget _buildPolygonCanvas(
-    List<List<GeoPointLatLng>> polygons,
-    List<HourglassTerritoryAddress> addresses,
+  Widget _buildEditorToolbar(
+    HourglassTerritory territory,
+    List<HourglassTerritoryAddress> allAddresses,
   ) {
-    final geoPins = addresses
-        .where((a) => a.latitude != null && a.longitude != null && !a.hideOnMap)
-        .toList();
-
-    if (polygons.isEmpty && geoPins.isEmpty) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'Este território ainda não possui divisas GeoJSON nem coordenadas geográficas cadastradas.',
-            textAlign: TextAlign.center,
-          ),
-        ),
-      );
-    }
-
+    final isDraw = _mode == HourglassMapInteractionMode.drawPolygon;
     return Container(
-      color: const Color(0xFF0F172A),
-      child: Stack(
-        children: [
-          InteractiveViewer(
-            minScale: 0.8,
-            maxScale: 10.0,
-            child: CustomPaint(
-              painter: _GeoJsonPolygonPainter(
-                polygons: polygons,
-                addresses: geoPins,
-              ),
-              child: const SizedBox.expand(),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            ChoiceChip(
+              avatar: const Icon(Icons.pan_tool_outlined, size: 15),
+              label: const Text('Navegar'),
+              selected: _mode == HourglassMapInteractionMode.browse,
+              onSelected: (_) => setState(() {
+                _mode = HourglassMapInteractionMode.browse;
+                _selectedVertexIdx = null;
+              }),
             ),
-          ),
-          Positioned(
-            left: 10,
-            bottom: 10,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.72),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.circle, size: 10, color: Color(0xFF38BDF8)),
-                  SizedBox(width: 4),
-                  Text(
-                    'Divisa',
-                    style: TextStyle(color: Colors.white, fontSize: 11),
-                  ),
-                  SizedBox(width: 10),
-                  Icon(Icons.circle, size: 10, color: Color(0xFF22C55E)),
-                  SizedBox(width: 4),
-                  Text(
-                    'Endereço',
-                    style: TextStyle(color: Colors.white, fontSize: 11),
-                  ),
-                  SizedBox(width: 10),
-                  Icon(Icons.circle, size: 10, color: Color(0xFFEF4444)),
-                  SizedBox(width: 4),
-                  Text(
-                    'Não Bater (DNC)',
-                    style: TextStyle(color: Colors.white, fontSize: 11),
-                  ),
-                ],
-              ),
+            const SizedBox(width: 6),
+            ChoiceChip(
+              avatar: const Icon(Icons.polyline_rounded, size: 15),
+              label: const Text('Editar Polígono'),
+              selected: isDraw,
+              onSelected: (_) => _enterPolygonEdit(territory),
             ),
-          ),
-        ],
+            const SizedBox(width: 6),
+            ChoiceChip(
+              avatar: const Icon(Icons.add_location_alt_outlined, size: 15),
+              label: const Text('+ Endereço no Mapa'),
+              selected: _mode == HourglassMapInteractionMode.addAddress,
+              onSelected: (_) => setState(() {
+                _mode = HourglassMapInteractionMode.addAddress;
+              }),
+            ),
+            const SizedBox(width: 6),
+            ChoiceChip(
+              avatar: const Icon(Icons.bookmark_add_outlined, size: 15),
+              label: const Text('+ Marcação'),
+              selected: _mode == HourglassMapInteractionMode.addAnnotation,
+              onSelected: (_) => setState(() {
+                _mode = HourglassMapInteractionMode.addAnnotation;
+              }),
+            ),
+            if (isDraw) ...[
+              const SizedBox(width: 12),
+              if (_editingPolygons.length > 1)
+                DropdownButton<int>(
+                  value: _activePolygonIndex,
+                  underline: const SizedBox.shrink(),
+                  items: [
+                    for (var i = 0; i < _editingPolygons.length; i++)
+                      DropdownMenuItem(
+                        value: i,
+                        child: Text('Políg. ${i + 1}'),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() {
+                        _activePolygonIndex = v;
+                        _selectedVertexIdx = null;
+                      });
+                    }
+                  },
+                ),
+              TextButton.icon(
+                icon: const Icon(Icons.add_box_outlined, size: 16),
+                label: const Text('+ Área'),
+                onPressed: () => setState(() {
+                  _editingPolygons.add(<GeoPointLatLng>[]);
+                  _activePolygonIndex = _editingPolygons.length - 1;
+                  _selectedVertexIdx = null;
+                }),
+              ),
+              TextButton.icon(
+                icon: const Icon(Icons.undo, size: 16),
+                label: const Text('Desfazer'),
+                onPressed: _activeRing.isEmpty
+                    ? null
+                    : () => setState(() {
+                        _editingPolygons[_activePolygonIndex].removeLast();
+                        _selectedVertexIdx = null;
+                      }),
+              ),
+              if (_selectedVertexIdx != null &&
+                  _selectedVertexIdx! < _activeRing.length)
+                TextButton.icon(
+                  icon: const Icon(Icons.backspace_outlined, size: 16),
+                  label: Text('Remover #${_selectedVertexIdx! + 1}'),
+                  onPressed: () => setState(() {
+                    _editingPolygons[_activePolygonIndex].removeAt(
+                      _selectedVertexIdx!,
+                    );
+                    _selectedVertexIdx = null;
+                  }),
+                ),
+              TextButton.icon(
+                icon: const Icon(Icons.delete_sweep_outlined, size: 16),
+                label: const Text('Limpar'),
+                onPressed: () => setState(() {
+                  if (_editingPolygons.length > 1) {
+                    _editingPolygons.removeAt(_activePolygonIndex);
+                    _activePolygonIndex = 0;
+                  } else {
+                    _editingPolygons[0].clear();
+                  }
+                  _selectedVertexIdx = null;
+                }),
+              ),
+              TextButton.icon(
+                icon: const Icon(Icons.code, size: 16),
+                label: const Text('GeoJSON'),
+                onPressed: () => _openRawGeoJsonEditor(territory),
+              ),
+              const SizedBox(width: 4),
+              FilledButton.icon(
+                icon: const Icon(Icons.check, size: 16),
+                label: const Text('Salvar Divisa'),
+                onPressed: () => _savePolygons(territory),
+              ),
+            ],
+          ],
+        ),
       ),
+    );
+  }
+
+  Widget _buildMapPane(
+    HourglassTerritory territory,
+    List<List<GeoPointLatLng>> polygons,
+    List<HourglassMapAnnotation> annotations,
+    List<HourglassTerritoryAddress> allAddresses,
+  ) {
+    return HourglassSlippyMapWidget(
+      layers: [
+        HourglassSlippyTerritoryLayer(
+          territory: territory,
+          polygons: polygons,
+          annotations: annotations,
+          addresses: allAddresses,
+          isSelected: true,
+        ),
+      ],
+      mode: _mode,
+      draftPolygonRing: _mode == HourglassMapInteractionMode.drawPolygon
+          ? _activeRing
+          : null,
+      selectedVertexIndex: _selectedVertexIdx,
+      initialLayerStyle: _mapStyle,
+      fitRevision: _fitRevision,
+      onLayerStyleChanged: (next) => setState(() => _mapStyle = next),
+      onMapTapGeo: (pt) {
+        if (_mode == HourglassMapInteractionMode.drawPolygon) {
+          setState(() {
+            _editingPolygons[_activePolygonIndex].add(pt);
+            _selectedVertexIdx = _activeRing.length - 1;
+          });
+        } else if (_mode == HourglassMapInteractionMode.addAddress) {
+          _showAddOrEditAddressDialog(
+            territory,
+            pickedCoord: pt,
+            allAddresses: allAddresses,
+          );
+        } else if (_mode == HourglassMapInteractionMode.addAnnotation) {
+          _showAddOrEditAnnotationDialog(territory, pickedCoord: pt);
+        }
+      },
+      onDraftVertexTap: (idx) => setState(() => _selectedVertexIdx = idx),
+      onDraftVertexMoved: (idx, nextPos) {
+        if (_mode != HourglassMapInteractionMode.drawPolygon) return;
+        setState(() {
+          if (idx >= 0 && idx < _activeRing.length) {
+            _editingPolygons[_activePolygonIndex][idx] = nextPos;
+            _selectedVertexIdx = idx;
+          }
+        });
+      },
+      onAddressTap: (addr) => _showAddOrEditAddressDialog(
+        territory,
+        existing: addr,
+        allAddresses: allAddresses,
+      ),
+      onAnnotationTap: (ann) =>
+          _showAddOrEditAnnotationDialog(territory, existing: ann),
     );
   }
 
@@ -354,6 +934,7 @@ class _HourglassGeoJsonMapDialogState
     BuildContext context,
     HourglassTerritory territory,
     List<HourglassTerritoryAddress> filtered,
+    List<HourglassTerritoryAddress> allAddresses,
   ) {
     return Column(
       children: [
@@ -383,8 +964,11 @@ class _HourglassGeoJsonMapDialogState
               ),
               const SizedBox(width: 6),
               IconButton.filled(
-                tooltip: 'Novo endereço neste território',
-                onPressed: () => _showAddAddressDialog(context, territory),
+                tooltip: 'Cadastrar novo endereço manualmente',
+                onPressed: () => _showAddOrEditAddressDialog(
+                  territory,
+                  allAddresses: allAddresses,
+                ),
                 icon: const Icon(Icons.add_location_alt, size: 18),
               ),
             ],
@@ -393,23 +977,40 @@ class _HourglassGeoJsonMapDialogState
         const Divider(height: 1),
         Expanded(
           child: filtered.isEmpty
-              ? const Center(child: Text('Nenhum endereço listado.'))
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text(
+                      'Nenhum endereço listado. Use "+ Endereço no Mapa" para tocar e marcar ou clique no ícone acima.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                )
               : ListView.separated(
                   itemCount: filtered.length,
                   separatorBuilder: (_, _) => const Divider(height: 1),
                   itemBuilder: (ctx, i) {
                     final a = filtered[i];
+                    final numIdx = allAddresses.indexWhere((x) => x.id == a.id);
                     return ListTile(
                       dense: true,
+                      onTap: () => _showAddOrEditAddressDialog(
+                        territory,
+                        existing: a,
+                        allAddresses: allAddresses,
+                      ),
                       leading: CircleAvatar(
                         radius: 14,
                         backgroundColor: a.dnc
                             ? Colors.redAccent
-                            : AppTheme.accentTeal,
-                        child: Icon(
-                          a.dnc ? Icons.block : Icons.home_outlined,
-                          size: 15,
-                          color: Colors.white,
+                            : const Color(0xFF16A34A),
+                        child: Text(
+                          numIdx >= 0 ? '${numIdx + 1}' : '•',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                       title: Text(
@@ -419,6 +1020,7 @@ class _HourglassGeoJsonMapDialogState
                       subtitle: Text(
                         [
                           if (a.name.isNotEmpty) a.name,
+                          if (a.lang.isNotEmpty) a.lang,
                           if (a.notes.isNotEmpty) a.notes,
                           if (a.lastWorked != null && a.lastWorked!.isNotEmpty)
                             'Últ. visita: ${a.lastWorked!.split('T').first}',
@@ -427,7 +1029,7 @@ class _HourglassGeoJsonMapDialogState
                         overflow: TextOverflow.ellipsis,
                       ),
                       trailing: Wrap(
-                        spacing: 4,
+                        spacing: 2,
                         children: [
                           if (a.latitude != null && a.longitude != null)
                             IconButton(
@@ -436,10 +1038,13 @@ class _HourglassGeoJsonMapDialogState
                                 Icons.navigation_outlined,
                                 size: 18,
                               ),
-                              onPressed: () => _openExternalCoords(
-                                a.latitude!,
-                                a.longitude!,
-                              ),
+                              onPressed: () =>
+                                  ExternalNavigationLauncher.showNavigationSheet(
+                                    context,
+                                    lat: a.latitude!,
+                                    lng: a.longitude!,
+                                    label: a.displayTitle,
+                                  ),
                             ),
                           IconButton(
                             tooltip: a.dnc
@@ -463,85 +1068,4 @@ class _HourglassGeoJsonMapDialogState
       ],
     );
   }
-}
-
-class _GeoJsonPolygonPainter extends CustomPainter {
-  final List<List<GeoPointLatLng>> polygons;
-  final List<HourglassTerritoryAddress> addresses;
-
-  _GeoJsonPolygonPainter({required this.polygons, required this.addresses});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final allPts = <GeoPointLatLng>[
-      for (final ring in polygons) ...ring,
-      for (final a in addresses) GeoPointLatLng(a.latitude!, a.longitude!),
-    ];
-    if (allPts.isEmpty) return;
-
-    var minLat = allPts.first.latitude;
-    var maxLat = allPts.first.latitude;
-    var minLon = allPts.first.longitude;
-    var maxLon = allPts.first.longitude;
-    for (final p in allPts) {
-      minLat = math.min(minLat, p.latitude);
-      maxLat = math.max(maxLat, p.latitude);
-      minLon = math.min(minLon, p.longitude);
-      maxLon = math.max(maxLon, p.longitude);
-    }
-
-    final spanLon = math.max(0.0005, maxLon - minLon);
-    final spanLat = math.max(0.0005, maxLat - minLat);
-    const pad = 28.0;
-    final drawW = math.max(10.0, size.width - pad * 2);
-    final drawH = math.max(10.0, size.height - pad * 2);
-    final scale = math.min(drawW / spanLon, drawH / spanLat);
-    final offsetX = (size.width - spanLon * scale) / 2;
-    final offsetY = (size.height - spanLat * scale) / 2;
-
-    Offset project(double lat, double lon) {
-      final x = offsetX + (lon - minLon) * scale;
-      final y = offsetY + (maxLat - lat) * scale;
-      return Offset(x, y);
-    }
-
-    final fillPaint = Paint()
-      ..color = const Color(0xFF0EA5E9).withValues(alpha: 0.20)
-      ..style = PaintingStyle.fill;
-    final strokePaint = Paint()
-      ..color = const Color(0xFF38BDF8)
-      ..strokeWidth = 2.2
-      ..style = PaintingStyle.stroke;
-
-    for (final ring in polygons) {
-      if (ring.length < 3) continue;
-      final path = Path();
-      final first = project(ring.first.latitude, ring.first.longitude);
-      path.moveTo(first.dx, first.dy);
-      for (var i = 1; i < ring.length; i++) {
-        final pt = project(ring[i].latitude, ring[i].longitude);
-        path.lineTo(pt.dx, pt.dy);
-      }
-      path.close();
-      canvas.drawPath(path, fillPaint);
-      canvas.drawPath(path, strokePaint);
-    }
-
-    final normalPaint = Paint()..color = const Color(0xFF22C55E);
-    final dncPaint = Paint()..color = const Color(0xFFEF4444);
-    final rimPaint = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.4;
-
-    for (final a in addresses) {
-      final pt = project(a.latitude!, a.longitude!);
-      canvas.drawCircle(pt, 5.2, a.dnc ? dncPaint : normalPaint);
-      canvas.drawCircle(pt, 5.2, rimPaint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _GeoJsonPolygonPainter old) =>
-      old.polygons != polygons || old.addresses != addresses;
 }

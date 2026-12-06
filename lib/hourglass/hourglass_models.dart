@@ -383,6 +383,8 @@ class HourglassFsGroup {
 class HourglassAttendanceRow {
   final String month;
   final int attendanceGroupId;
+  final List<int?> mwWeeks;
+  final List<int?> weWeeks;
   final double mwAvg;
   final int mwCount;
   final int mwTotal;
@@ -394,6 +396,8 @@ class HourglassAttendanceRow {
   const HourglassAttendanceRow({
     required this.month,
     this.attendanceGroupId = 0,
+    this.mwWeeks = const [null, null, null, null, null],
+    this.weWeeks = const [null, null, null, null, null],
     this.mwAvg = 0,
     this.mwCount = 0,
     this.mwTotal = 0,
@@ -404,9 +408,18 @@ class HourglassAttendanceRow {
   });
 
   factory HourglassAttendanceRow.fromJson(Map<String, dynamic> json) {
+    int? parseWeek(dynamic v) {
+      if (v == null) return null;
+      final parsed = (v as num?)?.toInt();
+      if (parsed == null || parsed <= 0) return null;
+      return parsed;
+    }
+
     return HourglassAttendanceRow(
       month: json['month']?.toString() ?? '',
       attendanceGroupId: (json['attendanceGroupId'] as num?)?.toInt() ?? 0,
+      mwWeeks: [for (var i = 1; i <= 5; i++) parseWeek(json['mw$i'])],
+      weWeeks: [for (var i = 1; i <= 5; i++) parseWeek(json['we$i'])],
       mwAvg: (json['mwAvg'] as num?)?.toDouble() ?? 0,
       mwCount: (json['mwCount'] as num?)?.toInt() ?? 0,
       mwTotal: (json['mwTotal'] as num?)?.toInt() ?? 0,
@@ -417,10 +430,60 @@ class HourglassAttendanceRow {
     );
   }
 
+  /// Reconstrói totais e médias mensais a partir das 5 semanas de Meio e Fim de Semana.
+  factory HourglassAttendanceRow.fromWeeklyCounts({
+    required String month,
+    int attendanceGroupId = 0,
+    required List<int?> midweekWeeks,
+    required List<int?> weekendWeeks,
+    Map<String, dynamic> raw = const {},
+  }) {
+    List<int?> normalize(List<int?> src) => [
+      for (var i = 0; i < 5; i++)
+        (i < src.length && src[i] != null && src[i]! > 0) ? src[i] : null,
+    ];
+
+    final mw = normalize(midweekWeeks);
+    final we = normalize(weekendWeeks);
+
+    final mwVals = mw.whereType<int>().toList();
+    final weVals = we.whereType<int>().toList();
+    final mwTot = mwVals.fold<int>(0, (s, v) => s + v);
+    final weTot = weVals.fold<int>(0, (s, v) => s + v);
+
+    return HourglassAttendanceRow(
+      month: month,
+      attendanceGroupId: attendanceGroupId,
+      mwWeeks: mw,
+      weWeeks: we,
+      mwCount: mwVals.length,
+      mwTotal: mwTot,
+      mwAvg: mwVals.isEmpty ? 0.0 : (mwTot / mwVals.length).roundToDouble(),
+      weCount: weVals.length,
+      weTotal: weTot,
+      weAvg: weVals.isEmpty ? 0.0 : (weTot / weVals.length).roundToDouble(),
+      raw: raw,
+    );
+  }
+
   Map<String, dynamic> toJson() {
     final out = Map<String, dynamic>.from(raw);
     out['month'] = month;
     out['attendanceGroupId'] = attendanceGroupId;
+    for (var i = 0; i < 5; i++) {
+      final mwVal = i < mwWeeks.length ? mwWeeks[i] : null;
+      if (mwVal != null && mwVal > 0) {
+        out['mw${i + 1}'] = mwVal;
+      } else {
+        out.remove('mw${i + 1}');
+      }
+      final weVal = i < weWeeks.length ? weWeeks[i] : null;
+      if (weVal != null && weVal > 0) {
+        out['we${i + 1}'] = weVal;
+      } else {
+        out.remove('we${i + 1}');
+      }
+    }
     out['mwAvg'] = mwAvg == mwAvg.roundToDouble() ? mwAvg.round() : mwAvg;
     out['mwCount'] = mwCount;
     out['mwTotal'] = mwTotal;
@@ -429,6 +492,10 @@ class HourglassAttendanceRow {
     out['weTotal'] = weTotal;
     return out;
   }
+
+  bool get hasWeeklyBreakdown =>
+      mwWeeks.any((e) => e != null && e > 0) ||
+      weWeeks.any((e) => e != null && e > 0);
 }
 
 class HourglassReport {
@@ -544,6 +611,41 @@ class HourglassReport {
   String get yearMonthKey => '$year-${month.toString().padLeft(2, '0')}';
 
   int get serviceYear => month >= 9 ? year + 1 : year;
+
+  HourglassReport copyWith({
+    int? id,
+    int? userId,
+    int? month,
+    int? year,
+    int? minutes,
+    double? creditHours,
+    bool clearCreditHours = false,
+    int? studies,
+    bool clearStudies = false,
+    String? pioneer,
+    bool clearPioneer = false,
+    String? remarks,
+  }) {
+    return HourglassReport(
+      id: id ?? this.id,
+      userId: userId ?? this.userId,
+      month: month ?? this.month,
+      year: year ?? this.year,
+      minutes: minutes ?? this.minutes,
+      creditHours: clearCreditHours ? null : (creditHours ?? this.creditHours),
+      studies: clearStudies ? null : (studies ?? this.studies),
+      placements: placements,
+      videoShowings: videoShowings,
+      returnVisits: returnVisits,
+      pioneer: clearPioneer ? null : (pioneer ?? this.pioneer),
+      remarks: remarks ?? this.remarks,
+      submittedMonth:
+          '$year-${(month ?? this.month).toString().padLeft(2, '0')}',
+      reportedAt: reportedAt ?? DateTime.now().toUtc().toIso8601String(),
+      reportedBy: reportedBy,
+      raw: raw,
+    );
+  }
 }
 
 class HourglassMonthlyTierStat {
@@ -656,6 +758,129 @@ class GeoPointLatLng {
   const GeoPointLatLng(this.latitude, this.longitude);
 }
 
+class HourglassGeoBounds {
+  final double minLat;
+  final double maxLat;
+  final double minLon;
+  final double maxLon;
+
+  const HourglassGeoBounds({
+    required this.minLat,
+    required this.maxLat,
+    required this.minLon,
+    required this.maxLon,
+  });
+
+  GeoPointLatLng get center =>
+      GeoPointLatLng((minLat + maxLat) / 2.0, (minLon + maxLon) / 2.0);
+}
+
+/// Tag de grupo de território do Hourglass (suporta objetos JSON completos ou strings legadas).
+class HourglassTerritoryTag {
+  final int? id;
+  final String name;
+  final String category;
+  final String color;
+  final Map<String, dynamic>? raw;
+
+  const HourglassTerritoryTag({
+    this.id,
+    required this.name,
+    this.category = 'terr',
+    this.color = '',
+    this.raw,
+  });
+
+  String get displayName => name.trim();
+
+  factory HourglassTerritoryTag.fromDynamic(dynamic item) {
+    if (item is HourglassTerritoryTag) return item;
+    if (item is Map) {
+      final map = Map<String, dynamic>.from(item);
+      return HourglassTerritoryTag(
+        id: (map['id'] as num?)?.toInt(),
+        name: map['name']?.toString() ?? '',
+        category: map['category']?.toString() ?? 'terr',
+        color: map['color']?.toString() ?? '',
+        raw: map,
+      );
+    }
+    return HourglassTerritoryTag(name: item?.toString() ?? '');
+  }
+
+  dynamic toJson() {
+    if (raw != null) {
+      final out = Map<String, dynamic>.from(raw!);
+      out['name'] = name;
+      return out;
+    }
+    if (id != null) {
+      return {
+        'id': id,
+        'name': name,
+        'category': category,
+        if (color.isNotEmpty) 'color': color,
+        'allow_multi': true,
+        'global': false,
+      };
+    }
+    return name;
+  }
+}
+
+/// Anotação GeoJSON contida em `territory.annotations` (FeatureCollection com pontos/rótulos).
+class HourglassMapAnnotation {
+  final String label;
+  final GeoPointLatLng point;
+  final int hgType;
+  final Map<String, dynamic> raw;
+
+  const HourglassMapAnnotation({
+    required this.label,
+    required this.point,
+    this.hgType = 1,
+    this.raw = const {},
+  });
+
+  factory HourglassMapAnnotation.fromFeatureMap(Map<String, dynamic> feat) {
+    final geom = feat['geometry'];
+    final props = feat['properties'];
+    double lat = 0;
+    double lon = 0;
+    if (geom is Map && geom['coordinates'] is List) {
+      final coords = geom['coordinates'] as List;
+      if (coords.length >= 2 && coords[0] is num && coords[1] is num) {
+        lon = (coords[0] as num).toDouble();
+        lat = (coords[1] as num).toDouble();
+      }
+    }
+    final text = props is Map ? (props['text']?.toString() ?? '') : '';
+    final hgType = props is Map ? ((props['hgType'] as num?)?.toInt() ?? 1) : 1;
+    return HourglassMapAnnotation(
+      label: text.trim(),
+      point: GeoPointLatLng(lat, lon),
+      hgType: hgType,
+      raw: Map<String, dynamic>.from(feat),
+    );
+  }
+
+  Map<String, dynamic> toFeatureJson() {
+    final out = Map<String, dynamic>.from(raw);
+    out['type'] = 'Feature';
+    out['geometry'] = {
+      'type': 'Point',
+      'coordinates': [point.longitude, point.latitude],
+    };
+    final existingProps = out['properties'] is Map
+        ? Map<String, dynamic>.from(out['properties'] as Map)
+        : <String, dynamic>{};
+    existingProps['text'] = label;
+    existingProps['hgType'] = hgType;
+    out['properties'] = existingProps;
+    return out;
+  }
+}
+
 class HourglassTerritory {
   final int id;
   final String number;
@@ -666,10 +891,10 @@ class HourglassTerritory {
   final String annotationsJson;
   final String notes;
   final bool disabled;
-  final List<String> tags;
+  final List<HourglassTerritoryTag> tagObjects;
   final Map<String, dynamic> raw;
 
-  const HourglassTerritory({
+  HourglassTerritory({
     required this.id,
     required this.number,
     this.locality = '',
@@ -679,9 +904,27 @@ class HourglassTerritory {
     this.annotationsJson = '',
     this.notes = '',
     this.disabled = false,
-    this.tags = const [],
+    List<String> tags = const [],
+    List<HourglassTerritoryTag>? tagObjects,
     this.raw = const {},
-  });
+  }) : tagObjects =
+           tagObjects ??
+           [
+             for (final t in tags)
+               if (t.trim().isNotEmpty) HourglassTerritoryTag(name: t.trim()),
+           ];
+
+  /// Nomes normalizados (sem espaços sobrando) das tags/filtros do território (ex.: Cidade, Betânia).
+  List<String> get tags => [
+    for (final t in tagObjects)
+      if (t.displayName.isNotEmpty) t.displayName,
+  ];
+
+  bool hasTag(String tagName) {
+    final target = tagName.trim().toLowerCase();
+    if (target.isEmpty) return true;
+    return tags.any((t) => t.toLowerCase() == target);
+  }
 
   factory HourglassTerritory.fromJson(Map<String, dynamic> json) {
     final rawBoundaries = json['boundaries'];
@@ -693,12 +936,12 @@ class HourglassTerritory {
         ? rawAnnotations
         : (rawAnnotations != null ? jsonEncode(rawAnnotations) : '');
     final rawTags = json['tags'];
-    final tagsList = rawTags is List
+    final parsedTags = rawTags is List
         ? rawTags
-              .map((e) => e.toString())
-              .where((e) => e.trim().isNotEmpty)
+              .map(HourglassTerritoryTag.fromDynamic)
+              .where((t) => t.displayName.isNotEmpty)
               .toList()
-        : const <String>[];
+        : const <HourglassTerritoryTag>[];
 
     return HourglassTerritory(
       id: (json['id'] as num?)?.toInt() ?? 0,
@@ -710,7 +953,7 @@ class HourglassTerritory {
       annotationsJson: annotationsStr,
       notes: json['notes']?.toString() ?? '',
       disabled: json['disabled'] == true || json['disabled'] == 1,
-      tags: tagsList,
+      tagObjects: parsedTags,
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -728,7 +971,7 @@ class HourglassTerritory {
     }
     out['notes'] = notes.isEmpty ? null : notes;
     out['disabled'] = disabled;
-    out['tags'] = tags;
+    out['tags'] = tagObjects.map((t) => t.toJson()).toList();
     return out;
   }
 
@@ -743,7 +986,13 @@ class HourglassTerritory {
     String? notes,
     bool? disabled,
     List<String>? tags,
+    List<HourglassTerritoryTag>? tagObjects,
   }) {
+    final nextTagObjs =
+        tagObjects ??
+        (tags != null
+            ? _mergeUpdatedTagNames(this.tagObjects, tags)
+            : this.tagObjects);
     return HourglassTerritory(
       id: id ?? this.id,
       number: number ?? this.number,
@@ -754,19 +1003,67 @@ class HourglassTerritory {
       annotationsJson: annotationsJson ?? this.annotationsJson,
       notes: notes ?? this.notes,
       disabled: disabled ?? this.disabled,
-      tags: tags ?? this.tags,
+      tagObjects: nextTagObjs,
       raw: raw,
     );
   }
 
-  /// Extrai anéis de polígonos do GeoJSON (`Polygon` ou `MultiPolygon`) sem dependências externas.
+  static List<HourglassTerritoryTag> _mergeUpdatedTagNames(
+    List<HourglassTerritoryTag> existing,
+    List<String> desiredNames,
+  ) {
+    final byLower = <String, HourglassTerritoryTag>{
+      for (final t in existing) t.displayName.toLowerCase(): t,
+    };
+    return [
+      for (final rawName in desiredNames)
+        if (rawName.trim().isNotEmpty)
+          byLower[rawName.trim().toLowerCase()] ??
+              HourglassTerritoryTag(name: rawName.trim()),
+    ];
+  }
+
+  /// Codifica anéis de polígonos em GeoJSON `MultiPolygon` válido e fechado compatível com Hourglass.
+  static String encodeMultiPolygonJson(List<List<GeoPointLatLng>> rings) {
+    final closedRings = <List<List<double>>>[];
+    for (final ring in rings) {
+      if (ring.length < 3) continue;
+      final coords = [
+        for (final p in ring) [p.longitude, p.latitude],
+      ];
+      final first = coords.first;
+      final last = coords.last;
+      if ((first[0] - last[0]).abs() > 1e-9 ||
+          (first[1] - last[1]).abs() > 1e-9) {
+        coords.add([first[0], first[1]]);
+      }
+      closedRings.add(coords);
+    }
+    if (closedRings.isEmpty) return '';
+    return jsonEncode({
+      'type': 'MultiPolygon',
+      'coordinates': [
+        for (final r in closedRings) [r],
+      ],
+    });
+  }
+
+  /// Codifica pontos/rótulos em `FeatureCollection` GeoJSON compatível com Hourglass `annotations`.
+  static String encodeAnnotationsJson(
+    List<HourglassMapAnnotation> annotations,
+  ) {
+    if (annotations.isEmpty) return '';
+    return jsonEncode({
+      'type': 'FeatureCollection',
+      'features': [for (final a in annotations) a.toFeatureJson()],
+    });
+  }
+
+  /// Extrai anéis de polígonos do GeoJSON (`Polygon`, `MultiPolygon` ou `FeatureCollection`).
   List<List<GeoPointLatLng>> extractPolygons() {
     if (boundariesJson.trim().isEmpty) return const [];
     try {
       final decoded = jsonDecode(boundariesJson);
-      if (decoded is! Map<String, dynamic>) return const [];
-      final type = decoded['type']?.toString() ?? '';
-      final coords = decoded['coordinates'];
       final rings = <List<GeoPointLatLng>>[];
 
       void readRing(dynamic ringRaw) {
@@ -776,7 +1073,10 @@ class HourglassTerritory {
           if (pt is List && pt.length >= 2) {
             final lon = (pt[0] as num?)?.toDouble();
             final lat = (pt[1] as num?)?.toDouble();
-            if (lat != null && lon != null) {
+            if (lat != null &&
+                lon != null &&
+                lat.abs() <= 90 &&
+                lon.abs() <= 180) {
               pts.add(GeoPointLatLng(lat, lon));
             }
           }
@@ -784,38 +1084,134 @@ class HourglassTerritory {
         if (pts.length >= 3) rings.add(pts);
       }
 
-      if (type == 'Polygon' && coords is List) {
-        for (final ring in coords) {
-          readRing(ring);
-        }
-      } else if (type == 'MultiPolygon' && coords is List) {
-        for (final polygon in coords) {
-          if (polygon is List && polygon.isNotEmpty) {
-            readRing(polygon.first);
+      void parseGeometry(dynamic geom) {
+        if (geom is! Map) return;
+        final type = geom['type']?.toString() ?? '';
+        final coords = geom['coordinates'];
+        if (type == 'Polygon' && coords is List) {
+          for (final ring in coords) {
+            readRing(ring);
+          }
+        } else if (type == 'MultiPolygon' && coords is List) {
+          for (final polygon in coords) {
+            if (polygon is List && polygon.isNotEmpty) {
+              readRing(polygon.first);
+            }
+          }
+        } else if (type == 'Feature' && geom['geometry'] != null) {
+          parseGeometry(geom['geometry']);
+        } else if (type == 'FeatureCollection' && geom['features'] is List) {
+          for (final f in geom['features'] as List) {
+            parseGeometry(f);
           }
         }
       }
+
+      parseGeometry(decoded);
       return rings;
     } catch (_) {
       return const [];
     }
   }
 
-  GeoPointLatLng? centroidPoint() {
-    final polys = extractPolygons();
-    if (polys.isEmpty) return null;
-    double sumLat = 0;
-    double sumLon = 0;
-    var count = 0;
-    for (final ring in polys) {
-      for (final p in ring) {
-        sumLat += p.latitude;
-        sumLon += p.longitude;
-        count++;
+  /// Extrai anotações pontuais do campo `annotations` GeoJSON.
+  List<HourglassMapAnnotation> extractAnnotations() {
+    if (annotationsJson.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(annotationsJson);
+      if (decoded is! Map) return const [];
+      final features = decoded['features'];
+      if (features is! List) return const [];
+      final out = <HourglassMapAnnotation>[];
+      for (final f in features) {
+        if (f is Map) {
+          final ann = HourglassMapAnnotation.fromFeatureMap(
+            Map<String, dynamic>.from(f),
+          );
+          if (ann.point.latitude != 0 || ann.point.longitude != 0) {
+            out.add(ann);
+          }
+        }
       }
+      return out;
+    } catch (_) {
+      return const [];
     }
-    if (count == 0) return null;
-    return GeoPointLatLng(sumLat / count, sumLon / count);
+  }
+
+  /// Bounding box combinando polígonos, anotações e endereços geolocalizados.
+  HourglassGeoBounds? computeBoundingBox({
+    List<HourglassTerritoryAddress> linkedAddresses = const [],
+  }) {
+    final pts = <GeoPointLatLng>[
+      for (final ring in extractPolygons()) ...ring,
+      for (final ann in extractAnnotations()) ann.point,
+      for (final a in linkedAddresses)
+        if (!a.hideOnMap &&
+            a.latitude != null &&
+            a.longitude != null &&
+            (a.latitude != 0 || a.longitude != 0) &&
+            a.latitude!.abs() <= 90 &&
+            a.longitude!.abs() <= 180)
+          GeoPointLatLng(a.latitude!, a.longitude!),
+    ];
+    if (pts.isEmpty) return null;
+    var minLat = pts.first.latitude;
+    var maxLat = pts.first.latitude;
+    var minLon = pts.first.longitude;
+    var maxLon = pts.first.longitude;
+    for (final p in pts) {
+      if (p.latitude < minLat) minLat = p.latitude;
+      if (p.latitude > maxLat) maxLat = p.latitude;
+      if (p.longitude < minLon) minLon = p.longitude;
+      if (p.longitude > maxLon) maxLon = p.longitude;
+    }
+    return HourglassGeoBounds(
+      minLat: minLat,
+      maxLat: maxLat,
+      minLon: minLon,
+      maxLon: maxLon,
+    );
+  }
+
+  GeoPointLatLng? centroidPoint({
+    List<HourglassTerritoryAddress> linkedAddresses = const [],
+  }) {
+    final polys = extractPolygons();
+    if (polys.isNotEmpty) {
+      double sumLat = 0;
+      double sumLon = 0;
+      var count = 0;
+      for (final ring in polys) {
+        for (final p in ring) {
+          sumLat += p.latitude;
+          sumLon += p.longitude;
+          count++;
+        }
+      }
+      if (count > 0) return GeoPointLatLng(sumLat / count, sumLon / count);
+    }
+    final anns = extractAnnotations();
+    if (anns.isNotEmpty) {
+      final sumLat = anns.fold<double>(0, (s, a) => s + a.point.latitude);
+      final sumLon = anns.fold<double>(0, (s, a) => s + a.point.longitude);
+      return GeoPointLatLng(sumLat / anns.length, sumLon / anns.length);
+    }
+    final geoAddrs = linkedAddresses
+        .where(
+          (a) =>
+              !a.hideOnMap &&
+              a.latitude != null &&
+              a.longitude != null &&
+              (a.latitude != 0 || a.longitude != 0),
+        )
+        .toList();
+    if (geoAddrs.isNotEmpty) {
+      final sumLat = geoAddrs.fold<double>(0, (s, a) => s + a.latitude!);
+      final sumLon = geoAddrs.fold<double>(0, (s, a) => s + a.longitude!);
+      return GeoPointLatLng(sumLat / geoAddrs.length, sumLon / geoAddrs.length);
+    }
+    return null;
   }
 }
 
@@ -1079,6 +1475,7 @@ class HourglassPioneerPacing {
   final HourglassPublisher publisher;
   final int serviceYear;
   final int monthsReported;
+  final int monthsElapsedInSy;
   final double loggedHours;
   final double creditHours;
   final double totalHours;
@@ -1089,6 +1486,7 @@ class HourglassPioneerPacing {
     required this.publisher,
     required this.serviceYear,
     required this.monthsReported,
+    this.monthsElapsedInSy = 12,
     required this.loggedHours,
     required this.creditHours,
     required this.totalHours,
@@ -1099,8 +1497,115 @@ class HourglassPioneerPacing {
   double get annualQuota => publisher.rpQuota ?? 600.0;
   double get varianceFromPace => totalHours - expectedPaceHours;
   double get remainingAnnualHours => math.max(0.0, annualQuota - totalHours);
+  int get remainingMonthsInSy => math.max(0, 12 - monthsElapsedInSy);
+  double get requiredMonthlyHoursRemaining => remainingMonthsInSy > 0
+      ? remainingAnnualHours / remainingMonthsInSy
+      : remainingAnnualHours;
   double get progressRatio =>
       annualQuota <= 0 ? 0.0 : (totalHours / annualQuota).clamp(0.0, 1.5);
+}
+
+class HourglassRegionClosingSummary {
+  final String tagName;
+  final int totalTerritories;
+  final int assignedNowCount;
+  final int workedInPeriodCount;
+  final int overdueOver180dCount;
+  final int neverWorkedCount;
+  final int due90To180dCount;
+  final int recentUnder90dCount;
+  final int noPolygonCount;
+  final int totalAddressesCount;
+  final int totalDncCount;
+  final double? avgCycleDays;
+  final List<HourglassTerritoryHealth> pendingInCycle;
+
+  const HourglassRegionClosingSummary({
+    required this.tagName,
+    required this.totalTerritories,
+    required this.assignedNowCount,
+    required this.workedInPeriodCount,
+    required this.overdueOver180dCount,
+    required this.neverWorkedCount,
+    required this.due90To180dCount,
+    required this.recentUnder90dCount,
+    required this.noPolygonCount,
+    required this.totalAddressesCount,
+    required this.totalDncCount,
+    this.avgCycleDays,
+    this.pendingInCycle = const [],
+  });
+
+  double get closingProgressRatio => totalTerritories == 0
+      ? 0.0
+      : (workedInPeriodCount / totalTerritories).clamp(0.0, 1.0);
+  int get pendingCount => math.max(0, totalTerritories - workedInPeriodCount);
+}
+
+class HourglassS13SheetRow {
+  final HourglassTerritoryHealth health;
+  final String primaryRegionTag;
+  final String lastCompletedDateStr;
+  final List<HourglassTerritoryRecord> chronologicalRecords;
+
+  const HourglassS13SheetRow({
+    required this.health,
+    required this.primaryRegionTag,
+    required this.lastCompletedDateStr,
+    required this.chronologicalRecords,
+  });
+}
+
+class HourglassServiceYearComparison {
+  final int currentServiceYear;
+  final int previousServiceYear;
+  final int comparedMonthsCount;
+  final double avgActivePubsCurrent;
+  final double avgActivePubsPrevious;
+  final double avgHoursCurrent;
+  final double avgHoursPrevious;
+  final double avgStudiesCurrent;
+  final double avgStudiesPrevious;
+  final double avgMwAttendanceCurrent;
+  final double avgMwAttendancePrevious;
+  final double avgWeAttendanceCurrent;
+  final double avgWeAttendancePrevious;
+
+  const HourglassServiceYearComparison({
+    required this.currentServiceYear,
+    required this.previousServiceYear,
+    required this.comparedMonthsCount,
+    required this.avgActivePubsCurrent,
+    required this.avgActivePubsPrevious,
+    required this.avgHoursCurrent,
+    required this.avgHoursPrevious,
+    required this.avgStudiesCurrent,
+    required this.avgStudiesPrevious,
+    required this.avgMwAttendanceCurrent,
+    required this.avgMwAttendancePrevious,
+    required this.avgWeAttendanceCurrent,
+    required this.avgWeAttendancePrevious,
+  });
+}
+
+enum HourglassFieldAlertSeverity { urgent, attention, info }
+
+class HourglassFieldAlert {
+  final HourglassFieldAlertSeverity severity;
+  final String category;
+  final String title;
+  final String detail;
+  final int? publisherId;
+  final int? territoryId;
+
+  const HourglassFieldAlert({
+    required this.severity,
+    required this.category,
+    required this.title,
+    required this.detail,
+    this.publisherId,
+    this.territoryId,
+  });
 }
 
 class HourglassWorkspace {
@@ -1156,12 +1661,34 @@ class HourglassWorkspace {
   };
 
   String resolvePersonName(int userId) {
+    if (userId == 0) return 'Congregação / Geral';
     final p = publishersById[userId];
     if (p != null) return p.shortDisplayName;
     for (final np in notPublishers) {
       if (np.userId == userId || np.id == userId) return np.fullName;
     }
     return 'Publicador #$userId';
+  }
+
+  /// Tags disponíveis nos territórios (ex.: Cidade, Lago Grande, Betânia, Comunidades) preservando ordem útil.
+  List<String> get availableTerritoryTags {
+    const preferredOrder = ['Cidade', 'Betânia', 'Lago Grande', 'Comunidades'];
+    final seen = <String, String>{};
+    for (final t in territories) {
+      for (final tagName in t.tags) {
+        final normalized = tagName.trim();
+        if (normalized.isEmpty) continue;
+        seen.putIfAbsent(normalized.toLowerCase(), () => normalized);
+      }
+    }
+    final ordered = <String>[];
+    for (final p in preferredOrder) {
+      final hit = seen.remove(p.toLowerCase());
+      if (hit != null) ordered.add(hit);
+    }
+    final rest = seen.values.toList()..sort();
+    ordered.addAll(rest);
+    return ordered;
   }
 
   /// Lista de dirigentes habilitados em `privileges['conductFS']`
@@ -1347,6 +1874,7 @@ class HourglassWorkspace {
           publisher: p,
           serviceYear: serviceYear,
           monthsReported: syReports.length,
+          monthsElapsedInSy: monthsElapsedInSy,
           loggedHours: logged,
           creditHours: credit,
           totalHours: logged + credit,
@@ -1357,6 +1885,362 @@ class HourglassWorkspace {
     }
     pacing.sort((a, b) => b.totalHours.compareTo(a.totalHours));
     return pacing;
+  }
+
+  /// Resume o fechamento e cobertura S-13 por região (`Cidade`, `Lago Grande`, `Betânia`, `Comunidades`, etc.).
+  List<HourglassRegionClosingSummary> buildRegionCoverageSummaries({
+    DateTime? now,
+    int? cycleDaysWindow = 180,
+    int? serviceYear,
+  }) {
+    final refNow = now ?? DateTime.now();
+    final allHealth = buildTerritoryHealthList(now: refNow);
+    final recordsByTid = <int, List<HourglassTerritoryRecord>>{};
+    for (final r in territoryRecords) {
+      recordsByTid.putIfAbsent(r.territoryId, () => []).add(r);
+    }
+
+    bool isWorkedInCycle(HourglassTerritoryHealth h) {
+      if (serviceYear != null) {
+        final syStart = DateTime(serviceYear - 1, 9, 1);
+        final syEnd = DateTime(serviceYear, 8, 31);
+        final recs =
+            recordsByTid[h.territory.id] ?? const <HourglassTerritoryRecord>[];
+        return recs.any((r) {
+          final end = r.endDate;
+          if (end == null) return false;
+          final d = DateTime(end.year, end.month, end.day);
+          return !d.isBefore(syStart) && !d.isAfter(syEnd);
+        });
+      }
+      if (h.daysSinceLastWorked == null) return false;
+      return h.daysSinceLastWorked! <= (cycleDaysWindow ?? 180);
+    }
+
+    HourglassRegionClosingSummary buildForTag(
+      String tagName,
+      List<HourglassTerritoryHealth> subset,
+    ) {
+      final activeSet = subset.where((h) => !h.territory.disabled).toList();
+      var assigned = 0;
+      var workedInCycle = 0;
+      var overdue = 0;
+      var never = 0;
+      var due = 0;
+      var recent = 0;
+      var noPoly = 0;
+      var addrTotal = 0;
+      var dncTotal = 0;
+      var durationDaysSum = 0;
+      var durationCount = 0;
+      final pending = <HourglassTerritoryHealth>[];
+
+      for (final h in activeSet) {
+        if (h.activeCheckout != null) assigned++;
+        if (h.healthStatus == HourglassTerritoryHealthStatus.overdueOver180d) {
+          overdue++;
+        } else if (h.healthStatus ==
+            HourglassTerritoryHealthStatus.neverWorked) {
+          never++;
+        } else if (h.healthStatus ==
+            HourglassTerritoryHealthStatus.due90To180d) {
+          due++;
+        } else if (h.healthStatus ==
+            HourglassTerritoryHealthStatus.recentUnder90d) {
+          recent++;
+        }
+        if (h.territory.extractPolygons().isEmpty) noPoly++;
+        addrTotal += h.addressCount;
+        dncTotal += h.dncCount;
+
+        if (isWorkedInCycle(h)) {
+          workedInCycle++;
+        } else {
+          pending.add(h);
+        }
+
+        for (final rec
+            in recordsByTid[h.territory.id] ??
+                const <HourglassTerritoryRecord>[]) {
+          final s = rec.startDate;
+          final e = rec.endDate;
+          if (s != null && e != null && !e.isBefore(s)) {
+            durationDaysSum += e.difference(s).inDays + 1;
+            durationCount++;
+          }
+        }
+      }
+
+      pending.sort((a, b) {
+        if (a.daysSinceLastWorked == null && b.daysSinceLastWorked == null) {
+          return a.territory.number.compareTo(b.territory.number);
+        }
+        if (a.daysSinceLastWorked == null) return -1;
+        if (b.daysSinceLastWorked == null) return 1;
+        return b.daysSinceLastWorked!.compareTo(a.daysSinceLastWorked!);
+      });
+
+      return HourglassRegionClosingSummary(
+        tagName: tagName,
+        totalTerritories: activeSet.length,
+        assignedNowCount: assigned,
+        workedInPeriodCount: workedInCycle,
+        overdueOver180dCount: overdue,
+        neverWorkedCount: never,
+        due90To180dCount: due,
+        recentUnder90dCount: recent,
+        noPolygonCount: noPoly,
+        totalAddressesCount: addrTotal,
+        totalDncCount: dncTotal,
+        avgCycleDays: durationCount > 0
+            ? durationDaysSum / durationCount
+            : null,
+        pendingInCycle: pending,
+      );
+    }
+
+    final summaries = <HourglassRegionClosingSummary>[
+      buildForTag('Geral', allHealth),
+      for (final tag in availableTerritoryTags)
+        buildForTag(
+          tag,
+          allHealth.where((h) => h.territory.hasTag(tag)).toList(),
+        ),
+    ];
+    return summaries;
+  }
+
+  /// Monta as linhas cronológicas da Folha S-13 Clássica para exibição e PDF oficial.
+  List<HourglassS13SheetRow> buildS13SheetRows({
+    DateTime? now,
+    String? tagFilter,
+    HourglassTerritoryHealthStatus? statusFilter,
+    String searchQuery = '',
+  }) {
+    final allHealth = buildTerritoryHealthList(now: now);
+    final q = searchQuery.trim().toLowerCase();
+    final recsByTid = <int, List<HourglassTerritoryRecord>>{};
+    for (final r in territoryRecords) {
+      recsByTid.putIfAbsent(r.territoryId, () => []).add(r);
+    }
+    final addrsByTid = <int, List<HourglassTerritoryAddress>>{};
+    for (final a in territoryAddresses) {
+      addrsByTid.putIfAbsent(a.territoryId, () => []).add(a);
+    }
+
+    final out = <HourglassS13SheetRow>[];
+    for (final h in allHealth) {
+      if (tagFilter != null &&
+          tagFilter.trim().isNotEmpty &&
+          !h.territory.hasTag(tagFilter)) {
+        continue;
+      }
+      if (statusFilter != null && h.healthStatus != statusFilter) {
+        continue;
+      }
+      if (q.isNotEmpty) {
+        final addrs = addrsByTid[h.territory.id] ?? const [];
+        final matches =
+            h.territory.number.toLowerCase().contains(q) ||
+            h.territory.locality.toLowerCase().contains(q) ||
+            h.territory.notes.toLowerCase().contains(q) ||
+            h.territory.tags.any((tg) => tg.toLowerCase().contains(q)) ||
+            (h.currentHolderName?.toLowerCase().contains(q) ?? false) ||
+            addrs.any(
+              (a) =>
+                  a.displayTitle.toLowerCase().contains(q) ||
+                  a.notes.toLowerCase().contains(q),
+            );
+        if (!matches) continue;
+      }
+
+      final recs = List<HourglassTerritoryRecord>.from(
+        recsByTid[h.territory.id] ?? const [],
+      );
+      recs.sort((a, b) {
+        final sa = a.startDate ?? DateTime(1900);
+        final sb = b.startDate ?? DateTime(1900);
+        final cmp = sa.compareTo(sb);
+        return cmp != 0 ? cmp : a.id.compareTo(b.id);
+      });
+
+      final lastDone = h.lastWorkedDate != null
+          ? '${h.lastWorkedDate!.year}-${h.lastWorkedDate!.month.toString().padLeft(2, '0')}-${h.lastWorkedDate!.day.toString().padLeft(2, '0')}'
+          : '';
+      out.add(
+        HourglassS13SheetRow(
+          health: h,
+          primaryRegionTag: h.territory.tags.isNotEmpty
+              ? h.territory.tags.first
+              : h.territory.locality,
+          lastCompletedDateStr: lastDone,
+          chronologicalRecords: recs,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// Compara desempenho de campo e assistência entre o Ano de Serviço atual e o anterior.
+  HourglassServiceYearComparison? buildServiceYearComparison(
+    int currentServiceYear,
+  ) {
+    final prevSy = currentServiceYear - 1;
+    final nonZeroTotals = monthlyTotals
+        .where((m) => m.totalReportedCount > 0 || m.totalHours > 0)
+        .toList();
+    final curTotals = nonZeroTotals
+        .where((m) => m.serviceYear == currentServiceYear)
+        .toList();
+    final prevTotals = nonZeroTotals
+        .where((m) => m.serviceYear == prevSy)
+        .toList();
+
+    int? attServiceYear(HourglassAttendanceRow r) {
+      final parts = r.month.split('-');
+      if (parts.length != 2) return null;
+      final y = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      if (y == null || m == null) return null;
+      return m >= 9 ? y + 1 : y;
+    }
+
+    final validAtt = attendance
+        .where((a) => a.mwAvg > 0 || a.weAvg > 0)
+        .toList();
+    final curAtt = validAtt
+        .where((a) => attServiceYear(a) == currentServiceYear)
+        .toList();
+    final prevAtt = validAtt.where((a) => attServiceYear(a) == prevSy).toList();
+
+    if (curTotals.isEmpty && curAtt.isEmpty) return null;
+
+    double avg(Iterable<double> vals) {
+      final list = vals.toList();
+      if (list.isEmpty) return 0.0;
+      return list.reduce((a, b) => a + b) / list.length;
+    }
+
+    return HourglassServiceYearComparison(
+      currentServiceYear: currentServiceYear,
+      previousServiceYear: prevSy,
+      comparedMonthsCount: math.max(curTotals.length, curAtt.length),
+      avgActivePubsCurrent: avg(
+        curTotals.map((m) => m.totalReportedCount.toDouble()),
+      ),
+      avgActivePubsPrevious: avg(
+        prevTotals.map((m) => m.totalReportedCount.toDouble()),
+      ),
+      avgHoursCurrent: avg(curTotals.map((m) => m.totalHours)),
+      avgHoursPrevious: avg(prevTotals.map((m) => m.totalHours)),
+      avgStudiesCurrent: avg(curTotals.map((m) => m.totalStudies.toDouble())),
+      avgStudiesPrevious: avg(prevTotals.map((m) => m.totalStudies.toDouble())),
+      avgMwAttendanceCurrent: avg(curAtt.map((a) => a.mwAvg)),
+      avgMwAttendancePrevious: avg(prevAtt.map((a) => a.mwAvg)),
+      avgWeAttendanceCurrent: avg(curAtt.map((a) => a.weAvg)),
+      avgWeAttendancePrevious: avg(prevAtt.map((a) => a.weAvg)),
+    );
+  }
+
+  /// Gera alertas pastorais práticos focados em Campo, Pioneiros, Relatórios e Territórios S-13.
+  List<HourglassFieldAlert> buildFieldPastoralAlerts({DateTime? now}) {
+    final refNow = now ?? DateTime.now();
+    final alerts = <HourglassFieldAlert>[];
+
+    // 1. Territórios em aberto há > 60 dias
+    for (final h in buildTerritoryHealthList(now: refNow)) {
+      final checkout = h.activeCheckout;
+      if (checkout != null && checkout.startDate != null) {
+        final daysOut = refNow.difference(checkout.startDate!).inDays;
+        if (daysOut >= 60) {
+          alerts.add(
+            HourglassFieldAlert(
+              severity: daysOut >= 120
+                  ? HourglassFieldAlertSeverity.urgent
+                  : HourglassFieldAlertSeverity.attention,
+              category: 'S-13',
+              title:
+                  'Território ${h.territory.number} em campo há $daysOut dias',
+              detail:
+                  'Com ${h.currentHolderName ?? '-'} desde ${checkout.start}. Considere acompanhar devolução ou renovação.',
+              territoryId: h.territory.id,
+            ),
+          );
+        }
+      }
+    }
+
+    // 2. Regiões com muitos territórios nunca trabalhados
+    for (final summary in buildRegionCoverageSummaries(now: refNow).skip(1)) {
+      if (summary.neverWorkedCount > 0) {
+        alerts.add(
+          HourglassFieldAlert(
+            severity: summary.neverWorkedCount >= 5
+                ? HourglassFieldAlertSeverity.attention
+                : HourglassFieldAlertSeverity.info,
+            category: 'S-13',
+            title:
+                '${summary.tagName}: ${summary.neverWorkedCount} mapa(s) nunca trabalhados',
+            detail:
+                '${summary.workedInPeriodCount}/${summary.totalTerritories} concluídos no ciclo (${(summary.closingProgressRatio * 100).round()}%).',
+          ),
+        );
+      }
+    }
+
+    // 3. Pioneiros regulares abaixo do ritmo
+    final availSy = serviceYearsAvailable;
+    if (availSy.isNotEmpty) {
+      final sy = availSy.first;
+      for (final p in buildPioneerPacing(
+        sy,
+        currentYear: refNow.year,
+        currentMonth: refNow.month,
+      )) {
+        if (p.varianceFromPace < -10 && p.remainingAnnualHours > 0) {
+          alerts.add(
+            HourglassFieldAlert(
+              severity: p.varianceFromPace < -35
+                  ? HourglassFieldAlertSeverity.urgent
+                  : HourglassFieldAlertSeverity.attention,
+              category: 'Pioneiro',
+              title:
+                  '${p.publisher.shortDisplayName} (${p.varianceFromPace.round()}h vs ritmo)',
+              detail:
+                  'Soma ${p.totalHours.toStringAsFixed(0)}h/${p.annualQuota.toStringAsFixed(0)}h · precisa de ${p.requiredMonthlyHoursRemaining.toStringAsFixed(0)}h/mês nos próximos ${p.remainingMonthsInSy} mês(es).',
+              publisherId: p.publisher.id,
+            ),
+          );
+        }
+      }
+    }
+
+    // 4. Relatórios S-21 ausentes no último mês lançado
+    int? latestY;
+    int? latestM;
+    for (final r in reports) {
+      if (latestY == null ||
+          (r.year * 100 + r.month) > (latestY * 100 + latestM!)) {
+        latestY = r.year;
+        latestM = r.month;
+      }
+    }
+    if (latestY != null && latestM != null) {
+      final missing = missingReportsForMonth(latestY, latestM);
+      if (missing.isNotEmpty) {
+        alerts.add(
+          HourglassFieldAlert(
+            severity: HourglassFieldAlertSeverity.attention,
+            category: 'S-21',
+            title:
+                '${missing.length} publicador(es) sem S-21 em ${latestM.toString().padLeft(2, '0')}/$latestY',
+            detail: missing.take(5).map((e) => e.shortDisplayName).join(', '),
+          ),
+        );
+      }
+    }
+
+    return alerts;
   }
 
   List<HourglassPublisher> missingReportsForMonth(int year, int month) {

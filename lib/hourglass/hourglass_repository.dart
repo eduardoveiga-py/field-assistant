@@ -300,6 +300,65 @@ class HourglassRepository {
     await _saveTerritoriesSlice(ws.copyWith(territoryRecords: updated));
   }
 
+  Future<void> upsertTerritoryRecord(HourglassTerritoryRecord record) async {
+    final ws = await loadWorkspace();
+    var target = record;
+    if (target.id <= 0) {
+      final maxId = ws.territoryRecords.fold<int>(
+        0,
+        (prev, e) => e.id > prev ? e.id : prev,
+      );
+      target = HourglassTerritoryRecord(
+        id: maxId + 1,
+        territoryId: record.territoryId,
+        userId: record.userId,
+        start: record.start,
+        end: record.end,
+        tags: record.tags,
+        raw: record.raw,
+      );
+    }
+    final list = List<HourglassTerritoryRecord>.from(ws.territoryRecords);
+    final idx = list.indexWhere((r) => r.id == target.id);
+    if (idx >= 0) {
+      list[idx] = target;
+    } else {
+      list.add(target);
+    }
+    await _saveTerritoriesSlice(ws.copyWith(territoryRecords: list));
+  }
+
+  Future<void> deleteTerritoryRecord(int recordId) async {
+    final ws = await loadWorkspace();
+    final updated = ws.territoryRecords.where((r) => r.id != recordId).toList();
+    await _saveTerritoriesSlice(ws.copyWith(territoryRecords: updated));
+  }
+
+  Future<HourglassTerritory> updateTerritoryGeoData({
+    required int territoryId,
+    List<List<GeoPointLatLng>>? polygons,
+    List<HourglassMapAnnotation>? annotations,
+  }) async {
+    final ws = await loadWorkspace();
+    final idx = ws.territories.indexWhere((t) => t.id == territoryId);
+    if (idx < 0) {
+      throw ArgumentError('Território #$territoryId não encontrado.');
+    }
+    final cur = ws.territories[idx];
+    final next = cur.copyWith(
+      boundariesJson: polygons != null
+          ? HourglassTerritory.encodeMultiPolygonJson(polygons)
+          : cur.boundariesJson,
+      annotationsJson: annotations != null
+          ? HourglassTerritory.encodeAnnotationsJson(annotations)
+          : cur.annotationsJson,
+    );
+    final list = List<HourglassTerritory>.from(ws.territories);
+    list[idx] = next;
+    await _saveTerritoriesSlice(ws.copyWith(territories: list));
+    return next;
+  }
+
   Future<HourglassTerritory> upsertTerritory(
     HourglassTerritory territory,
   ) async {
@@ -376,6 +435,62 @@ class HourglassRepository {
     return target;
   }
 
+  Future<void> deleteTerritoryAddress(int addressId) async {
+    final ws = await loadWorkspace();
+    final updated = ws.territoryAddresses
+        .where((a) => a.id != addressId)
+        .toList();
+    await _saveAddressesSlice(ws.copyWith(territoryAddresses: updated));
+  }
+
+  Future<void> upsertAttendanceMonth(HourglassAttendanceRow row) async {
+    final ws = await loadWorkspace();
+    final list = List<HourglassAttendanceRow>.from(ws.attendance);
+    final idx = list.indexWhere(
+      (a) =>
+          a.month == row.month && a.attendanceGroupId == row.attendanceGroupId,
+    );
+    if (idx >= 0) {
+      list[idx] = row;
+    } else {
+      list.add(row);
+    }
+    list.sort((a, b) => b.month.compareTo(a.month));
+    await _saveStatsSlice(ws.copyWith(attendance: list));
+  }
+
+  Future<HourglassReport> upsertReport(HourglassReport report) async {
+    final ws = await loadWorkspace();
+    var target = report;
+    if (target.id <= 0) {
+      final maxId = ws.reports.fold<int>(
+        0,
+        (prev, e) => e.id > prev ? e.id : prev,
+      );
+      target = target.copyWith(id: maxId + 1);
+    }
+    final list = List<HourglassReport>.from(ws.reports);
+    final idx = list.indexWhere((r) => r.id == target.id);
+    if (idx >= 0) {
+      list[idx] = target;
+    } else {
+      final sameMonthIdx = list.indexWhere(
+        (r) =>
+            r.userId == target.userId &&
+            r.year == target.year &&
+            r.month == target.month,
+      );
+      if (sameMonthIdx >= 0) {
+        target = target.copyWith(id: list[sameMonthIdx].id);
+        list[sameMonthIdx] = target;
+      } else {
+        list.add(target);
+      }
+    }
+    await _saveStatsSlice(ws.copyWith(reports: list));
+    return target;
+  }
+
   Future<void> clearWorkspace() async {
     final now = DateTime.now().toUtc();
     await db.transaction(() async {
@@ -415,6 +530,18 @@ class HourglassRepository {
       }
     });
   }
+
+  Future<void> _saveStatsSlice(HourglassWorkspace ws) => _upsertSlice(
+    id: sliceStatsId,
+    category: categoryStats,
+    title: 'Hourglass Estatísticas',
+    payload: {
+      'attendance': ws.attendance.map((a) => a.toJson()).toList(),
+      'attendanceGroups': ws.attendanceGroups,
+      'reports': ws.reports.map((r) => r.toJson()).toList(),
+      'monthlyTotals': ws.monthlyTotals.map((m) => m.toJson()).toList(),
+    },
+  );
 
   Future<void> _saveTerritoriesSlice(HourglassWorkspace ws) => _upsertSlice(
     id: sliceTerritoriesId,
