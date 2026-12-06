@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_map_pdf_service.dart';
+import '../../../hourglass/hourglass_map_projection.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../reports/binary_file_saver.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
@@ -47,6 +48,7 @@ class _HourglassTerritoriesTabState
   int? _selectedMapTerritoryId;
   bool _busyPdf = false;
   MapLayerStyle _overviewMapStyle = TileCacheService.instance.activeStyle;
+  int? _mapDistanceMeters;
 
   @override
   void initState() {
@@ -174,6 +176,7 @@ class _HourglassTerritoriesTabState
         ws,
         listToRender,
         tileStyle: _overviewMapStyle,
+        targetDistanceMeters: _mapDistanceMeters,
       );
       final suffix = _selectedTag != null && _selectedTag!.isNotEmpty
           ? _selectedTag!.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')
@@ -1488,6 +1491,40 @@ class _HourglassTerritoriesTabState
                     label: const Text('PDF S-13'),
                     onPressed: _busyPdf ? null : () => _exportS13Pdf(ws),
                   ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Theme.of(context).dividerColor),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: DropdownButton<int?>(
+                      value: _mapDistanceMeters,
+                      isDense: true,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        const DropdownMenuItem<int?>(
+                          value: null,
+                          child: Text(
+                            'Mapa: Auto',
+                            style: TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                        for (final m
+                            in HourglassMapProjection.scaleDistancePresets)
+                          DropdownMenuItem<int?>(
+                            value: m,
+                            child: Text(
+                              'Mapa: $m m',
+                              style: const TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                      ],
+                      onChanged: (v) => setState(() => _mapDistanceMeters = v),
+                    ),
+                  ),
                   FilledButton.tonalIcon(
                     icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
                     label: const Text('PDF Mapas'),
@@ -2137,7 +2174,10 @@ class _HourglassTerritoriesTabState
             key: ValueKey('overview_${_selectedTag ?? 'all'}_${layers.length}'),
             layers: layers,
             initialLayerStyle: _overviewMapStyle,
+            selectedDistanceMeters: _mapDistanceMeters,
             onLayerStyleChanged: (s) => setState(() => _overviewMapStyle = s),
+            onDistanceMetersChanged: (d) =>
+                setState(() => _mapDistanceMeters = d),
             onTerritoryTap: (t) =>
                 setState(() => _selectedMapTerritoryId = t.id),
             onAddressTap: (addr) =>

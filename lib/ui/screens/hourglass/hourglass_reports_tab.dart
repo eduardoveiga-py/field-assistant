@@ -126,6 +126,10 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                   spacing: 14,
                   children: [
                     _PillLegend(
+                      color: Color(0xFF0F766E),
+                      label: 'P. Especiais (Sep.)',
+                    ),
+                    _PillLegend(
                       color: Color(0xFF7C3AED),
                       label: 'P. Regulares',
                     ),
@@ -186,21 +190,33 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                                 rodStackItems: [
                                   BarChartRodStackItem(
                                     0,
-                                    chartSlice[i].reg.count.toDouble(),
+                                    chartSlice[i].spec.count.toDouble(),
+                                    const Color(0xFF0F766E),
+                                  ),
+                                  BarChartRodStackItem(
+                                    chartSlice[i].spec.count.toDouble(),
+                                    (chartSlice[i].spec.count +
+                                            chartSlice[i].reg.count)
+                                        .toDouble(),
                                     const Color(0xFF7C3AED),
                                   ),
                                   BarChartRodStackItem(
-                                    chartSlice[i].reg.count.toDouble(),
-                                    (chartSlice[i].reg.count +
+                                    (chartSlice[i].spec.count +
+                                            chartSlice[i].reg.count)
+                                        .toDouble(),
+                                    (chartSlice[i].spec.count +
+                                            chartSlice[i].reg.count +
                                             chartSlice[i].aux.count)
                                         .toDouble(),
                                     const Color(0xFF0D9488),
                                   ),
                                   BarChartRodStackItem(
-                                    (chartSlice[i].reg.count +
+                                    (chartSlice[i].spec.count +
+                                            chartSlice[i].reg.count +
                                             chartSlice[i].aux.count)
                                         .toDouble(),
-                                    chartSlice[i].totalReportedCount.toDouble(),
+                                    chartSlice[i].grandTotalReportedCount
+                                        .toDouble(),
                                     const Color(0xFF2563EB),
                                   ),
                                 ],
@@ -238,11 +254,13 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                 ),
               ),
               title: Text(
-                '${m.month} — ${m.totalHours.round()}h · ${m.totalStudies} est. (${m.studiesPerReporter.toStringAsFixed(2)}/pub · ${m.totalReportedCount}${m.rosterActiveCount > 0 ? '/${m.rosterActiveCount}' : ''} relat.)',
+                m.spec.count > 0 || m.specialHours > 0
+                    ? '${m.month} — Total Geral: ${m.grandTotalHours.round()}h · ${m.grandTotalStudies} est. (Cong: ${m.congregationHours.round()}h/${m.congregationStudies} est. + PE: ${m.specialHours.round()}h/${m.specialStudies} est.)'
+                    : '${m.month} — ${m.congregationHours.round()}h · ${m.congregationStudies} est. (${m.studiesPerReporter.toStringAsFixed(2)}/pub · ${m.congregationReportedCount}${m.rosterActiveCount > 0 ? '/${m.rosterActiveCount}' : ''} relat.)',
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               subtitle: Text(
-                'Pub: ${m.pub.count} (${m.pub.studies} est.) · Aux: ${m.aux.count} (${m.aux.hours.round()}h) · Reg: ${m.reg.count} (${m.reg.hours.round()}h · ${m.avgHoursPerRegPioneer.toStringAsFixed(1)}h/PR)${m.totalLateReports > 0 ? ' · ${m.totalLateReports} atraso(s)' : ''}',
+                'Pub: ${m.pub.count} (${m.pub.studies} est.) · Aux: ${m.aux.count} (${m.aux.hours.round()}h) · Reg: ${m.reg.count} (${m.reg.hours.round()}h · ${m.avgHoursPerRegPioneer.toStringAsFixed(1)}h/PR)${m.spec.count > 0 ? ' · PE: ${m.spec.count} (${m.spec.hours.round()}h · ${m.avgHoursPerSpecialPioneer.toStringAsFixed(1)}h/PE)' : ''}${m.totalLateReports > 0 ? ' · ${m.totalLateReports} atraso(s)' : ''}',
               ),
               trailing: const Icon(Icons.chevron_right),
             ),
@@ -448,19 +466,27 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
   Widget _buildFieldGroupsView(HourglassWorkspace ws) {
     final sortedAll = List<HourglassPublisher>.from(ws.publishers)
       ..sort((a, b) => a.fullName.compareTo(b.fullName));
+    final resolvedGroups = ws.resolvedFsGroups;
     final groupSummaries = <int, HourglassGroupHealthSummary>{
       for (final s in ws.buildGroupHealthSummaries()) s.group.id: s,
     };
+    final groupedIds = <int>{};
+    for (final g in resolvedGroups) {
+      for (final m in ws.membersOfGroup(g)) {
+        groupedIds.add(m.id);
+      }
+    }
+    final ungrouped = sortedAll
+        .where((p) => !groupedIds.contains(p.id))
+        .toList();
 
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
-        if (ws.fsGroups.isNotEmpty)
-          for (final g in ws.fsGroups)
+        if (resolvedGroups.isNotEmpty)
+          for (final g in resolvedGroups)
             () {
-              final members =
-                  ws.publishers.where((p) => p.groupId == g.id).toList()
-                    ..sort((a, b) => a.fullName.compareTo(b.fullName));
+              final members = ws.membersOfGroup(g);
               final summary = groupSummaries[g.id];
               final overseer = g.overseerId != null
                   ? ws.resolvePersonName(g.overseerId!)
@@ -484,23 +510,51 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                     [
                       'Dirigente: $overseer · Ajudante: $assistant (${members.length} membros)',
                       if (summary != null)
-                        'Ativos: ${summary.activeMembers} · PR: ${summary.regularPioneersCount}${ratePct != null ? ' · Relat.: $ratePct% · ${summary.latestStudiesPerMember.toStringAsFixed(1)} est./pub' : ''}',
+                        [
+                          'Ativos: ${summary.activeMembers}',
+                          'PR: ${summary.regularPioneersCount}',
+                          if (summary.specialPioneersCount > 0)
+                            'PE: ${summary.specialPioneersCount}',
+                          if (summary.nativeMembersCount > 0)
+                            'Nativos: ${summary.nativeMembersCount}',
+                          if (ratePct != null) 'Relat.: $ratePct%',
+                          if (ratePct != null)
+                            '${summary.latestStudiesPerMember.toStringAsFixed(1)} est./pub',
+                        ].join(' · '),
                     ].join('\n'),
                   ),
                   children: [for (final m in members) _publisherTile(ws, m)],
                 ),
               );
             }(),
+        if (ungrouped.isNotEmpty)
+          Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            child: ExpansionTile(
+              initiallyExpanded: resolvedGroups.isEmpty,
+              leading: const CircleAvatar(
+                child: Icon(Icons.group_off_outlined),
+              ),
+              title: Text(
+                'Sem Grupo Definido (${ungrouped.length})',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: const Text(
+                'Toque no publicador para vincular ao Grupo 1 ou outro grupo',
+              ),
+              children: [for (final m in ungrouped) _publisherTile(ws, m)],
+            ),
+          ),
         Card(
           child: ExpansionTile(
-            initiallyExpanded: ws.fsGroups.isEmpty,
+            initiallyExpanded: resolvedGroups.isEmpty,
             leading: const CircleAvatar(child: Icon(Icons.people_outline)),
             title: Text(
               'Publicadores Ativos (${sortedAll.length})',
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             subtitle: const Text(
-              'Toque para ver cartão S-21 e territórios S-13 de campo',
+              'Toque para ver cartão S-21, classificação PE/Nativo e territórios S-13',
             ),
             children: [for (final p in sortedAll) _publisherTile(ws, p)],
           ),
@@ -545,7 +599,9 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
       onTap: () => HourglassPublisherDossierDialog.show(context, ws, p),
       leading: CircleAvatar(
         radius: 16,
-        backgroundColor: (p.isRegularPioneer || p.isSpecialPioneer)
+        backgroundColor: p.isSpecialPioneer
+            ? const Color(0xFF0F766E)
+            : p.isRegularPioneer
             ? const Color(0xFF7C3AED)
             : AppTheme.primaryBlue,
         child: Text(
@@ -553,10 +609,56 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
           style: const TextStyle(color: Colors.white, fontSize: 12),
         ),
       ),
-      title: Text(p.fullName),
+      title: Wrap(
+        spacing: 6,
+        runSpacing: 2,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(p.fullName),
+          if (p.isSpecialPioneer)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F766E).withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: const Color(0xFF0F766E).withValues(alpha: 0.45),
+                ),
+              ),
+              child: const Text(
+                'PE',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF0F766E),
+                ),
+              ),
+            ),
+          if (p.isNativeTicuna)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: const Color(0xFFD97706).withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: const Color(0xFFD97706).withValues(alpha: 0.45),
+                ),
+              ),
+              child: const Text(
+                'Nativo (Ticuna)',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFFB45309),
+                ),
+              ),
+            ),
+        ],
+      ),
       subtitle: Text(
         [
           p.statusPt,
+          if (!p.isBaptized) 'Não batizado',
           if (latest != null)
             'Último (${latest.yearMonthKey}): ${latest.hours.toStringAsFixed(0)}h · ${latest.studies ?? 0} est.',
         ].join(' · '),

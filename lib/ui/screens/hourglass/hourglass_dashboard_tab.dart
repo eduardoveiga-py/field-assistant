@@ -12,7 +12,12 @@ class HourglassDashboardTab extends StatefulWidget {
   final ValueChanged<String?>? onJumpToTerritoriesRegion;
   final VoidCallback? onJumpToReports;
   final VoidCallback? onJumpToAttendance;
-  final ValueChanged<int>? onExportCircuitOverseerPdf;
+  final void Function(
+    int monthsWindow,
+    String? startMonthKey,
+    String? endMonthKey,
+  )?
+  onExportCircuitOverseerPdf;
 
   const HourglassDashboardTab({
     super.key,
@@ -34,6 +39,8 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
   bool _comparisonUseWindow = true;
   bool _chartsNormalized = true;
   int _scWindowMonths = 6;
+  String? _scStartMonthKey;
+  String? _scEndMonthKey;
 
   // Estado individual de recolhimento para evitar poluição visual
   bool _showKpis = true;
@@ -142,7 +149,9 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
     final regionSummaries = ws.buildRegionCoverageSummaries();
 
     final validAtt =
-        ws.attendance.where((a) => a.mwAvg > 0 || a.weAvg > 0).toList()
+        ws.primaryAttendanceRows
+            .where((a) => a.mwAvg > 0 || a.weAvg > 0)
+            .toList()
           ..sort((a, b) => a.month.compareTo(b.month));
     final latestAtt = validAtt.isNotEmpty ? validAtt.last : null;
 
@@ -177,18 +186,23 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
         : (syComparison ?? windowComparison);
     final scSummary = ws.buildCircuitOverseerSummary(
       monthsWindow: _scWindowMonths,
+      startMonthKey: _scStartMonthKey,
+      endMonthKey: _scEndMonthKey,
     );
     final alerts = ws.buildFieldPastoralAlerts();
 
-    final activePubsCount = ws.publishers.where((p) => !p.isInactive).length;
+    final activePubs = ws.publishers.where((p) => !p.isInactive).toList();
+    final activePubsCount = activePubs.length;
+    final specPubsCount = activePubs.where((p) => p.isSpecialPioneer).length;
+    final congPubsCount = activePubsCount - specPubsCount;
     final latestBaseActive =
-        (latestTotal != null && latestTotal.rosterActiveCount > 0)
-        ? latestTotal.rosterActiveCount
+        (latestTotal != null && latestTotal.grandRosterActiveCount > 0)
+        ? latestTotal.grandRosterActiveCount
         : activePubsCount;
     final latestAttBase =
         (latestAtt != null &&
-            (totalsByMonth[latestAtt.month]?.rosterActiveCount ?? 0) > 0)
-        ? totalsByMonth[latestAtt.month]!.rosterActiveCount
+            (totalsByMonth[latestAtt.month]?.grandRosterActiveCount ?? 0) > 0)
+        ? totalsByMonth[latestAtt.month]!.grandRosterActiveCount
         : latestBaseActive;
     final pioneerCount = ws.publishers
         .where(
@@ -293,9 +307,10 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                     icon: Icons.people,
                     color: AppTheme.primaryBlue,
                     title: 'Base Ativa Atual',
-                    value: '$latestBaseActive ativos',
-                    subtitle:
-                        '$pioneerCount pioneiros · ${scSummary.inactivePublishersCount} inat.',
+                    value: '$activePubsCount ativos',
+                    subtitle: specPubsCount > 0
+                        ? '$congPubsCount cong. + $specPubsCount PE · $pioneerCount pion. · ${scSummary.inactivePublishersCount} inat.'
+                        : '$pioneerCount pioneiros · ${scSummary.inactivePublishersCount} inat.',
                     onTap: widget.onJumpToReports,
                   ),
                   _kpiCard(
@@ -349,7 +364,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
           ),
         ],
         const SizedBox(height: 10),
-        _buildCircuitOverseerCard(scSummary, isDark),
+        _buildCircuitOverseerCard(scSummary, ws, isDark),
         if (alerts.isNotEmpty) ...[
           const SizedBox(height: 10),
           _buildAlertsCard(alerts, isDark),
@@ -382,6 +397,10 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
     String fmtPeriodLabel() {
       if (_comparisonUseWindow &&
           cmp.currentServiceYear == cmp.previousServiceYear) {
+        if (cmp.currentPeriodSpanLabel.isNotEmpty &&
+            cmp.previousPeriodSpanLabel.isNotEmpty) {
+          return 'Atual (${cmp.currentPeriodSpanLabel}) vs Anterior (${cmp.previousPeriodSpanLabel})';
+        }
         return 'Últimos ${cmp.comparedMonthsCount} meses vs ${cmp.comparedMonthsCount}m anteriores';
       }
       return 'Comparativo AS ${cmp.currentServiceYear} vs AS ${cmp.previousServiceYear}${cmp.isSameCalendarSpan ? ' (mesmos meses)' : ''}';
@@ -559,7 +578,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
           ),
           const Divider(height: 18),
           Text(
-            'Totais brutos (dependem do nº de publicadores): '
+            'Totais brutos (dependem do nº de publicadores · Cong. ${cmp.avgRosterActiveCurrent.round()}${cmp.avgGrandActiveCurrent > cmp.avgRosterActiveCurrent ? ' + ${(cmp.avgGrandActiveCurrent - cmp.avgRosterActiveCurrent).round()} PE' : ''}): '
             '${cmp.avgHoursCurrent.round()}h vs ${cmp.avgHoursPrevious.round()}h/mês · '
             '${cmp.avgStudiesCurrent.round()} vs ${cmp.avgStudiesPrevious.round()} estudos/mês · '
             'Assist. FS ${cmp.avgWeAttendanceCurrent.round()} vs ${cmp.avgWeAttendancePrevious.round()} pres.',
@@ -572,9 +591,26 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
 
   Widget _buildCircuitOverseerCard(
     HourglassCircuitOverseerSummary sc,
+    HourglassWorkspace ws,
     bool isDark,
   ) {
     final ts = sc.territoryStats;
+    final availMonths = ws.availableMonthKeys;
+    final effStart =
+        (_scStartMonthKey != null && availMonths.contains(_scStartMonthKey))
+        ? _scStartMonthKey
+        : (sc.startMonthKey != null && availMonths.contains(sc.startMonthKey)
+              ? sc.startMonthKey
+              : (availMonths.isNotEmpty ? availMonths.first : null));
+    final effEnd =
+        (_scEndMonthKey != null && availMonths.contains(_scEndMonthKey))
+        ? _scEndMonthKey
+        : (sc.endMonthKey != null && availMonths.contains(sc.endMonthKey)
+              ? sc.endMonthKey
+              : (availMonths.isNotEmpty ? availMonths.last : null));
+    final unworkedPeriodPct = ts.activeCards > 0
+        ? ((sc.unworkedTerritoriesInPeriodCount / ts.activeCards) * 100).round()
+        : 0;
     return _buildCollapsibleSection(
       expanded: _showScVisit,
       onToggle: () => setState(() => _showScVisit = !_showScVisit),
@@ -582,13 +618,16 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
       iconColor: const Color(0xFF1B365D),
       title: 'Relatório Visita do Superintendente (SC)',
       collapsedSummary:
-          '${sc.activePublishersCount} ativos (${sc.eldersCount} anc., ${sc.msCount} SM, ${sc.regularPioneersCount} PR) · S-13 6m: ${(ts.coverage6mRatio * 100).round()}%',
+          '${sc.activePublishersCount} ativos (${sc.congregationActivePublishersCount} cong. + ${sc.specialPioneersCount} PE) · ${sc.periodLabel}',
       headerAction: widget.onExportCircuitOverseerPdf != null
           ? IconButton(
-              tooltip: 'Gerar PDF Visita do SC (${_scWindowMonths}m)',
+              tooltip: 'Gerar PDF Visita do SC (${sc.periodLabel})',
               icon: const Icon(Icons.picture_as_pdf_outlined, size: 19),
-              onPressed: () =>
-                  widget.onExportCircuitOverseerPdf!(_scWindowMonths),
+              onPressed: () => widget.onExportCircuitOverseerPdf!(
+                _scWindowMonths,
+                _scStartMonthKey,
+                _scEndMonthKey,
+              ),
             )
           : null,
       child: Column(
@@ -600,25 +639,94 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const Text(
-                'Janela da Visita:',
+                'Período da Visita:',
                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
               ),
               ChoiceChip(
                 label: const Text('6 meses'),
-                selected: _scWindowMonths == 6,
-                onSelected: (_) => setState(() => _scWindowMonths = 6),
+                selected:
+                    _scStartMonthKey == null &&
+                    _scEndMonthKey == null &&
+                    _scWindowMonths == 6,
+                onSelected: (_) => setState(() {
+                  _scWindowMonths = 6;
+                  _scStartMonthKey = null;
+                  _scEndMonthKey = null;
+                }),
               ),
               ChoiceChip(
                 label: const Text('12 meses'),
-                selected: _scWindowMonths == 12,
-                onSelected: (_) => setState(() => _scWindowMonths = 12),
+                selected:
+                    _scStartMonthKey == null &&
+                    _scEndMonthKey == null &&
+                    _scWindowMonths == 12,
+                onSelected: (_) => setState(() {
+                  _scWindowMonths = 12;
+                  _scStartMonthKey = null;
+                  _scEndMonthKey = null;
+                }),
               ),
+              if (availMonths.isNotEmpty) ...[
+                DropdownButton<String>(
+                  value: effStart,
+                  isDense: true,
+                  hint: const Text('De'),
+                  items: [
+                    for (final m in availMonths)
+                      DropdownMenuItem(
+                        value: m,
+                        child: Text(
+                          'De: $m',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v == null) return;
+                    setState(() {
+                      _scStartMonthKey = v;
+                      if (_scEndMonthKey != null &&
+                          v.compareTo(_scEndMonthKey!) > 0) {
+                        _scEndMonthKey = v;
+                      }
+                    });
+                  },
+                ),
+                DropdownButton<String>(
+                  value: effEnd,
+                  isDense: true,
+                  hint: const Text('Até'),
+                  items: [
+                    for (final m in availMonths)
+                      DropdownMenuItem(
+                        value: m,
+                        child: Text(
+                          'Até: $m',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v == null) return;
+                    setState(() {
+                      _scEndMonthKey = v;
+                      if (_scStartMonthKey != null &&
+                          v.compareTo(_scStartMonthKey!) < 0) {
+                        _scStartMonthKey = v;
+                      }
+                    });
+                  },
+                ),
+              ],
               if (widget.onExportCircuitOverseerPdf != null)
                 FilledButton.tonalIcon(
                   icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                  label: Text('PDF Visita SC (${_scWindowMonths}m)'),
-                  onPressed: () =>
-                      widget.onExportCircuitOverseerPdf!(_scWindowMonths),
+                  label: const Text('PDF Visita SC'),
+                  onPressed: () => widget.onExportCircuitOverseerPdf!(
+                    _scWindowMonths,
+                    _scStartMonthKey,
+                    _scEndMonthKey,
+                  ),
                 ),
             ],
           ),
@@ -630,19 +738,27 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
               Chip(
                 visualDensity: VisualDensity.compact,
                 label: Text(
-                  'Rol: ${sc.activePublishersCount} ativos (${sc.baptizedCount} bat. / ${sc.unbaptizedCount} não bat.) · ${sc.inactivePublishersCount} inat.',
+                  sc.specialPioneersCount > 0
+                      ? 'Rol: ${sc.activePublishersCount} ativos (${sc.congregationActivePublishersCount} cong. + ${sc.specialPioneersCount} PE · ${sc.baptizedCount} bat. / ${sc.unbaptizedCount} não bat.) · ${sc.inactivePublishersCount} inat.'
+                      : 'Rol: ${sc.activePublishersCount} ativos (${sc.baptizedCount} bat. / ${sc.unbaptizedCount} não bat.) · ${sc.inactivePublishersCount} inat.',
                 ),
               ),
               Chip(
                 visualDensity: VisualDensity.compact,
                 label: Text(
-                  'Designados: ${sc.eldersCount} Anciãos · ${sc.msCount} SM · ${sc.regularPioneersCount} PR',
+                  'Nativos (Ticunas): ${sc.nativeTotalCount} total (${sc.nativeBaptizedCount} bat. / ${sc.nativeUnbaptizedCount} não bat.)',
                 ),
               ),
               Chip(
                 visualDensity: VisualDensity.compact,
                 label: Text(
-                  'Dirigem estudo (${sc.latestMonthKey ?? '-'}): ${(sc.pctPublishersWithStudyLatest * 100).round()}% dos relat.',
+                  'Designados: ${sc.eldersCount} Anciãos · ${sc.msCount} SM · ${sc.regularPioneersCount} PR · ${sc.specialPioneersCount} PE',
+                ),
+              ),
+              Chip(
+                visualDensity: VisualDensity.compact,
+                label: Text(
+                  'Dirigem estudos bíblicos (${sc.latestMonthKey ?? '-'}): ${(sc.pctPublishersWithStudyLatest * 100).round()}% dos relat.',
                 ),
               ),
             ],
@@ -660,10 +776,17 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'S-13 Territórios (Indicadores do Hourglass PDF + Cobertura)',
+                  'S-13 Territórios (Indicadores do Hourglass PDF + Cobertura no Período)',
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 4),
+                Text(
+                  'No período (${sc.startMonthKey ?? '-'} a ${sc.endMonthKey ?? '-'}): ${sc.unworkedTerritoriesInPeriodCount} de ${ts.activeCards} cartões NÃO trabalhados ($unworkedPeriodPct%)',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 Text(
                   'Trabalhados: 3m=${ts.completed3mCount} · 6m=${ts.completed6mCount} (${(ts.coverage6mRatio * 100).round()}%) · 12m=${ts.completed12mCount} (${(ts.coverage12mRatio * 100).round()}%)',
                   style: const TextStyle(fontSize: 12),
@@ -706,7 +829,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                       ),
                     ),
                     Text(
-                      '${g.activeMembers} atv · ${g.regularPioneersCount} PR · ${(g.latestReportingRate * 100).round()}% S-1 · ${g.latestStudiesPerMember.toStringAsFixed(1)} est/pub',
+                      '${g.activeMembers} atv · ${g.regularPioneersCount} PR${g.specialPioneersCount > 0 ? ' · ${g.specialPioneersCount} PE' : ''}${g.nativeMembersCount > 0 ? ' · ${g.nativeMembersCount} Nat.' : ''} · ${(g.latestReportingRate * 100).round()}% S-1 · ${g.latestStudiesPerMember.toStringAsFixed(1)} est/pub',
                       style: const TextStyle(fontSize: 11.5),
                     ),
                   ],
@@ -1201,7 +1324,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                       children: [
                         Expanded(
                           child: Text(
-                            p.publisher.shortDisplayName,
+                            '${p.publisher.shortDisplayName}${p.publisher.isSpecialPioneer ? ' (PE)' : ''}',
                             style: const TextStyle(fontWeight: FontWeight.w600),
                             overflow: TextOverflow.ellipsis,
                           ),

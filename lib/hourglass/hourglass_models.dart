@@ -102,6 +102,23 @@ class HourglassCongregation {
   }
 }
 
+int? _hgParseNullableInt(dynamic value) {
+  if (value == null) return null;
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return null;
+    return int.tryParse(trimmed) ?? double.tryParse(trimmed)?.toInt();
+  }
+  if (value is Map) {
+    return _hgParseNullableInt(
+      value['id'] ?? value['user_id'] ?? value['value'],
+    );
+  }
+  return null;
+}
+
 class HourglassPublisher {
   final int id;
   final String firstname;
@@ -178,7 +195,13 @@ class HourglassPublisher {
       cellphone: json['cellphone']?.toString() ?? '',
       homephone: json['homephone']?.toString() ?? '',
       otherphone: json['otherphone']?.toString() ?? '',
-      groupId: (json['group_id'] as num?)?.toInt(),
+      groupId: _hgParseNullableInt(
+        json['group_id'] ??
+            json['groupId'] ??
+            json['fs_group_id'] ??
+            json['fsGroupId'] ??
+            json['group'],
+      ),
       addressId: (json['address_id'] as num?)?.toInt(),
       familyId: (json['family_id'] as num?)?.toInt(),
       status: json['status']?.toString() ?? '',
@@ -246,19 +269,104 @@ class HourglassPublisher {
 
   bool get isElder => (appt ?? '').toLowerCase() == 'elder';
   bool get isMs => (appt ?? '').toLowerCase() == 'ms';
-  bool get isRegularPioneer => status.toLowerCase().contains('regular pioneer');
-  bool get isSpecialPioneer => status.toLowerCase().contains('special pioneer');
-  bool get isContinuousAuxPioneer =>
-      status.toLowerCase().contains('auxiliary pioneer');
-  bool get isBaptized =>
-      !status.toLowerCase().contains('unbaptized') && status.trim().isNotEmpty;
+
+  bool get hasLocalSpecialOverride => raw['fa_special_pioneer'] == true;
+
+  bool get isSpecialPioneer {
+    final override = raw['fa_special_pioneer'];
+    if (override is bool) return override;
+    final lower = status.toLowerCase();
+    if (lower.contains('special') || lower.contains('especial')) return true;
+    return tags.any((t) {
+      final tl = t.toLowerCase();
+      return tl.contains('pioneiro especial') || tl.contains('special pioneer');
+    });
+  }
+
+  bool get isRegularPioneer {
+    if (isSpecialPioneer) return false;
+    final lower = status.toLowerCase();
+    return lower.contains('regular pioneer') ||
+        lower.contains('pioneiro regular');
+  }
+
+  bool get isContinuousAuxPioneer {
+    if (isSpecialPioneer || isRegularPioneer) return false;
+    final lower = status.toLowerCase();
+    return lower.contains('auxiliary pioneer') ||
+        lower.contains('pioneiro auxiliar');
+  }
+
+  bool get isNativeTicuna {
+    final override = raw['fa_native_ticuna'];
+    if (override is bool) return override;
+    if (raw['native'] == true || raw['ticuna'] == true) return true;
+    if (tags.any((t) {
+      final tl = t.toLowerCase();
+      return tl.contains('nativ') || tl.contains('ticuna');
+    })) {
+      return true;
+    }
+    return comments.toLowerCase().contains('ticuna');
+  }
+
+  bool get isBaptized {
+    final lower = status.toLowerCase().trim();
+    if (lower.isEmpty) return false;
+    return !lower.contains('unbaptized') &&
+        !lower.contains('não batiz') &&
+        !lower.contains('nao batiz');
+  }
+
   bool get isInactive => status.toLowerCase().contains('inactive');
 
+  HourglassPublisher copyWith({
+    int? groupId,
+    bool clearGroupId = false,
+    String? status,
+    double? rpQuota,
+    bool? isSpecialPioneerOverride,
+    bool? isNativeTicunaOverride,
+  }) {
+    final nextRaw = Map<String, dynamic>.from(raw);
+    if (isSpecialPioneerOverride != null) {
+      nextRaw['fa_special_pioneer'] = isSpecialPioneerOverride;
+    }
+    if (isNativeTicunaOverride != null) {
+      nextRaw['fa_native_ticuna'] = isNativeTicunaOverride;
+    }
+    return HourglassPublisher(
+      id: id,
+      firstname: firstname,
+      lastname: lastname,
+      middlename: middlename,
+      sex: sex,
+      birth: birth,
+      baptism: baptism,
+      pioneerId: pioneerId,
+      appt: appt,
+      email: email,
+      cellphone: cellphone,
+      homephone: homephone,
+      otherphone: otherphone,
+      groupId: clearGroupId ? null : (groupId ?? this.groupId),
+      addressId: addressId,
+      familyId: familyId,
+      status: status ?? this.status,
+      firstMonth: firstMonth,
+      comments: comments,
+      rpQuota: rpQuota ?? this.rpQuota,
+      tags: tags,
+      emergencyContacts: emergencyContacts,
+      raw: nextRaw,
+    );
+  }
+
   String get statusPt {
+    if (isSpecialPioneer) return 'Pioneiro Especial';
+    if (isRegularPioneer) return 'Pioneiro Regular';
+    if (isContinuousAuxPioneer) return 'Pioneiro Auxiliar Contínuo';
     final s = status.toLowerCase();
-    if (s.contains('special pioneer')) return 'Pioneiro Especial';
-    if (s.contains('regular pioneer')) return 'Pioneiro Regular';
-    if (s.contains('auxiliary pioneer')) return 'Pioneiro Auxiliar Contínuo';
     if (s.contains('unbaptized')) return 'Publicador Não Batizado';
     if (s.contains('inactive')) return 'Inativo';
     if (s.contains('baptized')) return 'Publicador Batizado';
@@ -342,6 +450,7 @@ class HourglassFsGroup {
   final int? overseerId;
   final int? assistantId;
   final String notes;
+  final List<int> memberIds;
   final Map<String, dynamic> raw;
 
   const HourglassFsGroup({
@@ -350,16 +459,44 @@ class HourglassFsGroup {
     this.overseerId,
     this.assistantId,
     this.notes = '',
+    this.memberIds = const [],
     this.raw = const {},
   });
 
   factory HourglassFsGroup.fromJson(Map<String, dynamic> json) {
+    final rawMembers =
+        json['members'] ??
+        json['publishers'] ??
+        json['users'] ??
+        json['memberIds'];
+    final memberIds = <int>[];
+    if (rawMembers is List) {
+      for (final m in rawMembers) {
+        final pid = _hgParseNullableInt(m);
+        if (pid != null && pid > 0) memberIds.add(pid);
+      }
+    }
+    final parsedId =
+        _hgParseNullableInt(
+          json['id'] ?? json['group_id'] ?? json['groupId'] ?? json['number'],
+        ) ??
+        0;
+    final parsedName =
+        (json['name'] ?? json['title'] ?? json['label'])?.toString().trim() ??
+        '';
     return HourglassFsGroup(
-      id: (json['id'] as num?)?.toInt() ?? 0,
-      name: json['name']?.toString() ?? '',
-      overseerId: (json['overseer_id'] as num?)?.toInt(),
-      assistantId: (json['assistant_id'] as num?)?.toInt(),
+      id: parsedId,
+      name: parsedName.isNotEmpty
+          ? parsedName
+          : (parsedId > 0 ? 'Grupo $parsedId' : ''),
+      overseerId: _hgParseNullableInt(
+        json['overseer_id'] ?? json['overseerId'] ?? json['overseer'],
+      ),
+      assistantId: _hgParseNullableInt(
+        json['assistant_id'] ?? json['assistantId'] ?? json['assistant'],
+      ),
       notes: json['notes']?.toString() ?? '',
+      memberIds: memberIds,
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -371,6 +508,76 @@ class HourglassFsGroup {
     out['overseer_id'] = overseerId;
     out['assistant_id'] = assistantId;
     if (notes.isNotEmpty) out['notes'] = notes;
+    return out;
+  }
+}
+
+/// Detalhamento de participação na assistência (Nativos, Zoom, WhatsApp) por reunião (MS / FS).
+class HourglassAttendanceChannels {
+  final int? mwNativos;
+  final int? weNativos;
+  final int? mwZoomTotal;
+  final int? weZoomTotal;
+  final int? mwZoomNativos;
+  final int? weZoomNativos;
+  final int? mwWhatsappTotal;
+  final int? weWhatsappTotal;
+  final int? mwWhatsappNativos;
+  final int? weWhatsappNativos;
+
+  const HourglassAttendanceChannels({
+    this.mwNativos,
+    this.weNativos,
+    this.mwZoomTotal,
+    this.weZoomTotal,
+    this.mwZoomNativos,
+    this.weZoomNativos,
+    this.mwWhatsappTotal,
+    this.weWhatsappTotal,
+    this.mwWhatsappNativos,
+    this.weWhatsappNativos,
+  });
+
+  bool get hasAnyData =>
+      mwNativos != null ||
+      weNativos != null ||
+      mwZoomTotal != null ||
+      weZoomTotal != null ||
+      mwZoomNativos != null ||
+      weZoomNativos != null ||
+      mwWhatsappTotal != null ||
+      weWhatsappTotal != null ||
+      mwWhatsappNativos != null ||
+      weWhatsappNativos != null;
+
+  factory HourglassAttendanceChannels.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const HourglassAttendanceChannels();
+    return HourglassAttendanceChannels(
+      mwNativos: _hgParseNullableInt(json['mwNativos']),
+      weNativos: _hgParseNullableInt(json['weNativos']),
+      mwZoomTotal: _hgParseNullableInt(json['mwZoomTotal']),
+      weZoomTotal: _hgParseNullableInt(json['weZoomTotal']),
+      mwZoomNativos: _hgParseNullableInt(json['mwZoomNativos']),
+      weZoomNativos: _hgParseNullableInt(json['weZoomNativos']),
+      mwWhatsappTotal: _hgParseNullableInt(json['mwWhatsappTotal']),
+      weWhatsappTotal: _hgParseNullableInt(json['weWhatsappTotal']),
+      mwWhatsappNativos: _hgParseNullableInt(json['mwWhatsappNativos']),
+      weWhatsappNativos: _hgParseNullableInt(json['weWhatsappNativos']),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final out = <String, dynamic>{};
+    if (mwNativos != null) out['mwNativos'] = mwNativos;
+    if (weNativos != null) out['weNativos'] = weNativos;
+    if (mwZoomTotal != null) out['mwZoomTotal'] = mwZoomTotal;
+    if (weZoomTotal != null) out['weZoomTotal'] = weZoomTotal;
+    if (mwZoomNativos != null) out['mwZoomNativos'] = mwZoomNativos;
+    if (weZoomNativos != null) out['weZoomNativos'] = weZoomNativos;
+    if (mwWhatsappTotal != null) out['mwWhatsappTotal'] = mwWhatsappTotal;
+    if (weWhatsappTotal != null) out['weWhatsappTotal'] = weWhatsappTotal;
+    if (mwWhatsappNativos != null) out['mwWhatsappNativos'] = mwWhatsappNativos;
+    if (weWhatsappNativos != null) out['weWhatsappNativos'] = weWhatsappNativos;
     return out;
   }
 }
@@ -402,25 +609,58 @@ class HourglassAttendanceRow {
     this.raw = const {},
   });
 
+  HourglassAttendanceChannels get channels {
+    final sub = raw['fa_channels'];
+    if (sub is Map) {
+      return HourglassAttendanceChannels.fromJson(
+        Map<String, dynamic>.from(sub),
+      );
+    }
+    return const HourglassAttendanceChannels();
+  }
+
+  HourglassAttendanceRow copyWithChannels(
+    HourglassAttendanceChannels nextChannels,
+  ) {
+    final nextRaw = Map<String, dynamic>.from(raw);
+    if (nextChannels.hasAnyData) {
+      nextRaw['fa_channels'] = nextChannels.toJson();
+    } else {
+      nextRaw.remove('fa_channels');
+    }
+    return HourglassAttendanceRow(
+      month: month,
+      attendanceGroupId: attendanceGroupId,
+      mwWeeks: mwWeeks,
+      weWeeks: weWeeks,
+      mwAvg: mwAvg,
+      mwCount: mwCount,
+      mwTotal: mwTotal,
+      weAvg: weAvg,
+      weCount: weCount,
+      weTotal: weTotal,
+      raw: nextRaw,
+    );
+  }
+
   factory HourglassAttendanceRow.fromJson(Map<String, dynamic> json) {
     int? parseWeek(dynamic v) {
-      if (v == null) return null;
-      final parsed = (v as num?)?.toInt();
+      final parsed = _hgParseNullableInt(v);
       if (parsed == null || parsed <= 0) return null;
       return parsed;
     }
 
     return HourglassAttendanceRow(
       month: json['month']?.toString() ?? '',
-      attendanceGroupId: (json['attendanceGroupId'] as num?)?.toInt() ?? 0,
+      attendanceGroupId: _hgParseNullableInt(json['attendanceGroupId']) ?? 0,
       mwWeeks: [for (var i = 1; i <= 5; i++) parseWeek(json['mw$i'])],
       weWeeks: [for (var i = 1; i <= 5; i++) parseWeek(json['we$i'])],
       mwAvg: (json['mwAvg'] as num?)?.toDouble() ?? 0,
-      mwCount: (json['mwCount'] as num?)?.toInt() ?? 0,
-      mwTotal: (json['mwTotal'] as num?)?.toInt() ?? 0,
+      mwCount: _hgParseNullableInt(json['mwCount']) ?? 0,
+      mwTotal: _hgParseNullableInt(json['mwTotal']) ?? 0,
       weAvg: (json['weAvg'] as num?)?.toDouble() ?? 0,
-      weCount: (json['weCount'] as num?)?.toInt() ?? 0,
-      weTotal: (json['weTotal'] as num?)?.toInt() ?? 0,
+      weCount: _hgParseNullableInt(json['weCount']) ?? 0,
+      weTotal: _hgParseNullableInt(json['weTotal']) ?? 0,
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -431,6 +671,7 @@ class HourglassAttendanceRow {
     int attendanceGroupId = 0,
     required List<int?> midweekWeeks,
     required List<int?> weekendWeeks,
+    HourglassAttendanceChannels? channels,
     Map<String, dynamic> raw = const {},
   }) {
     List<int?> normalize(List<int?> src) => [
@@ -445,6 +686,14 @@ class HourglassAttendanceRow {
     final weVals = we.whereType<int>().toList();
     final mwTot = mwVals.fold<int>(0, (s, v) => s + v);
     final weTot = weVals.fold<int>(0, (s, v) => s + v);
+    final nextRaw = Map<String, dynamic>.from(raw);
+    if (channels != null) {
+      if (channels.hasAnyData) {
+        nextRaw['fa_channels'] = channels.toJson();
+      } else {
+        nextRaw.remove('fa_channels');
+      }
+    }
 
     return HourglassAttendanceRow(
       month: month,
@@ -457,7 +706,7 @@ class HourglassAttendanceRow {
       weCount: weVals.length,
       weTotal: weTot,
       weAvg: weVals.isEmpty ? 0.0 : (weTot / weVals.length).roundToDouble(),
-      raw: raw,
+      raw: nextRaw,
     );
   }
 
@@ -540,15 +789,23 @@ class HourglassReport {
     } else if (rawUser is Map) {
       parsedUserId = (rawUser['id'] as num?)?.toInt() ?? 0;
     } else {
-      parsedUserId = (json['user_id'] as num?)?.toInt() ?? 0;
+      parsedUserId =
+          _hgParseNullableInt(
+            json['user_id'] ?? json['userid'] ?? json['userId'],
+          ) ??
+          0;
     }
+
+    final parsedMinutes =
+        _hgParseNullableInt(json['minutes']) ??
+        (((json['hours'] as num?)?.toDouble() ?? 0.0) * 60).round();
 
     return HourglassReport(
       id: (json['id'] as num?)?.toInt() ?? 0,
       userId: parsedUserId,
       month: (json['month'] as num?)?.toInt() ?? 1,
       year: (json['year'] as num?)?.toInt() ?? DateTime.now().year,
-      minutes: (json['minutes'] as num?)?.toInt() ?? 0,
+      minutes: parsedMinutes,
       creditHours: (json['credithours'] as num?)?.toDouble(),
       studies: (json['studies'] as num?)?.toInt(),
       placements: (json['placements'] as num?)?.toInt(),
@@ -693,6 +950,7 @@ class HourglassMonthlyTotal {
   final HourglassMonthlyTierStat pub;
   final HourglassMonthlyTierStat aux;
   final HourglassMonthlyTierStat reg;
+  final HourglassMonthlyTierStat spec;
   final Map<String, dynamic> raw;
 
   const HourglassMonthlyTotal({
@@ -700,10 +958,13 @@ class HourglassMonthlyTotal {
     this.pub = const HourglassMonthlyTierStat(),
     this.aux = const HourglassMonthlyTierStat(),
     this.reg = const HourglassMonthlyTierStat(),
+    this.spec = const HourglassMonthlyTierStat(),
     this.raw = const {},
   });
 
   factory HourglassMonthlyTotal.fromJson(Map<String, dynamic> json) {
+    final specRaw =
+        json['spec'] ?? json['special'] ?? json['specialPioneer'] ?? json['sp'];
     return HourglassMonthlyTotal(
       month: json['month']?.toString() ?? '',
       pub: HourglassMonthlyTierStat.fromJson(
@@ -721,6 +982,9 @@ class HourglassMonthlyTotal {
             ? Map<String, dynamic>.from(json['reg'] as Map)
             : null,
       ),
+      spec: HourglassMonthlyTierStat.fromJson(
+        specRaw is Map ? Map<String, dynamic>.from(specRaw) : null,
+      ),
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -731,36 +995,65 @@ class HourglassMonthlyTotal {
     out['pub'] = pub.toJson();
     out['aux'] = aux.toJson();
     out['reg'] = reg.toJson();
+    if (spec.count > 0 || spec.hours > 0 || out.containsKey('spec')) {
+      out['spec'] = spec.toJson();
+    }
     return out;
   }
 
-  int get totalStudies => pub.studies + aux.studies + reg.studies;
-  double get totalHours => pub.hours + aux.hours + reg.hours;
-  int get totalReportedCount => pub.count + aux.count + reg.count;
-  int get totalLateReports =>
-      pub.lateReports + aux.lateReports + reg.lateReports;
+  // Subtotais da Congregação (S-1 enviado ao Escritório — exclui Pioneiros Especiais)
+  int get congregationStudies => pub.studies + aux.studies + reg.studies;
+  double get congregationHours => pub.hours + aux.hours + reg.hours;
+  int get congregationReportedCount => pub.count + aux.count + reg.count;
 
-  /// Base de publicadores ativos registrada no mês (usa o maior entre `active` e `totalReportedCount`).
+  // Pioneiros Especiais (relatório próprio à filial, exibido separado + soma no Total Geral)
+  int get specialStudies => spec.studies;
+  double get specialHours => spec.hours;
+  int get specialReportedCount => spec.count;
+  double get avgHoursPerSpecialPioneer =>
+      spec.count > 0 ? spec.hours / spec.count : 0.0;
+
+  // Total Geral local (Congregação + Pioneiros Especiais)
+  int get grandTotalStudies => congregationStudies + spec.studies;
+  double get grandTotalHours => congregationHours + spec.hours;
+  int get grandTotalReportedCount => congregationReportedCount + spec.count;
+
+  int get totalStudies => congregationStudies;
+  double get totalHours => congregationHours;
+  int get totalReportedCount => congregationReportedCount;
+  int get totalLateReports =>
+      pub.lateReports + aux.lateReports + reg.lateReports + spec.lateReports;
+
+  /// Base ativa da congregação (sem duplicar quando `pub.active` já contém todo o rol S-1).
   int get rosterActiveCount {
+    if (pub.active > 0 && aux.active == 0 && reg.active == 0) {
+      return math.max(pub.active, congregationReportedCount);
+    }
     final activeSum = pub.active + aux.active + reg.active;
     return activeSum > 0
-        ? math.max(activeSum, totalReportedCount)
-        : totalReportedCount;
+        ? math.max(activeSum, congregationReportedCount)
+        : congregationReportedCount;
   }
 
-  double get studiesPerReporter =>
-      totalReportedCount > 0 ? totalStudies / totalReportedCount : 0.0;
+  int get grandRosterActiveCount {
+    final spBase = spec.active > 0 ? spec.active : spec.count;
+    return math.max(rosterActiveCount + spBase, grandTotalReportedCount);
+  }
+
+  double get studiesPerReporter => congregationReportedCount > 0
+      ? congregationStudies / congregationReportedCount
+      : 0.0;
   double get studiesPerActive =>
-      rosterActiveCount > 0 ? totalStudies / rosterActiveCount : 0.0;
+      rosterActiveCount > 0 ? congregationStudies / rosterActiveCount : 0.0;
   double get avgHoursPerRegPioneer =>
       reg.count > 0 ? reg.hours / reg.count : 0.0;
   double get avgHoursPerAuxPioneer =>
       aux.count > 0 ? aux.hours / aux.count : 0.0;
   double get reportingParticipationRate => rosterActiveCount > 0
-      ? (totalReportedCount / rosterActiveCount).clamp(0.0, 1.0)
+      ? (congregationReportedCount / rosterActiveCount).clamp(0.0, 1.0)
       : 0.0;
-  double get pioneerShareRate => totalReportedCount > 0
-      ? ((aux.count + reg.count) / totalReportedCount).clamp(0.0, 1.0)
+  double get pioneerShareRate => congregationReportedCount > 0
+      ? ((aux.count + reg.count) / congregationReportedCount).clamp(0.0, 1.0)
       : 0.0;
   double get onTimeReportRate => totalReportedCount > 0
       ? ((totalReportedCount - totalLateReports) / totalReportedCount).clamp(
@@ -1810,14 +2103,24 @@ class HourglassServiceYearComparison {
   final int currentMonthsCount;
   final int previousMonthsCount;
   final bool isSameCalendarSpan;
+  final String currentPeriodSpanLabel;
+  final String previousPeriodSpanLabel;
   final double avgActivePubsCurrent;
   final double avgActivePubsPrevious;
   final double avgRosterActiveCurrent;
   final double avgRosterActivePrevious;
+  final double avgGrandActiveCurrent;
+  final double avgGrandActivePrevious;
   final double avgHoursCurrent;
   final double avgHoursPrevious;
   final double avgStudiesCurrent;
   final double avgStudiesPrevious;
+  final double avgSpecialCountCurrent;
+  final double avgSpecialCountPrevious;
+  final double avgSpecialHoursCurrent;
+  final double avgSpecialHoursPrevious;
+  final double avgSpecialStudiesCurrent;
+  final double avgSpecialStudiesPrevious;
   final double avgMwAttendanceCurrent;
   final double avgMwAttendancePrevious;
   final double avgWeAttendanceCurrent;
@@ -1850,14 +2153,24 @@ class HourglassServiceYearComparison {
     this.currentMonthsCount = 0,
     this.previousMonthsCount = 0,
     this.isSameCalendarSpan = false,
+    this.currentPeriodSpanLabel = '',
+    this.previousPeriodSpanLabel = '',
     required this.avgActivePubsCurrent,
     required this.avgActivePubsPrevious,
     this.avgRosterActiveCurrent = 0,
     this.avgRosterActivePrevious = 0,
+    this.avgGrandActiveCurrent = 0,
+    this.avgGrandActivePrevious = 0,
     required this.avgHoursCurrent,
     required this.avgHoursPrevious,
     required this.avgStudiesCurrent,
     required this.avgStudiesPrevious,
+    this.avgSpecialCountCurrent = 0,
+    this.avgSpecialCountPrevious = 0,
+    this.avgSpecialHoursCurrent = 0,
+    this.avgSpecialHoursPrevious = 0,
+    this.avgSpecialStudiesCurrent = 0,
+    this.avgSpecialStudiesPrevious = 0,
     required this.avgMwAttendanceCurrent,
     required this.avgMwAttendancePrevious,
     required this.avgWeAttendanceCurrent,
@@ -1882,9 +2195,20 @@ class HourglassServiceYearComparison {
     this.onTimeRatePrevious = 1,
   });
 
-  double? get headcountDeltaPct => avgActivePubsPrevious > 0
-      ? (avgActivePubsCurrent - avgActivePubsPrevious) / avgActivePubsPrevious
-      : null;
+  double? get headcountDeltaPct {
+    final prevBase = avgGrandActivePrevious > 0
+        ? avgGrandActivePrevious
+        : (avgRosterActivePrevious > 0
+              ? avgRosterActivePrevious
+              : avgActivePubsPrevious);
+    final curBase = avgGrandActiveCurrent > 0
+        ? avgGrandActiveCurrent
+        : (avgRosterActiveCurrent > 0
+              ? avgRosterActiveCurrent
+              : avgActivePubsCurrent);
+    if (prevBase <= 0) return null;
+    return (curBase - prevBase) / prevBase;
+  }
 
   bool get hasSignificantHeadcountShift =>
       headcountDeltaPct != null && headcountDeltaPct!.abs() >= 0.15;
@@ -1980,6 +2304,8 @@ class HourglassGroupHealthSummary {
   final int activeMembers;
   final int inactiveMembers;
   final int regularPioneersCount;
+  final int specialPioneersCount;
+  final int nativeMembersCount;
   final int baptizedCount;
   final int unbaptizedCount;
   final String? latestMonthKey;
@@ -1996,6 +2322,8 @@ class HourglassGroupHealthSummary {
     required this.activeMembers,
     required this.inactiveMembers,
     required this.regularPioneersCount,
+    this.specialPioneersCount = 0,
+    this.nativeMembersCount = 0,
     required this.baptizedCount,
     required this.unbaptizedCount,
     this.latestMonthKey,
@@ -2009,12 +2337,18 @@ class HourglassGroupHealthSummary {
 class HourglassCircuitOverseerSummary {
   final int monthsWindow;
   final String periodLabel;
+  final String? startMonthKey;
+  final String? endMonthKey;
   final DateTime generatedAt;
   final int totalRosterCount;
   final int activePublishersCount;
+  final int congregationActivePublishersCount;
   final int inactivePublishersCount;
   final int baptizedCount;
   final int unbaptizedCount;
+  final int nativeTotalCount;
+  final int nativeBaptizedCount;
+  final int nativeUnbaptizedCount;
   final int eldersCount;
   final int msCount;
   final int regularPioneersCount;
@@ -2022,6 +2356,8 @@ class HourglassCircuitOverseerSummary {
   final int continuousAuxCount;
   final String? latestMonthKey;
   final double pctPublishersWithStudyLatest;
+  final int unworkedTerritoriesInPeriodCount;
+  final double unworkedTerritoriesInPeriodPct;
   final List<HourglassPublisher> missingLatestMonthPubs;
   final List<HourglassPublisher> inactivePublishersList;
   final HourglassServiceYearComparison? windowComparison;
@@ -2037,12 +2373,18 @@ class HourglassCircuitOverseerSummary {
   const HourglassCircuitOverseerSummary({
     required this.monthsWindow,
     required this.periodLabel,
+    this.startMonthKey,
+    this.endMonthKey,
     required this.generatedAt,
     required this.totalRosterCount,
     required this.activePublishersCount,
+    this.congregationActivePublishersCount = 0,
     required this.inactivePublishersCount,
     required this.baptizedCount,
     required this.unbaptizedCount,
+    this.nativeTotalCount = 0,
+    this.nativeBaptizedCount = 0,
+    this.nativeUnbaptizedCount = 0,
     required this.eldersCount,
     required this.msCount,
     required this.regularPioneersCount,
@@ -2050,6 +2392,8 @@ class HourglassCircuitOverseerSummary {
     required this.continuousAuxCount,
     this.latestMonthKey,
     required this.pctPublishersWithStudyLatest,
+    this.unworkedTerritoriesInPeriodCount = 0,
+    this.unworkedTerritoriesInPeriodPct = 0,
     this.missingLatestMonthPubs = const [],
     this.inactivePublishersList = const [],
     this.windowComparison,
@@ -2604,10 +2948,13 @@ class HourglassWorkspace {
         0,
         (sum, r) => sum + (r.studies ?? 0),
       );
-      final expected = (monthsElapsedInSy * ((p.rpQuota ?? 600.0) / 12.0));
+      final quota = p.rpQuota ?? (p.isSpecialPioneer ? 1200.0 : 600.0);
+      final expected = (monthsElapsedInSy * (quota / 12.0));
       pacing.add(
         HourglassPioneerPacing(
-          publisher: p,
+          publisher: p.rpQuota == null && p.isSpecialPioneer
+              ? p.copyWith(rpQuota: quota)
+              : p,
           serviceYear: serviceYear,
           monthsReported: syReports.length,
           monthsElapsedInSy: monthsElapsedInSy,
@@ -2842,23 +3189,207 @@ class HourglassWorkspace {
     return out;
   }
 
-  /// Totais mensais efetivos (usa `monthlyTotals` e sintetiza meses presentes apenas em `reports`).
+  /// Retorna todos os meses distintos (`YYYY-MM`) presentes em totais, S-21 ou assistência.
+  List<String> get availableMonthKeys {
+    final keys = <String>{
+      for (final m in effectiveMonthlyTotals)
+        if (m.month.trim().isNotEmpty) m.month.trim(),
+      for (final r in reports) r.yearMonthKey,
+      for (final a in primaryAttendanceRows)
+        if (a.month.trim().isNotEmpty) a.month.trim(),
+    }.toList()..sort();
+    return keys;
+  }
+
+  /// Retorna a série principal de assistência (1 linha por mês, priorizando `attendanceGroupId == 0`)
+  /// para evitar que subgrupos (Zoom/Sala B) distorçam médias, picos ou gráficos.
+  List<HourglassAttendanceRow> get primaryAttendanceRows {
+    final byMonth = <String, List<HourglassAttendanceRow>>{};
+    for (final row in attendance) {
+      if (row.month.trim().isEmpty) continue;
+      if (row.mwAvg <= 0 &&
+          row.weAvg <= 0 &&
+          !row.hasWeeklyBreakdown &&
+          !row.channels.hasAnyData) {
+        continue;
+      }
+      byMonth.putIfAbsent(row.month, () => []).add(row);
+    }
+    final out = <HourglassAttendanceRow>[];
+    for (final entry in byMonth.entries) {
+      final rows = entry.value;
+      HourglassAttendanceRow? best = rows
+          .where((r) => r.attendanceGroupId == 0)
+          .firstOrNull;
+      if (best == null) {
+        rows.sort((a, b) => b.weAvg.compareTo(a.weAvg));
+        best = rows.first;
+      }
+      out.add(best);
+    }
+    out.sort((a, b) => a.month.compareTo(b.month));
+    return out;
+  }
+
+  /// Resolve todos os Grupos de Serviço de Campo ordenados naturalmente (Grupo 1 primeiro),
+  /// sintetizando automaticamente grupos referenciados por publicadores caso falte no `fsGroups`.
+  List<HourglassFsGroup> get resolvedFsGroups {
+    final byId = <int, HourglassFsGroup>{};
+    for (final g in fsGroups) {
+      if (byId.containsKey(g.id)) {
+        final prev = byId[g.id]!;
+        if (g.name.length > prev.name.length ||
+            (prev.overseerId == null && g.overseerId != null)) {
+          byId[g.id] = g;
+        }
+      } else {
+        byId[g.id] = g;
+      }
+    }
+    for (final p in publishers) {
+      final gid = p.groupId;
+      if (gid != null && !byId.containsKey(gid)) {
+        byId[gid] = HourglassFsGroup(id: gid, name: 'Grupo $gid');
+      }
+    }
+    final list = byId.values.toList()
+      ..sort((a, b) {
+        final na = a.name.trim().isNotEmpty ? a.name : 'Grupo ${a.id}';
+        final nb = b.name.trim().isNotEmpty ? b.name : 'Grupo ${b.id}';
+        final cmp = compareNaturalTerritoryNumber(na, nb);
+        return cmp != 0 ? cmp : a.id.compareTo(b.id);
+      });
+    return list;
+  }
+
+  /// Membros de um grupo de trabalho (considerando `p.groupId == g.id` ou `g.memberIds`).
+  List<HourglassPublisher> membersOfGroup(HourglassFsGroup group) {
+    final memberSet = group.memberIds.toSet();
+    final matched =
+        publishers
+            .where(
+              (p) =>
+                  p.groupId == group.id ||
+                  (p.groupId == null && memberSet.contains(p.id)),
+            )
+            .toList()
+          ..sort((a, b) => a.fullName.compareTo(b.fullName));
+    return matched;
+  }
+
+  /// Totais mensais efetivos (usa `monthlyTotals`, sintetiza meses apenas em `reports`
+  /// e separa rigorosamente Pioneiros Especiais (`spec`) dos Pioneiros Regulares (`reg`)).
   List<HourglassMonthlyTotal> get effectiveMonthlyTotals {
     final map = <String, HourglassMonthlyTotal>{};
     for (final m in monthlyTotals) {
-      if (m.totalReportedCount > 0 ||
-          m.totalHours > 0 ||
+      if (m.congregationReportedCount > 0 ||
+          m.congregationHours > 0 ||
+          m.spec.count > 0 ||
+          m.spec.hours > 0 ||
           m.rosterActiveCount > 0) {
         map[m.month] = m;
       }
     }
+    final pubMap = publishersById;
     final byMonthReports = <String, List<HourglassReport>>{};
     for (final r in reports) {
       byMonthReports.putIfAbsent(r.yearMonthKey, () => []).add(r);
     }
-    final currentActive = publishers.where((p) => !p.isInactive).length;
+
+    bool isSpecialReport(HourglassReport r) {
+      final p = pubMap[r.userId];
+      if (p != null && p.isSpecialPioneer) return true;
+      final pLower = (r.pioneer ?? '').toLowerCase();
+      return pLower.contains('special') || pLower.contains('especial');
+    }
+
+    final currentCongActive = publishers
+        .where((p) => !p.isInactive && !p.isSpecialPioneer)
+        .length;
+
     byMonthReports.forEach((mk, list) {
-      if (map.containsKey(mk)) return;
+      final existing = map[mk];
+      var specCount = 0;
+      var specMin = 0;
+      var specStudies = 0;
+      var overrideDeductCount = 0;
+      var overrideDeductMin = 0;
+      var overrideDeductStudies = 0;
+
+      for (final r in list) {
+        if (isSpecialReport(r)) {
+          specCount++;
+          specMin += r.minutes;
+          specStudies += r.studies ?? 0;
+          final p = pubMap[r.userId];
+          final pLower = (r.pioneer ?? '').toLowerCase();
+          if (p != null &&
+              p.hasLocalSpecialOverride &&
+              !pLower.contains('special')) {
+            overrideDeductCount++;
+            overrideDeductMin += r.minutes;
+            overrideDeductStudies += r.studies ?? 0;
+          }
+        }
+      }
+
+      if (existing != null) {
+        // Se `spec` já veio preenchido e sem override local, mantém intacto; senão popula `spec`.
+        if (existing.spec.count == 0 &&
+            existing.spec.hours == 0 &&
+            specCount > 0) {
+          var nextReg = existing.reg;
+          if (overrideDeductCount > 0 && existing.reg.count > 0) {
+            nextReg = HourglassMonthlyTierStat(
+              active: math.max(0, existing.reg.active - overrideDeductCount),
+              count: math.max(0, existing.reg.count - overrideDeductCount),
+              hours: math.max(
+                0.0,
+                existing.reg.hours - overrideDeductMin / 60.0,
+              ),
+              minutes: math.max(0, existing.reg.minutes - overrideDeductMin),
+              lateReports: existing.reg.lateReports,
+              studies: math.max(
+                0,
+                existing.reg.studies - overrideDeductStudies,
+              ),
+              raw: existing.reg.raw,
+            );
+          }
+          var nextPub = existing.pub;
+          if (overrideDeductCount > 0 &&
+              existing.pub.active > currentCongActive) {
+            nextPub = HourglassMonthlyTierStat(
+              active: math.max(
+                currentCongActive,
+                existing.pub.active - overrideDeductCount,
+              ),
+              count: existing.pub.count,
+              hours: existing.pub.hours,
+              minutes: existing.pub.minutes,
+              lateReports: existing.pub.lateReports,
+              studies: existing.pub.studies,
+              raw: existing.pub.raw,
+            );
+          }
+          map[mk] = HourglassMonthlyTotal(
+            month: existing.month,
+            pub: nextPub,
+            aux: existing.aux,
+            reg: nextReg,
+            spec: HourglassMonthlyTierStat(
+              active: specCount,
+              count: specCount,
+              minutes: specMin,
+              hours: specMin / 60.0,
+              studies: specStudies,
+            ),
+            raw: existing.raw,
+          );
+        }
+        return;
+      }
+
       var pubCount = 0;
       var pubStudies = 0;
       var auxCount = 0;
@@ -2867,13 +3398,18 @@ class HourglassWorkspace {
       var regCount = 0;
       var regMin = 0;
       var regStudies = 0;
+
       for (final r in list) {
+        if (isSpecialReport(r)) continue;
         final pLower = (r.pioneer ?? '').toLowerCase();
-        if (pLower.contains('regular') || pLower.contains('special')) {
+        final pObj = pubMap[r.userId];
+        if (pLower.contains('regular') ||
+            (pLower.isEmpty && pObj?.isRegularPioneer == true)) {
           regCount++;
           regMin += r.minutes;
           regStudies += r.studies ?? 0;
-        } else if (pLower.contains('aux')) {
+        } else if (pLower.contains('aux') ||
+            (pLower.isEmpty && pObj?.isContinuousAuxPioneer == true)) {
           auxCount++;
           auxMin += r.minutes;
           auxStudies += r.studies ?? 0;
@@ -2885,7 +3421,7 @@ class HourglassWorkspace {
       map[mk] = HourglassMonthlyTotal(
         month: mk,
         pub: HourglassMonthlyTierStat(
-          active: currentActive,
+          active: currentCongActive,
           count: pubCount,
           studies: pubStudies,
         ),
@@ -2901,11 +3437,32 @@ class HourglassWorkspace {
           hours: regMin / 60.0,
           studies: regStudies,
         ),
+        spec: HourglassMonthlyTierStat(
+          active: specCount,
+          count: specCount,
+          minutes: specMin,
+          hours: specMin / 60.0,
+          studies: specStudies,
+        ),
       );
     });
     final sorted = map.values.toList()
       ..sort((a, b) => a.month.compareTo(b.month));
     return sorted;
+  }
+
+  static String _formatSpanLabel(List<String> sortedMonths) {
+    if (sortedMonths.isEmpty) return 'Sem meses';
+    String fmtYm(String ym) {
+      final p = ym.split('-');
+      if (p.length == 2) return '${p[1]}/${p[0]}';
+      return ym;
+    }
+
+    if (sortedMonths.length == 1) {
+      return '${fmtYm(sortedMonths.first)} (1m)';
+    }
+    return '${fmtYm(sortedMonths.first)}–${fmtYm(sortedMonths.last)} (${sortedMonths.length}m)';
   }
 
   HourglassServiceYearComparison _computeComparisonBetween({
@@ -2917,6 +3474,9 @@ class HourglassWorkspace {
     required List<HourglassAttendanceRow> curAtt,
     required List<HourglassAttendanceRow> prevAtt,
     required Map<String, int> activeByMonth,
+    required Map<String, int> grandActiveByMonth,
+    String? customCurrentSpanLabel,
+    String? customPreviousSpanLabel,
   }) {
     double avg(Iterable<double> vals) {
       final list = vals.toList();
@@ -2928,12 +3488,16 @@ class HourglassWorkspace {
     double sumDouble(Iterable<double> vals) =>
         vals.fold<double>(0.0, (s, v) => s + v);
 
-    final curReportedSum = sumInt(curTotals.map((m) => m.totalReportedCount));
-    final prevReportedSum = sumInt(prevTotals.map((m) => m.totalReportedCount));
+    final curReportedSum = sumInt(
+      curTotals.map((m) => m.congregationReportedCount),
+    );
+    final prevReportedSum = sumInt(
+      prevTotals.map((m) => m.congregationReportedCount),
+    );
     final curActiveSum = sumInt(curTotals.map((m) => m.rosterActiveCount));
     final prevActiveSum = sumInt(prevTotals.map((m) => m.rosterActiveCount));
-    final curStudiesSum = sumInt(curTotals.map((m) => m.totalStudies));
-    final prevStudiesSum = sumInt(prevTotals.map((m) => m.totalStudies));
+    final curStudiesSum = sumInt(curTotals.map((m) => m.congregationStudies));
+    final prevStudiesSum = sumInt(prevTotals.map((m) => m.congregationStudies));
     final curPioSum = sumInt(curTotals.map((m) => m.aux.count + m.reg.count));
     final prevPioSum = sumInt(prevTotals.map((m) => m.aux.count + m.reg.count));
     final curRegCountSum = sumInt(curTotals.map((m) => m.reg.count));
@@ -2948,16 +3512,22 @@ class HourglassWorkspace {
     final prevLateSum = sumInt(prevTotals.map((m) => m.totalLateReports));
 
     final avgActivePubsCur = avg(
-      curTotals.map((m) => m.totalReportedCount.toDouble()),
+      curTotals.map((m) => m.congregationReportedCount.toDouble()),
     );
     final avgActivePubsPrev = avg(
-      prevTotals.map((m) => m.totalReportedCount.toDouble()),
+      prevTotals.map((m) => m.congregationReportedCount.toDouble()),
     );
     final avgRosterCur = avg(
       curTotals.map((m) => m.rosterActiveCount.toDouble()),
     );
     final avgRosterPrev = avg(
       prevTotals.map((m) => m.rosterActiveCount.toDouble()),
+    );
+    final avgGrandCur = avg(
+      curTotals.map((m) => m.grandRosterActiveCount.toDouble()),
+    );
+    final avgGrandPrev = avg(
+      prevTotals.map((m) => m.grandRosterActiveCount.toDouble()),
     );
 
     double attendanceRatioAvg(
@@ -2969,7 +3539,10 @@ class HourglassWorkspace {
       for (final a in attRows) {
         final v = selector(a);
         if (v <= 0) continue;
-        final base = (activeByMonth[a.month] ?? fallbackBase.round());
+        final base =
+            (grandActiveByMonth[a.month] ??
+            activeByMonth[a.month] ??
+            fallbackBase.round());
         if (base > 0) {
           ratios.add(v / base);
         }
@@ -2977,10 +3550,21 @@ class HourglassWorkspace {
       return avg(ratios);
     }
 
-    final fallbackCurBase = avgRosterCur > 0 ? avgRosterCur : avgActivePubsCur;
-    final fallbackPrevBase = avgRosterPrev > 0
-        ? avgRosterPrev
-        : avgActivePubsPrev;
+    final fallbackCurBase = avgGrandCur > 0
+        ? avgGrandCur
+        : (avgRosterCur > 0 ? avgRosterCur : avgActivePubsCur);
+    final fallbackPrevBase = avgGrandPrev > 0
+        ? avgGrandPrev
+        : (avgRosterPrev > 0 ? avgRosterPrev : avgActivePubsPrev);
+
+    final curMonthKeys = <String>{
+      for (final t in curTotals) t.month,
+      for (final a in curAtt) a.month,
+    }.toList()..sort();
+    final prevMonthKeys = <String>{
+      for (final t in prevTotals) t.month,
+      for (final a in prevAtt) a.month,
+    }.toList()..sort();
 
     return HourglassServiceYearComparison(
       currentServiceYear: currentLabelYear,
@@ -2989,14 +3573,38 @@ class HourglassWorkspace {
       currentMonthsCount: curTotals.length,
       previousMonthsCount: prevTotals.length,
       isSameCalendarSpan: isSameCalendarSpan,
+      currentPeriodSpanLabel:
+          customCurrentSpanLabel ?? _formatSpanLabel(curMonthKeys),
+      previousPeriodSpanLabel:
+          customPreviousSpanLabel ?? _formatSpanLabel(prevMonthKeys),
       avgActivePubsCurrent: avgActivePubsCur,
       avgActivePubsPrevious: avgActivePubsPrev,
       avgRosterActiveCurrent: avgRosterCur,
       avgRosterActivePrevious: avgRosterPrev,
-      avgHoursCurrent: avg(curTotals.map((m) => m.totalHours)),
-      avgHoursPrevious: avg(prevTotals.map((m) => m.totalHours)),
-      avgStudiesCurrent: avg(curTotals.map((m) => m.totalStudies.toDouble())),
-      avgStudiesPrevious: avg(prevTotals.map((m) => m.totalStudies.toDouble())),
+      avgGrandActiveCurrent: avgGrandCur,
+      avgGrandActivePrevious: avgGrandPrev,
+      avgHoursCurrent: avg(curTotals.map((m) => m.congregationHours)),
+      avgHoursPrevious: avg(prevTotals.map((m) => m.congregationHours)),
+      avgStudiesCurrent: avg(
+        curTotals.map((m) => m.congregationStudies.toDouble()),
+      ),
+      avgStudiesPrevious: avg(
+        prevTotals.map((m) => m.congregationStudies.toDouble()),
+      ),
+      avgSpecialCountCurrent: avg(
+        curTotals.map((m) => m.specialReportedCount.toDouble()),
+      ),
+      avgSpecialCountPrevious: avg(
+        prevTotals.map((m) => m.specialReportedCount.toDouble()),
+      ),
+      avgSpecialHoursCurrent: avg(curTotals.map((m) => m.specialHours)),
+      avgSpecialHoursPrevious: avg(prevTotals.map((m) => m.specialHours)),
+      avgSpecialStudiesCurrent: avg(
+        curTotals.map((m) => m.specialStudies.toDouble()),
+      ),
+      avgSpecialStudiesPrevious: avg(
+        prevTotals.map((m) => m.specialStudies.toDouble()),
+      ),
       avgMwAttendanceCurrent: avg(curAtt.map((a) => a.mwAvg)),
       avgMwAttendancePrevious: avg(prevAtt.map((a) => a.mwAvg)),
       avgWeAttendanceCurrent: avg(curAtt.map((a) => a.weAvg)),
@@ -3096,9 +3704,7 @@ class HourglassWorkspace {
         .where((m) => m.serviceYear == prevSy)
         .toList();
 
-    final validAtt =
-        attendance.where((a) => a.mwAvg > 0 || a.weAvg > 0).toList()
-          ..sort((a, b) => a.month.compareTo(b.month));
+    final validAtt = primaryAttendanceRows;
     final curAtt = validAtt
         .where((a) => _serviceYearOfKey(a.month) == currentServiceYear)
         .toList();
@@ -3139,6 +3745,10 @@ class HourglassWorkspace {
       for (final m in nonZeroTotals)
         if (m.rosterActiveCount > 0) m.month: m.rosterActiveCount,
     };
+    final grandActiveByMonth = <String, int>{
+      for (final m in nonZeroTotals)
+        if (m.grandRosterActiveCount > 0) m.month: m.grandRosterActiveCount,
+    };
 
     return _computeComparisonBetween(
       currentLabelYear: currentServiceYear,
@@ -3149,40 +3759,132 @@ class HourglassWorkspace {
       curAtt: curAtt,
       prevAtt: prevAtt,
       activeByMonth: activeByMonth,
+      grandActiveByMonth: grandActiveByMonth,
     );
   }
 
-  /// Compara a janela mais recente de N meses (ex: 6m entre visitas do SC) contra os N meses anteriores.
+  /// Compara um intervalo explícito `[startMonthKey, endMonthKey]` contra os N meses anteriores
+  /// (ou usa os últimos `monthsWindow` meses caso o intervalo não seja informado).
   HourglassServiceYearComparison? buildWindowComparison({
     int monthsWindow = 6,
+    String? startMonthKey,
+    String? endMonthKey,
   }) {
     final totals = effectiveMonthlyTotals;
-    final validAtt =
-        attendance.where((a) => a.mwAvg > 0 || a.weAvg > 0).toList()
-          ..sort((a, b) => a.month.compareTo(b.month));
+    final validAtt = primaryAttendanceRows;
     if (totals.isEmpty && validAtt.isEmpty) return null;
 
-    final curTotals = totals.length > monthsWindow
-        ? totals.sublist(totals.length - monthsWindow)
-        : totals;
-    final prevTotalsStart = math.max(0, totals.length - monthsWindow * 2);
-    final prevTotalsEnd = math.max(0, totals.length - monthsWindow);
-    final prevTotals = totals.length > monthsWindow
-        ? totals.sublist(prevTotalsStart, prevTotalsEnd)
-        : const <HourglassMonthlyTotal>[];
+    var allMonths = availableMonthKeys;
+    if (allMonths.isEmpty) return null;
 
-    final curAtt = validAtt.length > monthsWindow
-        ? validAtt.sublist(validAtt.length - monthsWindow)
-        : validAtt;
-    final prevAttStart = math.max(0, validAtt.length - monthsWindow * 2);
-    final prevAttEnd = math.max(0, validAtt.length - monthsWindow);
-    final prevAtt = validAtt.length > monthsWindow
-        ? validAtt.sublist(prevAttStart, prevAttEnd)
+    var effEnd = (endMonthKey != null && endMonthKey.trim().isNotEmpty)
+        ? endMonthKey.trim()
+        : allMonths.last;
+    late String effStart;
+    if (startMonthKey != null && startMonthKey.trim().isNotEmpty) {
+      effStart = startMonthKey.trim();
+    } else {
+      final idxEnd = allMonths.lastIndexWhere((m) => m.compareTo(effEnd) <= 0);
+      final takeStartIdx = idxEnd >= 0
+          ? math.max(0, idxEnd - monthsWindow + 1)
+          : math.max(0, allMonths.length - monthsWindow);
+      effStart = allMonths[takeStartIdx];
+    }
+    if (effStart.compareTo(effEnd) > 0) {
+      final tmp = effStart;
+      effStart = effEnd;
+      effEnd = tmp;
+    }
+
+    final startDt = _parseMonthStart(effStart);
+    final endDt = _parseMonthStart(effEnd);
+    final curTotals = totals
+        .where(
+          (m) =>
+              m.month.compareTo(effStart) >= 0 &&
+              m.month.compareTo(effEnd) <= 0,
+        )
+        .toList();
+    final curAtt = validAtt
+        .where(
+          (a) =>
+              a.month.compareTo(effStart) >= 0 &&
+              a.month.compareTo(effEnd) <= 0,
+        )
+        .toList();
+
+    final spanLen =
+        (startDt != null && endDt != null && !endDt.isBefore(startDt))
+        ? ((endDt.year - startDt.year) * 12 + (endDt.month - startDt.month) + 1)
+        : math.max(curTotals.length, monthsWindow);
+    final prevEndDt = startDt != null
+        ? DateTime(startDt.year, startDt.month - 1, 1)
+        : null;
+    final prevStartDt = prevEndDt != null
+        ? DateTime(prevEndDt.year, prevEndDt.month - (spanLen - 1), 1)
+        : null;
+    final prevStartKey = prevStartDt != null
+        ? '${prevStartDt.year}-${prevStartDt.month.toString().padLeft(2, '0')}'
+        : null;
+    final prevEndKey = prevEndDt != null
+        ? '${prevEndDt.year}-${prevEndDt.month.toString().padLeft(2, '0')}'
+        : null;
+
+    var prevTotals = (prevStartKey != null && prevEndKey != null)
+        ? totals
+              .where(
+                (m) =>
+                    m.month.compareTo(prevStartKey) >= 0 &&
+                    m.month.compareTo(prevEndKey) <= 0,
+              )
+              .toList()
+        : const <HourglassMonthlyTotal>[];
+    if (prevTotals.isEmpty) {
+      final beforeTotals = totals
+          .where((m) => m.month.compareTo(effStart) < 0)
+          .toList();
+      if (beforeTotals.isNotEmpty) {
+        final takeN = math.min(spanLen, beforeTotals.length);
+        prevTotals = beforeTotals.sublist(beforeTotals.length - takeN);
+      }
+    }
+
+    var prevAtt = (prevStartKey != null && prevEndKey != null)
+        ? validAtt
+              .where(
+                (a) =>
+                    a.month.compareTo(prevStartKey) >= 0 &&
+                    a.month.compareTo(prevEndKey) <= 0,
+              )
+              .toList()
         : const <HourglassAttendanceRow>[];
+    if (prevAtt.isEmpty && prevTotals.isNotEmpty) {
+      final pStart = prevTotals.first.month;
+      final pEnd = prevTotals.last.month;
+      prevAtt = validAtt
+          .where(
+            (a) =>
+                a.month.compareTo(pStart) >= 0 && a.month.compareTo(pEnd) <= 0,
+          )
+          .toList();
+    }
+    if (prevAtt.isEmpty) {
+      final beforeAtt = validAtt
+          .where((a) => a.month.compareTo(effStart) < 0)
+          .toList();
+      if (beforeAtt.isNotEmpty) {
+        final takeN = math.min(spanLen, beforeAtt.length);
+        prevAtt = beforeAtt.sublist(beforeAtt.length - takeN);
+      }
+    }
 
     final activeByMonth = <String, int>{
       for (final m in totals)
         if (m.rosterActiveCount > 0) m.month: m.rosterActiveCount,
+    };
+    final grandActiveByMonth = <String, int>{
+      for (final m in totals)
+        if (m.grandRosterActiveCount > 0) m.month: m.grandRosterActiveCount,
     };
 
     final curLabel = curTotals.isNotEmpty
@@ -3201,7 +3903,17 @@ class HourglassWorkspace {
       curAtt: curAtt,
       prevAtt: prevAtt,
       activeByMonth: activeByMonth,
+      grandActiveByMonth: grandActiveByMonth,
     );
+  }
+
+  static DateTime? _parseMonthStart(String ym) {
+    final parts = ym.trim().split('-');
+    if (parts.length != 2) return null;
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (y == null || m == null || m < 1 || m > 12) return null;
+    return DateTime(y, m, 1);
   }
 
   /// Calcula estatísticas multi-janela dos territórios (3m/6m/12m, em progresso, não trabalhados e intervalo médio).
@@ -3369,7 +4081,7 @@ class HourglassWorkspace {
     );
   }
 
-  /// Resume a saúde de cada Grupo de Serviço de Campo (`fsGroups`) para acompanhamento e visita do SC.
+  /// Resume a saúde de cada Grupo de Serviço de Campo (`resolvedFsGroups`) para acompanhamento e visita do SC.
   List<HourglassGroupHealthSummary> buildGroupHealthSummaries() {
     String? latestYm;
     for (final r in reports) {
@@ -3386,14 +4098,15 @@ class HourglassWorkspace {
       }
     }
 
+    final groups = resolvedFsGroups;
     final out = <HourglassGroupHealthSummary>[];
-    for (final g in fsGroups) {
-      final members = publishers.where((p) => p.groupId == g.id).toList();
+    for (final g in groups) {
+      final members = membersOfGroup(g);
       final active = members.where((p) => !p.isInactive).toList();
       final inactiveCount = members.length - active.length;
-      final regPios = active
-          .where((p) => p.isRegularPioneer || p.isSpecialPioneer)
-          .length;
+      final regPios = active.where((p) => p.isRegularPioneer).length;
+      final specPios = active.where((p) => p.isSpecialPioneer).length;
+      final nativeCount = active.where((p) => p.isNativeTicuna).length;
       final baptized = active.where((p) => p.isBaptized).length;
       final unbaptized = active.length - baptized;
 
@@ -3420,6 +4133,8 @@ class HourglassWorkspace {
           activeMembers: active.length,
           inactiveMembers: inactiveCount,
           regularPioneersCount: regPios,
+          specialPioneersCount: specPios,
+          nativeMembersCount: nativeCount,
           baptizedCount: baptized,
           unbaptizedCount: unbaptized,
           latestMonthKey: latestYm,
@@ -3437,37 +4152,91 @@ class HourglassWorkspace {
     return out;
   }
 
-  /// Gera dossiê completo de dados para a Visita do Superintendente de Circuito (SC).
+  /// Gera dossiê completo de dados para a Visita do Superintendente de Circuito (SC),
+  /// com suporte a período personalizado (`startMonthKey`..`endMonthKey`), distinção entre
+  /// congregação e pioneiros especiais, marcação de nativos (Ticunas) e assistência por canal.
   HourglassCircuitOverseerSummary buildCircuitOverseerSummary({
     int monthsWindow = 6,
+    String? startMonthKey,
+    String? endMonthKey,
     DateTime? now,
   }) {
     final refNow = now ?? DateTime.now();
     final totals = effectiveMonthlyTotals;
-    final recentTotals = totals.length > monthsWindow
-        ? totals.sublist(totals.length - monthsWindow)
-        : totals;
-    final validAtt =
-        attendance.where((a) => a.mwAvg > 0 || a.weAvg > 0).toList()
-          ..sort((a, b) => a.month.compareTo(b.month));
-    final recentAtt = validAtt.length > monthsWindow
-        ? validAtt.sublist(validAtt.length - monthsWindow)
-        : validAtt;
+    final validAtt = primaryAttendanceRows;
+    final allMonths = availableMonthKeys;
+
+    String? effEnd = (endMonthKey != null && endMonthKey.trim().isNotEmpty)
+        ? endMonthKey.trim()
+        : (allMonths.isNotEmpty ? allMonths.last : null);
+    String? effStart =
+        (startMonthKey != null && startMonthKey.trim().isNotEmpty)
+        ? startMonthKey.trim()
+        : null;
+
+    if (effStart == null && effEnd != null && allMonths.isNotEmpty) {
+      final endAnchor = effEnd;
+      final idxEnd = allMonths.lastIndexWhere(
+        (m) => m.compareTo(endAnchor) <= 0,
+      );
+      final takeStartIdx = idxEnd >= 0
+          ? math.max(0, idxEnd - monthsWindow + 1)
+          : math.max(0, allMonths.length - monthsWindow);
+      effStart = allMonths[takeStartIdx];
+    }
+    if (effStart != null && effEnd != null && effStart.compareTo(effEnd) > 0) {
+      final tmp = effStart;
+      effStart = effEnd;
+      effEnd = tmp;
+    }
+
+    final recentTotals = (effStart != null && effEnd != null)
+        ? totals
+              .where(
+                (m) =>
+                    m.month.compareTo(effStart!) >= 0 &&
+                    m.month.compareTo(effEnd!) <= 0,
+              )
+              .toList()
+        : (totals.length > monthsWindow
+              ? totals.sublist(totals.length - monthsWindow)
+              : totals);
+    final recentAtt = (effStart != null && effEnd != null)
+        ? validAtt
+              .where(
+                (a) =>
+                    a.month.compareTo(effStart!) >= 0 &&
+                    a.month.compareTo(effEnd!) <= 0,
+              )
+              .toList()
+        : (validAtt.length > monthsWindow
+              ? validAtt.sublist(validAtt.length - monthsWindow)
+              : validAtt);
 
     final activePubs = publishers.where((p) => !p.isInactive).toList();
     final inactivePubs = publishers.where((p) => p.isInactive).toList();
     final baptizedCount = activePubs.where((p) => p.isBaptized).length;
     final unbaptizedCount = activePubs.length - baptizedCount;
+    final nativeActive = activePubs.where((p) => p.isNativeTicuna).toList();
+    final nativeBaptizedCount = nativeActive.where((p) => p.isBaptized).length;
+    final nativeUnbaptizedCount = nativeActive.length - nativeBaptizedCount;
     final elders = activePubs.where((p) => p.isElder).length;
     final ms = activePubs.where((p) => p.isMs).length;
     final regPios = activePubs.where((p) => p.isRegularPioneer).length;
     final specPios = activePubs.where((p) => p.isSpecialPioneer).length;
     final auxPios = activePubs.where((p) => p.isContinuousAuxPioneer).length;
+    final congActiveCount = activePubs.length - specPios;
 
     String? latestYm;
     int? latestY;
     int? latestM;
     for (final r in reports) {
+      if (effStart != null && effEnd != null) {
+        if (r.yearMonthKey.compareTo(effStart) < 0 ||
+            r.yearMonthKey.compareTo(effEnd) > 0) {
+          continue;
+        }
+      }
       if (latestY == null ||
           (r.year * 100 + r.month) > (latestY * 100 + latestM!)) {
         latestY = r.year;
@@ -3497,15 +4266,68 @@ class HourglassWorkspace {
         ? availSy.first
         : (refNow.month >= 9 ? refNow.year + 1 : refNow.year);
 
+    final startDt = effStart != null
+        ? _parseMonthStart(effStart)
+        : DateTime(refNow.year, refNow.month - monthsWindow + 1, 1);
+    final endStartDt = effEnd != null
+        ? _parseMonthStart(effEnd)
+        : DateTime(refNow.year, refNow.month, 1);
+    final endDt = endStartDt != null
+        ? DateTime(endStartDt.year, endStartDt.month + 1, 0)
+        : refNow;
+
+    final activeTerritories = territories.where((t) => !t.disabled).toList();
+    final recsByTid = <int, List<HourglassTerritoryRecord>>{};
+    for (final r in territoryRecords) {
+      recsByTid.putIfAbsent(r.territoryId, () => []).add(r);
+    }
+    var unworkedInPeriod = 0;
+    if (startDt != null) {
+      for (final t in activeTerritories) {
+        final recs = recsByTid[t.id] ?? const <HourglassTerritoryRecord>[];
+        final workedInPeriod = recs.any((r) {
+          final d = r.endDate ?? r.startDate;
+          if (d == null) return false;
+          final day = DateTime(d.year, d.month, d.day);
+          return !day.isBefore(startDt) && !day.isAfter(endDt);
+        });
+        if (!workedInPeriod) unworkedInPeriod++;
+      }
+    }
+    final unworkedPct = activeTerritories.isNotEmpty
+        ? unworkedInPeriod / activeTerritories.length
+        : 0.0;
+
+    final spanKeys = <String>{?effStart, ?effEnd}.toList()..sort();
+    final effMonthsCount = (startDt != null && endStartDt != null)
+        ? math.max(
+            1,
+            (endStartDt.year - startDt.year) * 12 +
+                (endStartDt.month - startDt.month) +
+                1,
+          )
+        : monthsWindow;
+    final periodLabel = (effStart != null && effEnd != null)
+        ? '${effStart.split('-').reversed.join('/')} a ${effEnd.split('-').reversed.join('/')} (${effMonthsCount}m)'
+        : (spanKeys.isEmpty
+              ? 'Últimos $monthsWindow meses'
+              : _formatSpanLabel(spanKeys));
+
     return HourglassCircuitOverseerSummary(
-      monthsWindow: monthsWindow,
-      periodLabel: 'Últimos $monthsWindow meses',
+      monthsWindow: effMonthsCount,
+      periodLabel: periodLabel,
+      startMonthKey: effStart,
+      endMonthKey: effEnd,
       generatedAt: refNow,
       totalRosterCount: publishers.length,
       activePublishersCount: activePubs.length,
+      congregationActivePublishersCount: congActiveCount,
       inactivePublishersCount: inactivePubs.length,
       baptizedCount: baptizedCount,
       unbaptizedCount: unbaptizedCount,
+      nativeTotalCount: nativeActive.length,
+      nativeBaptizedCount: nativeBaptizedCount,
+      nativeUnbaptizedCount: nativeUnbaptizedCount,
       eldersCount: elders,
       msCount: ms,
       regularPioneersCount: regPios,
@@ -3513,9 +4335,15 @@ class HourglassWorkspace {
       continuousAuxCount: auxPios,
       latestMonthKey: latestYm,
       pctPublishersWithStudyLatest: pctWithStudy,
+      unworkedTerritoriesInPeriodCount: unworkedInPeriod,
+      unworkedTerritoriesInPeriodPct: unworkedPct,
       missingLatestMonthPubs: missingLatest,
       inactivePublishersList: inactivePubs,
-      windowComparison: buildWindowComparison(monthsWindow: monthsWindow),
+      windowComparison: buildWindowComparison(
+        monthsWindow: monthsWindow,
+        startMonthKey: effStart,
+        endMonthKey: effEnd,
+      ),
       serviceYearComparison: buildServiceYearComparison(currentSy),
       recentTotals: recentTotals.reversed.toList(),
       recentAttendance: recentAtt.reversed.toList(),
@@ -3531,7 +4359,7 @@ class HourglassWorkspace {
     );
   }
 
-  /// Gera alertas pastorais práticos focados em Campo, Pioneiros, Relatórios e Territórios S-13.
+  /// Gera alertas pastorais práticos focados em Campo, Pioneiros (> 60h/mês), Relatórios e Territórios S-13.
   List<HourglassFieldAlert> buildFieldPastoralAlerts({DateTime? now}) {
     final refNow = now ?? DateTime.now();
     final alerts = <HourglassFieldAlert>[];
@@ -3577,7 +4405,7 @@ class HourglassWorkspace {
       }
     }
 
-    // 3. Pioneiros regulares abaixo do ritmo
+    // 3. Apenas Pioneiros Regulares que precisam fazer > 60h/mês para fechar o requisito anual
     final availSy = serviceYearsAvailable;
     if (availSy.isNotEmpty) {
       final sy = availSy.first;
@@ -3586,17 +4414,20 @@ class HourglassWorkspace {
         currentYear: refNow.year,
         currentMonth: refNow.month,
       )) {
-        if (p.varianceFromPace < -10 && p.remainingAnnualHours > 0) {
+        if (!p.publisher.isSpecialPioneer &&
+            p.remainingAnnualHours > 0 &&
+            p.requiredMonthlyHoursRemaining > 60.0) {
           alerts.add(
             HourglassFieldAlert(
-              severity: p.varianceFromPace < -35
+              severity: p.requiredMonthlyHoursRemaining >= 75.0
                   ? HourglassFieldAlertSeverity.urgent
                   : HourglassFieldAlertSeverity.attention,
               category: 'Pioneiro',
               title:
-                  '${p.publisher.shortDisplayName} (${p.varianceFromPace.round()}h vs ritmo)',
-              detail:
-                  'Soma ${p.totalHours.toStringAsFixed(0)}h/${p.annualQuota.toStringAsFixed(0)}h · precisa de ${p.requiredMonthlyHoursRemaining.toStringAsFixed(0)}h/mês nos próximos ${p.remainingMonthsInSy} mês(es).',
+                  '${p.publisher.shortDisplayName} (precisa ${p.requiredMonthlyHoursRemaining.toStringAsFixed(0)}h/mês)',
+              detail: p.remainingMonthsInSy > 0
+                  ? 'Soma ${p.totalHours.toStringAsFixed(0)}h/${p.annualQuota.toStringAsFixed(0)}h · precisa acima de 60h/mês nos próximos ${p.remainingMonthsInSy} mês(es).'
+                  : 'Soma ${p.totalHours.toStringAsFixed(0)}h/${p.annualQuota.toStringAsFixed(0)}h · faltam ${p.remainingAnnualHours.toStringAsFixed(0)}h (>60h) no fechamento do Ano de Serviço.',
               publisherId: p.publisher.id,
             ),
           );

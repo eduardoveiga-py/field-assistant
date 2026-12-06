@@ -55,6 +55,7 @@ class HourglassMapPdfService {
     MapLayerStyle tileStyle = MapLayerStyle.standard,
     bool includeTiles = true,
     bool preferStreetDetail = true,
+    int? targetDistanceMeters,
     String? documentTitle,
     HourglassTileFetcher? tileFetcher,
   }) async {
@@ -157,15 +158,22 @@ class HourglassMapPdfService {
       var anyTileLoaded = false;
 
       if (bounds != null) {
-        final effectiveZoom = HourglassMapProjection.chooseContinuousFitZoom(
-          bounds: bounds,
-          viewportWidth: mapW,
-          viewportHeight: mapH,
-          minZoom: 11.5,
-          maxZoom: 18.0,
-          singlePointZoom: 17.5,
-          paddingFactor: 0.86,
-        );
+        final effectiveZoom = targetDistanceMeters != null
+            ? HourglassMapProjection.zoomForScaleDistance(
+                latitude: bounds.center.latitude,
+                distanceMeters: targetDistanceMeters,
+                minZoom: 10.5,
+                maxZoom: 18.5,
+              )
+            : HourglassMapProjection.chooseContinuousFitZoom(
+                bounds: bounds,
+                viewportWidth: mapW,
+                viewportHeight: mapH,
+                minZoom: 11.5,
+                maxZoom: 18.0,
+                singlePointZoom: 17.5,
+                paddingFactor: 0.86,
+              );
         chosenEffectiveZoom = effectiveZoom;
         final center = bounds.center;
         final cPx = HourglassMapProjection.lon2pixelX(
@@ -188,7 +196,7 @@ class HourglassMapPdfService {
           preferStreetDetail: preferStreetDetail,
           minTileZoom: 11,
           maxTileZoom: 18,
-          maxTileCount: 36,
+          maxTileCount: 56,
         );
         chosenTileZoom = tileZoom;
         tileDrawSize =
@@ -215,7 +223,7 @@ class HourglassMapPdfService {
             }
           }
 
-          if (tileCoords.length <= 36) {
+          if (tileCoords.length <= 56) {
             final results = await Future.wait([
               for (final (tx, ty) in tileCoords)
                 fetcher(tileZoom, tx, ty, tileStyle).catchError((

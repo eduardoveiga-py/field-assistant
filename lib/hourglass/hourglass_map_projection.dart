@@ -114,10 +114,10 @@ class HourglassMapProjection {
     bool preferStreetDetail = true,
     int minTileZoom = 11,
     int maxTileZoom = 18,
-    int maxTileCount = 36,
+    int maxTileCount = 49,
   }) {
     var desired = effectiveZoom.ceil();
-    if (preferStreetDetail && effectiveZoom >= 15.2) {
+    if (preferStreetDetail && effectiveZoom >= 14.8) {
       desired = math.max(desired, effectiveZoom >= 17.15 ? 18 : 17);
     }
     desired = desired.clamp(minTileZoom, maxTileZoom);
@@ -145,6 +145,33 @@ class HourglassMapProjection {
     return minTileZoom;
   }
 
+  /// Presets de distância da régua de escala suportados na UI e na exportação PDF.
+  static const List<int> scaleDistancePresets = <int>[
+    50,
+    100,
+    150,
+    200,
+    400,
+    800,
+  ];
+
+  /// Calcula o zoom contínuo necessário para que a barra de escala (~[barWidthPx] px)
+  /// represente aproximadamente [distanceMeters] na [latitude] informada.
+  static double zoomForScaleDistance({
+    required double latitude,
+    required int distanceMeters,
+    double barWidthPx = 75.0,
+    double minZoom = 9.5,
+    double maxZoom = 18.5,
+  }) {
+    final clampedDist = distanceMeters.clamp(25, 10000);
+    final targetMpp = clampedDist / math.max(24.0, barWidthPx);
+    final latRad = latitude.clamp(-85.0, 85.0) * math.pi / 180.0;
+    final ratio = (156543.03392 * math.cos(latRad)) / targetMpp;
+    final rawZ = math.log(math.max(1.0, ratio)) / math.ln2;
+    return rawZ.clamp(minZoom, maxZoom).toDouble();
+  }
+
   /// Metros por pixel/ponto Mercator na latitude e zoom dados (para barra de escala).
   static double metersPerPixel(
     double latitude,
@@ -169,8 +196,11 @@ class HourglassMapProjection {
       20,
       50,
       100,
+      150,
       200,
+      400,
       500,
+      800,
       1000,
       2000,
       5000,
@@ -179,12 +209,17 @@ class HourglassMapProjection {
       50000,
     ];
     final mpp = metersPerPixel(latitude, zoom, scale: scale);
+    final targetCenterPx = (minWidth + maxWidth) / 2.0;
     var selected = 200;
+    var bestDelta = double.infinity;
     for (final t in thresholds) {
       final px = t / mpp;
       if (px >= minWidth && px <= maxWidth) {
-        selected = t;
-        break;
+        final delta = (px - targetCenterPx).abs();
+        if (delta < bestDelta) {
+          bestDelta = delta;
+          selected = t;
+        }
       }
     }
     final width = (selected / mpp).clamp(minWidth, maxWidth + 15);

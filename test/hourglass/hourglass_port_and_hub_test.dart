@@ -1258,5 +1258,445 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       },
     );
+
+    test('escala por distância preserva detalhes, recupera Grupo 1, separa PE, apura Nativos, canais Zoom/WhatsApp e intervalo SC', () async {
+      // 1. Escala por distância + régua exata + tiles Z17
+      final zooms = [
+        for (final d in HourglassMapProjection.scaleDistancePresets)
+          HourglassMapProjection.zoomForScaleDistance(
+            latitude: -3.10,
+            distanceMeters: d,
+          ),
+      ];
+      for (var i = 0; i < zooms.length - 1; i++) {
+        expect(zooms[i], greaterThan(zooms[i + 1]));
+      }
+      for (
+        var i = 0;
+        i < HourglassMapProjection.scaleDistancePresets.length;
+        i++
+      ) {
+        final dist = HourglassMapProjection.scaleDistancePresets[i];
+        final bar = HourglassMapProjection.chooseScaleBar(
+          latitude: -3.10,
+          zoom: zooms[i],
+          minWidth: 36,
+          maxWidth: 115,
+        );
+        expect(bar.meters, equals(dist));
+      }
+      final tileZ200 = HourglassMapProjection.chooseDetailTileZoom(
+        effectiveZoom: zooms[3], // 200m
+        originPx: 0,
+        originPy: 0,
+        viewportWidth: 539,
+        viewportHeight: 390,
+        preferStreetDetail: true,
+        maxTileCount: 56,
+      );
+      expect(tileZ200, greaterThanOrEqualTo(17));
+
+      // 2. Grupo 1 sintetizado + IDs string/num + PE separado + Nativos + >60h/mês + Canais S-88
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = HourglassRepository(db: db);
+
+      final rawJson = jsonEncode({
+        'congregation': {'id': 1, 'number': 990001, 'name': 'Cong Norte Teste'},
+        'fsgroups': [
+          {'id': 2, 'name': 'Grupo 2', 'overseerId': 12},
+        ],
+        'publishers': [
+          {
+            'id': 10,
+            'firstname': 'Especial',
+            'lastname': 'Um',
+            'status': 'Regular Pioneer',
+            'group_id': '1',
+            'baptism': '2015-05-01',
+            'fa_special_pioneer': true,
+            'fa_native_ticuna': false,
+          },
+          {
+            'id': 11,
+            'firstname': 'Especial',
+            'lastname': 'Dois',
+            'status': 'Special',
+            'groupId': 1,
+            'baptism': '2016-06-01',
+          },
+          {
+            'id': 12,
+            'firstname': 'Regular',
+            'lastname': 'Atrasado',
+            'status': 'Regular Pioneer',
+            'groupId': 2,
+            'baptism': '2018-03-01',
+            'fa_native_ticuna': true,
+          },
+          {
+            'id': 13,
+            'firstname': 'Regular',
+            'lastname': 'EmDia',
+            'status': 'Regular Pioneer',
+            'groupId': 1,
+            'baptism': '2019-07-01',
+            'fa_native_ticuna': true,
+          },
+          {
+            'id': 14,
+            'firstname': 'Publicador',
+            'lastname': 'Nativo',
+            'status': 'Unbaptized Publisher',
+            'groupId': 1,
+            'baptism': '',
+            'fa_native_ticuna': true,
+          },
+        ],
+        'monthlyTotals': [
+          {
+            'month': '2026-06',
+            'pub': {'active': 18, 'count': 12, 'hours': 90, 'studies': 10},
+            'aux': {'count': 2, 'hours': 62, 'studies': 3},
+            'reg': {'count': 4, 'hours': 180, 'studies': 8},
+          },
+          {
+            'month': '2026-07',
+            'pub': {'active': 18, 'count': 12, 'hours': 96, 'studies': 11},
+            'aux': {'count': 1, 'hours': 30, 'studies': 2},
+            'reg': {'count': 4, 'hours': 190, 'studies': 9},
+          },
+          {
+            'month': '2026-08',
+            'pub': {'active': 18, 'count': 12, 'hours': 88, 'studies': 9},
+            'aux': {'count': 1, 'hours': 32, 'studies': 1},
+            'reg': {'count': 4, 'hours': 185, 'studies': 8},
+          },
+        ],
+        'reports': [
+          // Especial Um (override local: era contado no reg -> deve ser separado para spec!)
+          {
+            'userid': 10,
+            'year': 2026,
+            'month': 7,
+            'hours': 100,
+            'studies': 6,
+            'pioneer': 'Regular',
+          },
+          // Especial Dois (status Special)
+          {
+            'userid': 11,
+            'year': 2026,
+            'month': 7,
+            'hours': 105,
+            'studies': 7,
+            'pioneer': 'Special',
+          },
+          // Regular Atrasado: 2025-09..2026-07 acumulando só 240h (falta 360h / 1 mês => > 60h/mês!)
+          {
+            'userid': 12,
+            'year': 2026,
+            'month': 7,
+            'hours': 240,
+            'studies': 2,
+            'pioneer': 'Regular',
+          },
+          // Regular EmDia: 550h (falta só 50h/mês <= 60h/mês -> não deve disparar alerta >60h)
+          {
+            'userid': 13,
+            'year': 2026,
+            'month': 7,
+            'hours': 550,
+            'studies': 3,
+            'pioneer': 'Regular',
+          },
+          {'userid': 14, 'year': 2026, 'month': 7, 'hours': 8, 'studies': 1},
+        ],
+        'attendance': [
+          {
+            'month': '2026-06',
+            'attendanceGroupId': 0,
+            'mw1': 32,
+            'mw2': 34,
+            'we1': 41,
+            'we2': 43,
+            'mwAvg': 33,
+            'weAvg': 42,
+          },
+          // Subgrupo não deve sobrescrever o pico principal nem distorcer média
+          {
+            'month': '2026-06',
+            'attendanceGroupId': 5,
+            'mw1': 99,
+            'we1': 99,
+            'mwAvg': 99,
+            'weAvg': 99,
+          },
+          {
+            'month': '2026-07',
+            'attendanceGroupId': 0,
+            'mw1': 35,
+            'mw2': 37,
+            'we1': 44,
+            'we2': 46,
+            'mwAvg': 36,
+            'weAvg': 45,
+          },
+        ],
+        'territories': [
+          {'id': 501, 'number': 'T-01', 'locality': 'Centro'},
+          {'id': 502, 'number': 'T-02', 'locality': 'Comunidade'},
+        ],
+        'territoryRecords': [
+          // T-01 trabalhado em 2026-07 (dentro do período 2026-06..2026-08)
+          {
+            'id': 1,
+            'territory_id': 501,
+            'user_id': 12,
+            'start': '2026-06-15',
+            'end': '2026-07-10',
+          },
+          // T-02 trabalhado só em 2026-01 (fora do período -> deve contar como não trabalhado no período!)
+          {
+            'id': 2,
+            'territory_id': 502,
+            'user_id': 13,
+            'start': '2025-12-01',
+            'end': '2026-01-15',
+          },
+        ],
+      });
+
+      var ws = await repo.importBackupJson(rawJson);
+
+      // Verifica Grupo 1 recuperado e ordenado primeiro
+      final groups = ws.resolvedFsGroups;
+      expect(groups.length, equals(2));
+      expect(groups.first.id, equals(1));
+      expect(groups.first.name, equals('Grupo 1'));
+      expect(
+        ws.membersOfGroup(groups.first).map((p) => p.id),
+        containsAll([10, 11, 13, 14]),
+      );
+
+      // Verifica separação de PE (10 & 11) vs Congregação em effectiveMonthlyTotals
+      final jul = ws.effectiveMonthlyTotals.firstWhere(
+        (m) => m.month == '2026-07',
+      );
+      expect(jul.spec.count, equals(2));
+      expect(jul.specialHours, equals(205));
+      expect(jul.specialStudies, equals(13));
+      expect(
+        jul.grandTotalHours,
+        equals(jul.congregationHours + jul.specialHours),
+      );
+      expect(
+        jul.grandTotalStudies,
+        equals(jul.congregationStudies + jul.specialStudies),
+      );
+
+      // Verifica assistência primária sem subgrupo 5 e lançamento retroativo de canais
+      expect(ws.primaryAttendanceRows.length, equals(2));
+      expect(
+        ws.primaryAttendanceRows.every((a) => a.attendanceGroupId == 0),
+        isTrue,
+      );
+      final junRow = ws.primaryAttendanceRows.firstWhere(
+        (a) => a.month == '2026-06',
+      );
+      await repo.upsertAttendanceMonth(
+        junRow.copyWithChannels(
+          const HourglassAttendanceChannels(
+            mwNativos: 20,
+            weNativos: 26,
+            mwZoomTotal: 5,
+            weZoomTotal: 8,
+            mwZoomNativos: 3,
+            weZoomNativos: 5,
+            mwWhatsappTotal: 7,
+            weWhatsappTotal: 10,
+            mwWhatsappNativos: 6,
+            weWhatsappNativos: 8,
+          ),
+        ),
+      );
+      ws = await repo.loadWorkspace();
+      final reloadedJun = ws.primaryAttendanceRows.firstWhere(
+        (a) => a.month == '2026-06',
+      );
+      expect(reloadedJun.mwAvg, equals(33));
+      expect(reloadedJun.weAvg, equals(42));
+      expect(reloadedJun.channels.weNativos, equals(26));
+      expect(reloadedJun.channels.weZoomTotal, equals(8));
+      expect(reloadedJun.channels.weZoomNativos, equals(5));
+      expect(reloadedJun.channels.weWhatsappTotal, equals(10));
+      expect(reloadedJun.channels.weWhatsappNativos, equals(8));
+
+      // Roundtrip lossless preserva canais
+      final exported = HourglassPortService.exportToJson(ws);
+      final reimported = HourglassPortService.parseBackupJson(exported);
+      final exportedJun = reimported.primaryAttendanceRows.firstWhere(
+        (a) => a.month == '2026-06',
+      );
+      expect(exportedJun.channels.weZoomNativos, equals(5));
+      expect(exportedJun.channels.weWhatsappNativos, equals(8));
+
+      // Verifica pastoreio estritamente > 60h/mês e excluindo PEs
+      final alerts = ws.buildFieldPastoralAlerts(now: DateTime(2026, 7, 15));
+      final prAlerts = alerts.where((a) => a.category == 'Pioneiro').toList();
+      expect(prAlerts.any((a) => a.publisherId == 12), isTrue);
+      expect(prAlerts.any((a) => a.publisherId == 13), isFalse);
+      expect(
+        prAlerts.any((a) => a.publisherId == 10 || a.publisherId == 11),
+        isFalse,
+      );
+
+      // Verifica SC Visit Summary com período inicial/final, nativos e territórios não trabalhados no período
+      final sc = ws.buildCircuitOverseerSummary(
+        startMonthKey: '2026-06',
+        endMonthKey: '2026-08',
+        now: DateTime(2026, 8, 15),
+      );
+      expect(sc.startMonthKey, equals('2026-06'));
+      expect(sc.endMonthKey, equals('2026-08'));
+      expect(sc.specialPioneersCount, equals(2));
+      expect(sc.congregationActivePublishersCount, equals(3));
+      expect(sc.activePublishersCount, equals(5));
+      expect(sc.nativeTotalCount, equals(3));
+      expect(sc.nativeBaptizedCount, equals(2));
+      expect(sc.nativeUnbaptizedCount, equals(1));
+      expect(sc.unworkedTerritoriesInPeriodCount, equals(1)); // T-02!
+
+      // Gera PDF da Visita SC e Mapa PDF com distância customizada
+      final scPdf =
+          await HourglassPdfService.generateCircuitOverseerVisitPdfBytes(
+            ws,
+            startMonthKey: '2026-06',
+            endMonthKey: '2026-08',
+            referenceNow: DateTime(2026, 8, 15),
+          );
+      expect(String.fromCharCodes(scPdf.take(4)), '%PDF');
+
+      final mapPdf = await HourglassMapPdfService.generateTerritoryMapPdfBytes(
+        ws,
+        [ws.territories.first],
+        includeTiles: false,
+        targetDistanceMeters: 200,
+      );
+      expect(String.fromCharCodes(mapPdf.take(4)), '%PDF');
+    });
+
+    testWidgets(
+      'UI exibe Grupo 1, badges PE/Nativo, 4 sub-abas em Assistência e filtros De/Até do SC',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = HourglassRepository(db: db);
+        await repo.importBackupJson(
+          jsonEncode({
+            'congregation': {
+              'id': 1,
+              'number': 990002,
+              'name': 'Cong Sul Teste',
+            },
+            'publishers': [
+              {
+                'id': 1,
+                'firstname': 'Especial',
+                'lastname': 'Silva',
+                'status': 'Special',
+                'groupId': 1,
+                'baptism': '2017-01-01',
+                'fa_native_ticuna': true,
+              },
+              {
+                'id': 2,
+                'firstname': 'Publicador',
+                'lastname': 'Costa',
+                'status': 'Publisher',
+                'groupId': 1,
+                'baptism': '',
+                'fa_native_ticuna': true,
+              },
+            ],
+            'monthlyTotals': [
+              {
+                'month': '2026-09',
+                'pub': {'active': 18, 'count': 18, 'hours': 150, 'studies': 12},
+                'aux': {'count': 0, 'hours': 0},
+                'reg': {'count': 2, 'hours': 100, 'studies': 4},
+              },
+              {
+                'month': '2026-10',
+                'pub': {'active': 18, 'count': 18, 'hours': 160, 'studies': 14},
+                'aux': {'count': 0, 'hours': 0},
+                'reg': {'count': 2, 'hours': 110, 'studies': 5},
+              },
+            ],
+            'attendance': [
+              {
+                'month': '2026-09',
+                'attendanceGroupId': 0,
+                'mwAvg': 30,
+                'weAvg': 38,
+              },
+              {
+                'month': '2026-10',
+                'attendanceGroupId': 0,
+                'mwAvg': 32,
+                'weAvg': 40,
+              },
+            ],
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [databaseProvider.overrideWithValue(db)],
+            child: const MaterialApp(home: HourglassHubScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Painel SC exibe nova redação "Dirigem estudos bíblicos" e contagem Nativos
+        expect(find.textContaining('Dirigem estudos bíblicos'), findsOneWidget);
+        expect(
+          find.textContaining('Nativos (Ticunas): 2 total'),
+          findsOneWidget,
+        );
+
+        // Aba Assistência exibe as 4 sub-abas
+        await tester.tap(find.text('Assistência'));
+        await tester.pumpAndSettle();
+        expect(find.text('Resumo S-88'), findsOneWidget);
+        expect(find.text('Nativos (Ticunas)'), findsOneWidget);
+        expect(find.text('Zoom'), findsOneWidget);
+        expect(find.text('WhatsApp'), findsOneWidget);
+
+        await tester.tap(find.text('Zoom'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Assistência · Zoom (Total & Nativos)'),
+          findsOneWidget,
+        );
+
+        // Aba Relatórios -> Grupos exibe Grupo 1 recuperado + PE + Nativo (Ticuna)
+        await tester.tap(find.text('Relatórios'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Grupos'));
+        await tester.pumpAndSettle();
+        expect(find.text('Grupo 1'), findsOneWidget);
+        expect(find.text('PE'), findsOneWidget);
+        expect(find.text('Nativo (Ticuna)'), findsWidgets);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 100));
+      },
+    );
   });
 }

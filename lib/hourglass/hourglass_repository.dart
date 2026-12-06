@@ -655,6 +655,18 @@ class HourglassRepository {
     await _saveAddressesSlice(ws.copyWith(territoryAddresses: updated));
   }
 
+  Future<void> upsertPublisher(HourglassPublisher publisher) async {
+    final ws = await loadWorkspace();
+    final list = List<HourglassPublisher>.from(ws.publishers);
+    final idx = list.indexWhere((p) => p.id == publisher.id);
+    if (idx >= 0) {
+      list[idx] = publisher;
+    } else {
+      list.add(publisher);
+    }
+    await _savePeopleSlice(ws.copyWith(publishers: list));
+  }
+
   Future<void> upsertAttendanceMonth(HourglassAttendanceRow row) async {
     final ws = await loadWorkspace();
     final list = List<HourglassAttendanceRow>.from(ws.attendance);
@@ -742,6 +754,16 @@ class HourglassRepository {
       }
     });
   }
+
+  Future<void> _savePeopleSlice(HourglassWorkspace ws) => _upsertSlice(
+    id: slicePeopleId,
+    category: categoryPeople,
+    title: 'Hourglass Publicadores',
+    payload: {
+      'publishers': ws.publishers.map((p) => p.toJson()).toList(),
+      'notPublishers': ws.notPublishers.map((n) => n.toJson()).toList(),
+    },
+  );
 
   Future<void> _saveStatsSlice(HourglassWorkspace ws) => _upsertSlice(
     id: sliceStatsId,

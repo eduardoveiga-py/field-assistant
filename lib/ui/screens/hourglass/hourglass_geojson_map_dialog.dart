@@ -66,6 +66,7 @@ class _HourglassGeoJsonMapDialogState
   bool _autoPreserveCodeOnStep = false;
   bool _busyPdf = false;
   MapLayerStyle _mapStyle = TileCacheService.instance.activeStyle;
+  int? _distanceMeters;
   HourglassMapInteractionMode _mode = HourglassMapInteractionMode.browse;
   int _fitRevision = 0;
 
@@ -1475,6 +1476,7 @@ class _HourglassGeoJsonMapDialogState
         ws,
         [territory],
         tileStyle: _mapStyle,
+        targetDistanceMeters: _distanceMeters,
       );
       final safeNum = territory.number.replaceAll(
         RegExp(r'[^A-Za-z0-9_-]'),
@@ -1857,8 +1859,10 @@ class _HourglassGeoJsonMapDialogState
           : null,
       selectedVertexIndex: _selectedVertexIdx,
       initialLayerStyle: _mapStyle,
+      selectedDistanceMeters: _distanceMeters,
       fitRevision: _fitRevision,
       onLayerStyleChanged: (next) => setState(() => _mapStyle = next),
+      onDistanceMetersChanged: (d) => setState(() => _distanceMeters = d),
       onMapTapGeo: (pt) {
         if (_mode == HourglassMapInteractionMode.drawPolygon) {
           setState(() {

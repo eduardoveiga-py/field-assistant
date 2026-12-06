@@ -46,6 +46,9 @@ class HourglassPortService {
     'notPublishers',
     'addresses',
     'fsGroups',
+    'fs_groups',
+    'fsgroups',
+    'groups',
     'attendance',
     'reports',
     'monthlyTotals',
@@ -95,7 +98,13 @@ class HourglassPortService {
       HourglassNotPublisher.fromJson,
     );
     final addrs = _rawMapList(root['addresses']);
-    final fsGroups = _mapList(root['fsGroups'], HourglassFsGroup.fromJson);
+    final fsGroups = _mapList(
+      root['fsGroups'] ??
+          root['fs_groups'] ??
+          root['fsgroups'] ??
+          root['groups'],
+      HourglassFsGroup.fromJson,
+    );
 
     var attRows = const <HourglassAttendanceRow>[];
     var attGroups = const <Map<String, dynamic>>[];
@@ -262,11 +271,57 @@ class HourglassPortService {
         for (final r in baseList) '${r.month}_${r.attendanceGroupId}': r,
       };
       for (final r in incList) {
-        map['${r.month}_${r.attendanceGroupId}'] = r;
+        final key = '${r.month}_${r.attendanceGroupId}';
+        final prev = map[key];
+        final preserved =
+            (!r.channels.hasAnyData && prev != null && prev.channels.hasAnyData)
+            ? r.copyWithChannels(prev.channels)
+            : r;
+        map[key] = preserved;
       }
       final list = map.values.toList()
         ..sort((a, b) => b.month.compareTo(a.month));
       return list;
+    }
+
+    List<HourglassPublisher> mergePublishers(
+      List<HourglassPublisher> baseList,
+      List<HourglassPublisher> incList,
+    ) {
+      final map = <int, HourglassPublisher>{for (final p in baseList) p.id: p};
+      for (final inc in incList) {
+        final prev = map[inc.id];
+        if (prev != null) {
+          final hasSp = inc.raw.containsKey('fa_special_pioneer');
+          final hasNat = inc.raw.containsKey('fa_native_ticuna');
+          map[inc.id] = inc.copyWith(
+            isSpecialPioneerOverride: hasSp
+                ? (inc.raw['fa_special_pioneer'] as bool?)
+                : (prev.raw['fa_special_pioneer'] as bool?),
+            isNativeTicunaOverride: hasNat
+                ? (inc.raw['fa_native_ticuna'] as bool?)
+                : (prev.raw['fa_native_ticuna'] as bool?),
+          );
+        } else {
+          map[inc.id] = inc;
+        }
+      }
+      return map.values.toList();
+    }
+
+    List<HourglassReport> mergeReports(
+      List<HourglassReport> baseList,
+      List<HourglassReport> incList,
+    ) {
+      String keyOf(HourglassReport r) =>
+          r.id > 0 ? 'id:${r.id}' : 'u:${r.userId}_${r.year}_${r.month}';
+      final map = <String, HourglassReport>{
+        for (final r in baseList) keyOf(r): r,
+      };
+      for (final r in incList) {
+        map[keyOf(r)] = r;
+      }
+      return map.values.toList();
     }
 
     List<HourglassMonthlyTotal> mergeTotals(
@@ -297,11 +352,7 @@ class HourglassPortService {
 
     return HourglassWorkspace(
       congregation: mergedCong,
-      publishers: mergeById(
-        current.publishers,
-        incoming.publishers,
-        (e) => e.id,
-      ),
+      publishers: mergePublishers(current.publishers, incoming.publishers),
       notPublishers: mergeById(
         current.notPublishers,
         incoming.notPublishers,
@@ -317,7 +368,7 @@ class HourglassPortService {
       attendanceGroups: incoming.attendanceGroups.isNotEmpty
           ? incoming.attendanceGroups
           : current.attendanceGroups,
-      reports: mergeById(current.reports, incoming.reports, (e) => e.id),
+      reports: mergeReports(current.reports, incoming.reports),
       monthlyTotals: mergeTotals(current.monthlyTotals, incoming.monthlyTotals),
       privileges: mergedPrivs,
       userPrivileges: incoming.userPrivileges.isNotEmpty

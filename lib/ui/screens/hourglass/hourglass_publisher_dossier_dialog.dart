@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../providers.dart';
@@ -54,9 +55,20 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
         liveWs.territoryRecords.where((r) => r.userId == livePub.id).toList()
           ..sort((a, b) => b.start.compareTo(a.start));
 
-    final groupName = livePub.groupId != null
-        ? (liveWs.fsGroupsById[livePub.groupId!]?.name ??
-              'Grupo ${livePub.groupId}')
+    final resolvedGroups = liveWs.resolvedFsGroups;
+    HourglassFsGroup? pubGroup;
+    if (livePub.groupId != null) {
+      for (final g in resolvedGroups) {
+        if (g.id == livePub.groupId) {
+          pubGroup = g;
+          break;
+        }
+      }
+    }
+    final groupName = pubGroup != null
+        ? (pubGroup.name.isNotEmpty ? pubGroup.name : 'Grupo ${pubGroup.id}')
+        : livePub.groupId != null
+        ? 'Grupo ${livePub.groupId}'
         : 'Sem grupo';
 
     final phone = livePub.displayPhone;
@@ -166,6 +178,14 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
                           launchUrl(Uri.parse('mailto:${livePub.email}')),
                     ),
                 ],
+              ),
+              const SizedBox(height: 12),
+              _buildLocalClassificationCard(
+                context,
+                ref,
+                livePub,
+                resolvedGroups,
+                isDark,
               ),
               if (recentReports.isNotEmpty) ...[
                 const SizedBox(height: 14),
@@ -337,6 +357,134 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLocalClassificationCard(
+    BuildContext context,
+    WidgetRef ref,
+    HourglassPublisher pub,
+    List<HourglassFsGroup> groups,
+    bool isDark,
+  ) {
+    Future<void> saveUpdate(HourglassPublisher next, String label) async {
+      try {
+        await ref.read(hourglassRepositoryProvider).upsertPublisher(next);
+      } catch (e, st) {
+        AppLogger.warning(
+          'Falha ao salvar classificação do publicador ($label)',
+          e,
+          st,
+        );
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Erro ao atualizar $label: $e'),
+              backgroundColor: Colors.redAccent,
+            ),
+          );
+        }
+      }
+    }
+
+    final validGroupIds = {for (final g in groups) g.id};
+    final currentGroupValue =
+        (pub.groupId != null && validGroupIds.contains(pub.groupId))
+        ? pub.groupId
+        : null;
+
+    return Material(
+      color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: Theme.of(context).dividerColor.withValues(alpha: 0.6),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Classificação & Grupo de Campo',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Pioneiro Especial',
+                style: TextStyle(fontSize: 13),
+              ),
+              subtitle: const Text(
+                'Relatório separado do S-1 da congregação e somado no Total Geral',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              value: pub.isSpecialPioneer,
+              onChanged: (v) => saveUpdate(
+                pub.copyWith(isSpecialPioneerOverride: v),
+                'Pioneiro Especial',
+              ),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Publicador Nativo (Ticuna)',
+                style: TextStyle(fontSize: 13),
+              ),
+              subtitle: const Text(
+                'Computado nos totais de nativos (batizados / não batizados) do SC',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              value: pub.isNativeTicuna,
+              onChanged: (v) => saveUpdate(
+                pub.copyWith(isNativeTicunaOverride: v),
+                'Nativo (Ticuna)',
+              ),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                const Text(
+                  'Grupo de Campo:',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: DropdownButton<int?>(
+                    isExpanded: true,
+                    isDense: true,
+                    value: currentGroupValue,
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('Sem grupo'),
+                      ),
+                      for (final g in groups)
+                        DropdownMenuItem<int?>(
+                          value: g.id,
+                          child: Text(
+                            g.name.isNotEmpty ? g.name : 'Grupo ${g.id}',
+                          ),
+                        ),
+                    ],
+                    onChanged: (nextId) => saveUpdate(
+                      pub.copyWith(
+                        groupId: nextId,
+                        clearGroupId: nextId == null,
+                      ),
+                      'Grupo de Campo',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

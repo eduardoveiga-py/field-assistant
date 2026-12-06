@@ -318,6 +318,8 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
   Future<void> _exportCircuitOverseerPdf(
     HourglassWorkspace ws, {
     int monthsWindow = 6,
+    String? startMonthKey,
+    String? endMonthKey,
   }) async {
     setState(() => _busy = true);
     try {
@@ -325,10 +327,14 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
           await HourglassPdfService.generateCircuitOverseerVisitPdfBytes(
             ws,
             monthsWindow: monthsWindow,
+            startMonthKey: startMonthKey,
+            endMonthKey: endMonthKey,
           );
       final now = DateTime.now();
-      final name =
-          'visita_superintendente_${monthsWindow}m_${now.year}${now.month.toString().padLeft(2, '0')}.pdf';
+      final spanTag = (startMonthKey != null && endMonthKey != null)
+          ? '${startMonthKey}_a_$endMonthKey'
+          : '${monthsWindow}m_${now.year}${now.month.toString().padLeft(2, '0')}';
+      final name = 'visita_superintendente_$spanTag.pdf';
       await BinaryFileSaver.saveBytes(
         fileName: name,
         bytes: bytes,
@@ -493,8 +499,13 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                     setState(() => _jumpRegionFilter = region);
                     _tabController.animateTo(3);
                   },
-                  onExportCircuitOverseerPdf: (m) =>
-                      _exportCircuitOverseerPdf(ws, monthsWindow: m),
+                  onExportCircuitOverseerPdf: (m, startKey, endKey) =>
+                      _exportCircuitOverseerPdf(
+                        ws,
+                        monthsWindow: m,
+                        startMonthKey: startKey,
+                        endMonthKey: endKey,
+                      ),
                 ),
                 HourglassAttendanceTab(workspace: ws),
                 HourglassReportsTab(workspace: ws),

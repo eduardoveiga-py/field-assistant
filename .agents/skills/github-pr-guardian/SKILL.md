@@ -48,8 +48,9 @@ Antes de abrir ou atualizar qualquer PR:
    .\tool\pre_push.ps1
    ```
 
-## 6. Pós-abertura do PR
-- **Comunicação com o usuário:** Sempre informar claramente ao usuário que as mudanças só entram no IPA/Web após o merge do PR na `master` e conclusão do workflow de build.
+## 6. Pós-abertura e envio ao PR (Artefatos Padrão)
+- **Geração padrão de artefatos de teste:** Sempre que enviar commits à branch/PR no GitHub (após validação local verde), dispare automaticamente `gh workflow run ci.yml --ref <branch> -f build_native_platforms=true` para gerar os artefatos de teste multiplataforma (Android APK, iOS IPA, Windows, Linux, macOS e Web), e informe o ID/URL da execução ao usuário.
+- **Comunicação com o usuário:** Sempre informar claramente ao usuário que as mudanças só entram em produção (release/Web oficial na master) após o merge do PR na `master` e conclusão do workflow de build.
 - **Auto-merge e status checks:** Confirmar se o auto-merge foi ativado (`gh pr merge <PR> --auto --squash` ou via UI) ou se algum check precisa de ação manual.
 ## 7. Ferramentas de CI e Release (actionlint, Codecov, Release Please)
 - **actionlint:** Validação automática de workflows em `.github/workflows/` a cada PR.

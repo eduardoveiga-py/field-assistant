@@ -46,6 +46,8 @@ class HourglassSlippyMapWidget extends StatefulWidget {
   final int? selectedVertexIndex;
   final MapLayerStyle initialLayerStyle;
   final ValueChanged<MapLayerStyle>? onLayerStyleChanged;
+  final int? selectedDistanceMeters;
+  final ValueChanged<int?>? onDistanceMetersChanged;
   final ValueChanged<GeoPointLatLng>? onMapTapGeo;
   final void Function(int index, GeoPointLatLng nextPoint)? onDraftVertexMoved;
   final ValueChanged<int>? onDraftVertexTap;
@@ -62,6 +64,8 @@ class HourglassSlippyMapWidget extends StatefulWidget {
     this.selectedVertexIndex,
     this.initialLayerStyle = MapLayerStyle.standard,
     this.onLayerStyleChanged,
+    this.selectedDistanceMeters,
+    this.onDistanceMetersChanged,
     this.onMapTapGeo,
     this.onDraftVertexMoved,
     this.onDraftVertexTap,
@@ -79,6 +83,7 @@ class HourglassSlippyMapWidget extends StatefulWidget {
 class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
   late MapLayerStyle _style;
   bool _preferStreetDetail = true;
+  int? _distanceMeters;
   double _centerLat = GeolocationHelper.defaultLat;
   double _centerLng = GeolocationHelper.defaultLng;
   double _zoom = 16.5;
@@ -91,12 +96,24 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
   void initState() {
     super.initState();
     _style = widget.initialLayerStyle;
+    _distanceMeters = widget.selectedDistanceMeters;
     _computeInitialCenterFromLayers();
   }
 
   @override
   void didUpdateWidget(covariant HourglassSlippyMapWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedDistanceMeters != widget.selectedDistanceMeters) {
+      _distanceMeters = widget.selectedDistanceMeters;
+      if (_distanceMeters != null) {
+        _zoom = HourglassMapProjection.zoomForScaleDistance(
+          latitude: _centerLat,
+          distanceMeters: _distanceMeters!,
+        );
+      } else {
+        _fitToBounds(_lastViewportSize);
+      }
+    }
     if (oldWidget.fitRevision != widget.fitRevision) {
       _fitToBounds(_lastViewportSize);
     }
@@ -152,6 +169,12 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
   }
 
   double _bestZoomFor(HourglassGeoBounds bounds, Size viewport) {
+    if (_distanceMeters != null) {
+      return HourglassMapProjection.zoomForScaleDistance(
+        latitude: bounds.center.latitude,
+        distanceMeters: _distanceMeters!,
+      );
+    }
     return HourglassMapProjection.chooseContinuousFitZoom(
       bounds: bounds,
       viewportWidth: viewport.width,
@@ -180,10 +203,32 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
     });
   }
 
+  void _selectDistancePreset(int? meters) {
+    setState(() {
+      _distanceMeters = meters;
+      if (meters != null) {
+        _zoom = HourglassMapProjection.zoomForScaleDistance(
+          latitude: _centerLat,
+          distanceMeters: meters,
+        );
+      } else {
+        final b = _combinedBounds();
+        if (b != null) {
+          _centerLat = b.center.latitude;
+          _centerLng = b.center.longitude;
+          _zoom = _bestZoomFor(b, _lastViewportSize);
+        }
+      }
+    });
+    widget.onDistanceMetersChanged?.call(meters);
+  }
+
   void _changeZoom(double delta) {
     setState(() {
+      _distanceMeters = null;
       _zoom = (_zoom + delta).clamp(8.0, 19.0);
     });
+    widget.onDistanceMetersChanged?.call(null);
   }
 
   static bool _pointInRing(GeoPointLatLng pt, List<GeoPointLatLng> ring) {
@@ -239,7 +284,7 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
           preferStreetDetail: _preferStreetDetail,
           minTileZoom: 8,
           maxTileZoom: 18,
-          maxTileCount: 42,
+          maxTileCount: 56,
         );
         final tileScale = math.pow(2.0, _zoom - tileZoom).toDouble();
         final tileDrawSize = HourglassMapProjection.tileSize * tileScale;
@@ -741,6 +786,77 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                               ),
                             ),
                           ),
+                          const SizedBox(height: 6),
+                          Material(
+                            elevation: 3,
+                            borderRadius: BorderRadius.circular(10),
+                            color: isDark
+                                ? const Color(0xFF1E293B)
+                                      .withValues(alpha: 0.94)
+                                : Colors.white.withValues(alpha: 0.95),
+                            child: PopupMenuButton<int>(
+                              tooltip: 'Escolher distância da escala do mapa',
+                              initialValue: _distanceMeters ?? -1,
+                              onSelected: (v) =>
+                                  _selectDistancePreset(v < 0 ? null : v),
+                              itemBuilder: (_) => [
+                                PopupMenuItem<int>(
+                                  value: -1,
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.center_focus_strong,
+                                        size: 17,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      const Expanded(
+                                        child: Text('Auto (Enquadrar)'),
+                                      ),
+                                      if (_distanceMeters == null)
+                                        const Icon(Icons.check, size: 16),
+                                    ],
+                                  ),
+                                ),
+                                for (final m
+                                    in HourglassMapProjection
+                                        .scaleDistancePresets)
+                                  PopupMenuItem<int>(
+                                    value: m,
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.straighten, size: 17),
+                                        const SizedBox(width: 8),
+                                        Expanded(child: Text('$m m')),
+                                        if (_distanceMeters == m)
+                                          const Icon(Icons.check, size: 16),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.straighten, size: 16),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      _distanceMeters == null
+                                          ? 'Dist: Auto'
+                                          : 'Dist: ${_distanceMeters}m',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
                           const SizedBox(height: 8),
                           Material(
                             elevation: 3,
@@ -796,13 +912,13 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                                   endIndent: 6,
                                 ),
                                 IconButton(
-                                  tooltip: 'Enquadrar território',
+                                  tooltip: 'Enquadrar território (Auto)',
                                   visualDensity: VisualDensity.compact,
                                   icon: const Icon(
                                     Icons.center_focus_strong,
                                     size: 18,
                                   ),
-                                  onPressed: () => _fitToBounds(curSize),
+                                  onPressed: () => _selectDistancePreset(null),
                                 ),
                               ],
                             ),
