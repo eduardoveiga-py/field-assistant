@@ -108,9 +108,18 @@ class TileCacheService {
     return '${style.id}/$version/$z/$x/$y';
   }
 
-  static Uint8List? getFromMemory(int z, int x, int y, [MapLayerStyle? style]) {
+  static Uint8List? getFromMemory(
+    int z,
+    int x,
+    int y, [
+    MapLayerStyle? style,
+    bool preferOnlineStreetDetail = false,
+  ]) {
     final s = style ?? instance.activeStyle;
-    final key = _cacheKey(z, x, y, s);
+    final baseKey = _cacheKey(z, x, y, s);
+    final key = preferOnlineStreetDetail && s == MapLayerStyle.standard
+        ? '$baseKey:detail'
+        : baseKey;
     final mem = _memoryCache.remove(key);
     if (mem != null) {
       _memoryCache[key] = mem; // LRU: preserva os tiles mais recentes
@@ -201,9 +210,12 @@ class TileCacheService {
     int y, [
     MapLayerStyle? style,
     bool fromWidget = false,
+    bool preferOnlineStreetDetail = false,
   ]) {
     final s = style ?? _activeStyle;
-    final key = _cacheKey(z, x, y, s);
+    final key = preferOnlineStreetDetail && s == MapLayerStyle.standard
+        ? '${_cacheKey(z, x, y, s)}:detail'
+        : _cacheKey(z, x, y, s);
     final mem = _memoryCache.remove(key);
     if (mem != null) {
       _memoryCache[key] = mem; // LRU: mantém tiles ativos no topo do cache
@@ -234,8 +246,8 @@ class TileCacheService {
       // Deixa a referência do Future ser registrada antes de qualquer retorno.
       await Future<void>.value();
       try {
-        // 1. Tenta carregar do pacote regional .mbtiles
-        if (s == MapLayerStyle.standard) {
+        Future<Uint8List?> tryMbtiles() async {
+          if (s != MapLayerStyle.standard) return null;
           try {
             final mbtile = await MBTilesService.instance.getTile(z, x, y);
             if (mbtile != null && mbtile.isNotEmpty) {
@@ -254,17 +266,32 @@ class TileCacheService {
               st,
             );
           }
+          return null;
+        }
+
+        if (!preferOnlineStreetDetail) {
+          // 1. Padrão offline-first: tenta carregar do pacote regional .mbtiles
+          final offlineTile = await tryMbtiles();
+          if (offlineTile != null) return offlineTile;
         }
 
         // 2. Cache em disco / rede. Resultados antigos não alimentam cache novo.
         final res = await backend.getTile(z, x, y, s);
-        if (res != null && res.isNotEmpty && _cacheGeneration == generation) {
-          if (_memoryCache.length >= 600) {
-            _memoryCache.remove(_memoryCache.keys.first);
+        if (res != null && res.isNotEmpty) {
+          if (_cacheGeneration == generation) {
+            if (_memoryCache.length >= 600) {
+              _memoryCache.remove(_memoryCache.keys.first);
+            }
+            _memoryCache[key] = res;
           }
-          _memoryCache[key] = res;
+          return res;
         }
-        return res;
+
+        if (preferOnlineStreetDetail) {
+          // Fallback offline para .mbtiles caso a rede/cache não tenha retornado tile
+          return await tryMbtiles();
+        }
+        return null;
       } finally {
         if (!fromWidget) {
           final rem = (_directRequests[key] ?? 1) - 1;
@@ -330,6 +357,7 @@ class CachedTileWidget extends StatefulWidget {
   final double size;
   final bool isDark;
   final MapLayerStyle? layerStyle;
+  final bool preferOnlineStreetDetail;
 
   const CachedTileWidget({
     super.key,
@@ -339,6 +367,7 @@ class CachedTileWidget extends StatefulWidget {
     this.size = 256.0,
     required this.isDark,
     this.layerStyle,
+    this.preferOnlineStreetDetail = false,
   });
 
   @override
@@ -386,6 +415,7 @@ class _CachedTileWidgetState extends State<CachedTileWidget> {
       widget.x,
       widget.y,
       _effectiveStyle,
+      widget.preferOnlineStreetDetail,
     );
     if (_tileBytes == null) {
       _loadTile();
@@ -420,6 +450,7 @@ class _CachedTileWidgetState extends State<CachedTileWidget> {
     if (oldWidget.z != widget.z ||
         oldWidget.x != widget.x ||
         oldWidget.y != widget.y ||
+        oldWidget.preferOnlineStreetDetail != widget.preferOnlineStreetDetail ||
         oldStyle != newStyle) {
       ++_requestId; // invalida qualquer resposta anterior mesmo se houver cache exato
       _releaseConsumer();
@@ -428,6 +459,7 @@ class _CachedTileWidgetState extends State<CachedTileWidget> {
         widget.x,
         widget.y,
         newStyle,
+        widget.preferOnlineStreetDetail,
       );
       _parentLevels = 0;
       if (exact != null) {
@@ -482,6 +514,7 @@ class _CachedTileWidgetState extends State<CachedTileWidget> {
           widget.y,
           style,
           true,
+          widget.preferOnlineStreetDetail,
         );
       } catch (e, st) {
         AppLogger.debug('Falha ao carregar tile.', e, st);

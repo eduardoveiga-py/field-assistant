@@ -16,6 +16,7 @@ import 'package:ministerio_pessoal/hourglass/hourglass_port_service.dart';
 import 'package:ministerio_pessoal/hourglass/hourglass_repository.dart';
 import 'package:ministerio_pessoal/knowledge/knowledge_manager.dart';
 import 'package:ministerio_pessoal/knowledge/knowledge_search_common.dart';
+import 'package:ministerio_pessoal/territory/geocoding_service.dart';
 import 'package:ministerio_pessoal/ui/main_navigation_shell.dart';
 import 'package:ministerio_pessoal/ui/providers.dart';
 import 'package:ministerio_pessoal/ui/screens/hourglass/hourglass_geojson_map_dialog.dart';
@@ -793,6 +794,465 @@ void main() {
 
         expect(find.byType(HourglassHubScreen), findsOneWidget);
         expect(find.text('Hourglass · Gestão Congregacional'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 100));
+      },
+    );
+
+    test('Sanitização de Map.toString legado, Gerenciador de Etiquetas, Ordenação S-13 e Projeção Z17+/Pinos Sobrepostos', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = HourglassRepository(db: db);
+
+      final legacyBackup = jsonEncode({
+        'congregation': {'id': 1, 'number': 154484, 'name': 'Cong Teste'},
+        'publishers': [
+          {
+            'id': 1,
+            'firstname': 'João',
+            'lastname': 'Pedro',
+            'status': 'Publisher',
+          },
+          {
+            'id': 2,
+            'firstname': 'Maria',
+            'lastname': 'Silva',
+            'status': 'Publisher',
+          },
+        ],
+        'territories': [
+          {
+            'id': 10,
+            'number': 'T-10',
+            'locality': 'Bairro Novo',
+            'tags': [
+              '{id: 20547, name: Cidade , category: terr, color: danger, allow_multi: true, global: false}',
+            ],
+            'boundaries': '{"type":"Polygon","coordinates":[[[-67.943,-3.105],[-67.940,-3.105],[-67.940,-3.103],[-67.943,-3.103],[-67.943,-3.105]]]}',
+          },
+          {
+            'id': 2,
+            'number': 'T-2',
+            'locality': 'Lago Grande',
+            'tags': [
+              '{id: 8619, name: Lago Grande, category: terr, color: info, allow_multi: true, global: false}',
+            ],
+          },
+          {
+            'id': 3,
+            'number': 'COM-01',
+            'locality': 'Aldeia Alto',
+            'tags': [
+              '{id: 45569, name: Comunidades, category: terr, color: light, allow_multi: true, global: false}',
+            ],
+          },
+        ],
+        'territoryRecords': [
+          {
+            'id': 501,
+            'territoryId': 10,
+            'userId': 1,
+            'start': '2025-05-01',
+            'end': '2025-06-01',
+          },
+          {
+            'id': 502,
+            'territoryId': 10,
+            'userId': 2,
+            'start': '2026-01-10',
+            'end': '2026-02-01',
+          },
+        ],
+        'territoryAddresses': [
+          {
+            'id': 901,
+            'territoryId': 10,
+            'sortOrder': 1,
+            'line1': 'D001',
+            'tags': ['{id: 99, name: Comércio, category: addr, color: info}'],
+            'location': {'x': -67.9415, 'y': -3.1040},
+          },
+          {
+            'id': 902,
+            'territoryId': 10,
+            'sortOrder': 2,
+            'line1': 'D002',
+            'location': {'x': -67.9415, 'y': -3.1040},
+          },
+        ],
+      });
+
+      final ws = await repo.importBackupJson(legacyBackup);
+      expect(
+        ws.availableTerritoryTags,
+        containsAll(['Cidade', 'Lago Grande', 'Comunidades']),
+      );
+      expect(ws.availableTerritoryTags.any((t) => t.contains('{id:')), isFalse);
+      expect(ws.territoryAddresses.first.tags, ['Comércio']);
+
+      // Exportação limpa preserva objeto estruturado e remove lixo Map.toString()
+      final exported = HourglassPortService.exportToJson(ws);
+      expect(exported.contains('{id: 20547'), isFalse);
+
+      // Prioridade S-13: T-2 e COM-01 nunca foram trabalhados (ordenados antes de T-10)
+      final priority = ws.buildTerritoryHealthList();
+      expect(priority.last.territory.number, 'T-10');
+      expect(priority.first.territory.number, isNot('T-10'));
+
+      // Excluir tag 'Comunidades' remove COM-01 da Folha S-13; filtro endereço 'Comércio' isola T-10
+      final noComunidades = ws.buildS13SheetRows(
+        excludedTags: const {'Comunidades'},
+      );
+      expect(
+        noComunidades.any((r) => r.health.territory.number == 'COM-01'),
+        isFalse,
+      );
+      final onlyComercio = ws.buildS13SheetRows(addressTagFilter: 'Comércio');
+      expect(onlyComercio.map((r) => r.health.territory.number).toList(), [
+        'T-10',
+      ]);
+
+      // Ordenação natural por código ASC e DESC
+      final byCodeAsc = HourglassWorkspace.sortTerritoryHealthList(
+        priority,
+        sortBy: HourglassS13SortField.code,
+        ascending: true,
+      );
+      expect(byCodeAsc.map((h) => h.territory.number).toList(), [
+        'COM-01',
+        'T-2',
+        'T-10',
+      ]);
+      final byCodeDesc = HourglassWorkspace.sortTerritoryHealthList(
+        priority,
+        sortBy: HourglassS13SortField.code,
+        ascending: false,
+      );
+      expect(byCodeDesc.map((h) => h.territory.number).toList(), [
+        'T-10',
+        'T-2',
+        'COM-01',
+      ]);
+
+      // Tag Manager: criar, renomear/recolorir, excluir + transferir endereço
+      await repo.createAndAssignTerritoryTag(
+        name: 'Centro Expandido',
+        color: 'primary',
+        territoryIds: [10],
+      );
+      await repo.renameOrRecolorTerritoryTag(
+        oldName: 'Centro Expandido',
+        newName: 'Centro Comercial',
+        newColor: 'warning',
+      );
+      var updatedWs = await repo.loadWorkspace();
+      final t10 = updatedWs.territories.firstWhere((t) => t.id == 10);
+      expect(t10.hasTag('Centro Comercial'), isTrue);
+      expect(
+        t10.tagObjects
+            .firstWhere((e) => e.displayName == 'Centro Comercial')
+            .color,
+        'warning',
+      );
+
+      await repo.deleteTerritoryTag('Centro Comercial');
+      updatedWs = await repo.loadWorkspace();
+      expect(
+        updatedWs.territories
+            .firstWhere((t) => t.id == 10)
+            .hasTag('Centro Comercial'),
+        isFalse,
+      );
+
+      await repo.transferTerritoryAddress(addressId: 902, targetTerritoryId: 2);
+      updatedWs = await repo.loadWorkspace();
+      expect(
+        updatedWs.territoryAddresses.firstWhere((a) => a.id == 902).territoryId,
+        2,
+      );
+
+      // Projeção contínua + Zoom de detalhe Z17+ + Pinos sobrepostos separados preservando nº exato
+      const bounds = HourglassGeoBounds(
+        minLat: -3.105,
+        maxLat: -3.103,
+        minLon: -67.943,
+        maxLon: -67.940,
+      );
+      final fitZoom = HourglassMapProjection.chooseContinuousFitZoom(
+        bounds: bounds,
+        viewportWidth: 540,
+        viewportHeight: 420,
+      );
+      expect(fitZoom, greaterThan(16.0));
+      final originPx = HourglassMapProjection.lon2pixelX(
+        bounds.minLon,
+        fitZoom,
+      );
+      final originPy = HourglassMapProjection.lat2pixelY(
+        bounds.maxLat,
+        fitZoom,
+      );
+      expect(
+        HourglassMapProjection.chooseDetailTileZoom(
+          effectiveZoom: fitZoom,
+          originPx: originPx,
+          originPy: originPy,
+          viewportWidth: 540,
+          viewportHeight: 420,
+        ),
+        greaterThanOrEqualTo(17),
+      );
+
+      final pins = HourglassMapProjection.layoutAddressPins(
+        allSortedAddresses: ws.territoryAddresses,
+        project: (_, _) => (x: 100.0, y: 100.0),
+        minSpacing: 16.0,
+      );
+      expect(pins.length, 2);
+      expect(pins[0].displayNumber, 1);
+      expect(pins[1].displayNumber, 2);
+      expect(pins[1].isDisplaced, isTrue);
+      final distSq =
+          (pins[0].pinX - pins[1].pinX) * (pins[0].pinX - pins[1].pinX) +
+          (pins[0].pinY - pins[1].pinY) * (pins[0].pinY - pins[1].pinY);
+      expect(distSq, greaterThanOrEqualTo(15.5 * 15.5));
+
+      final pdfMap = await HourglassMapPdfService.generateTerritoryMapPdfBytes(
+        ws,
+        [t10],
+        includeTiles: false,
+      );
+      expect(String.fromCharCodes(pdfMap.take(4)), '%PDF');
+    });
+
+    test('Normalização por publicador corrige distorção 39->20 e gera PDF Visita do Superintendente (SC)', () async {
+      final ws = HourglassWorkspace(
+        congregation: const HourglassCongregation(
+          id: 1,
+          number: 154484,
+          name: 'Ticuna — Sto. Antônio do Içá',
+        ),
+        publishers: [
+          for (var i = 1; i <= 20; i++)
+            HourglassPublisher(
+              id: i,
+              firstname: 'Pub$i',
+              lastname: 'Teste',
+              status: i <= 2 ? 'Regular Pioneer' : 'Publisher',
+              appt: i == 1 ? 'Elder' : (i == 2 ? 'MS' : ''),
+              groupId: i <= 10 ? 1 : 2,
+            ),
+        ],
+        fsGroups: const [
+          HourglassFsGroup(id: 1, name: 'Grupo Centro', overseerId: 1),
+          HourglassFsGroup(id: 2, name: 'Grupo Bairro', overseerId: 2),
+        ],
+        monthlyTotals: const [
+          // Ano anterior: 39 publicadores, 21 estudos (0.54/pub), 240h
+          HourglassMonthlyTotal(
+            month: '2025-10',
+            pub: HourglassMonthlyTierStat(active: 39, count: 39, studies: 12),
+            aux: HourglassMonthlyTierStat(count: 2, hours: 60, studies: 3),
+            reg: HourglassMonthlyTierStat(count: 3, hours: 180, studies: 6),
+          ),
+          // Período atual: 20 publicadores, 16 estudos (0.80/pub!), 180h
+          HourglassMonthlyTotal(
+            month: '2026-10',
+            pub: HourglassMonthlyTierStat(active: 20, count: 20, studies: 10),
+            aux: HourglassMonthlyTierStat(count: 1, hours: 30, studies: 2),
+            reg: HourglassMonthlyTierStat(count: 2, hours: 150, studies: 4),
+          ),
+        ],
+        attendance: const [
+          HourglassAttendanceRow(
+            month: '2025-10',
+            mwAvg: 34,
+            mwCount: 4,
+            weAvg: 42, // 42/39 = 108%
+            weCount: 4,
+          ),
+          HourglassAttendanceRow(
+            month: '2026-10',
+            mwAvg: 21,
+            mwCount: 4,
+            weAvg: 24, // 24/20 = 120%!
+            weCount: 4,
+          ),
+        ],
+        territories: [
+          HourglassTerritory(
+            id: 1,
+            number: 'T-01',
+            locality: 'Cidade',
+            tags: ['Cidade'],
+          ),
+          HourglassTerritory(
+            id: 2,
+            number: 'T-02',
+            locality: 'Betânia',
+            tags: ['Betânia'],
+          ),
+        ],
+        territoryRecords: const [
+          HourglassTerritoryRecord(
+            id: 1,
+            territoryId: 1,
+            userId: 1,
+            start: '2026-09-01',
+            end: '2026-10-01',
+          ),
+        ],
+      );
+
+      final cmp = ws.buildWindowComparison(monthsWindow: 1);
+      expect(cmp, isNotNull);
+      expect(cmp!.hasSignificantHeadcountShift, isTrue);
+      expect(cmp.avgStudiesCurrent, lessThan(cmp.avgStudiesPrevious));
+      expect(
+        cmp.avgStudiesPerPubCurrent,
+        greaterThan(cmp.avgStudiesPerPubPrevious),
+      );
+      expect(
+        cmp.weAttendancePctOfPubsCurrent,
+        greaterThan(cmp.weAttendancePctOfPubsPrevious),
+      );
+
+      final sc = ws.buildCircuitOverseerSummary(
+        monthsWindow: 6,
+        now: DateTime(2026, 11, 1),
+      );
+      expect(sc.activePublishersCount, 20);
+      expect(sc.eldersCount, 1);
+      expect(sc.msCount, 1);
+      expect(sc.regularPioneersCount, 2);
+      expect(sc.territoryStats.completed3mCount, 1);
+      expect(sc.territoryStats.neverWorkedCount, 1);
+
+      final scPdf =
+          await HourglassPdfService.generateCircuitOverseerVisitPdfBytes(
+            ws,
+            monthsWindow: 6,
+            referenceNow: DateTime(2026, 11, 1),
+          );
+      expect(String.fromCharCodes(scPdf.take(4)), '%PDF');
+    });
+
+    testWidgets(
+      'UI exibe etiquetas limpas (sem JSON), recolhe/expande Dashboard e puxa rua via GPS no Stepper',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = HourglassRepository(db: db);
+        final payload = jsonEncode({
+          'congregation': {'id': 1, 'number': 154484, 'name': 'Cong Teste'},
+          'publishers': [
+            {
+              'id': 1,
+              'firstname': 'João',
+              'lastname': 'Pedro',
+              'status': 'Regular Pioneer',
+            },
+          ],
+          'monthlyTotals': [
+            {
+              'month': '2026-10',
+              'pub': {'active': 20, 'count': 20, 'studies': 16},
+              'aux': {'count': 0, 'hours': 0},
+              'reg': {'count': 2, 'hours': 100},
+            },
+          ],
+          'territories': [
+            {
+              'id': 10,
+              'number': 'IND-01',
+              'locality': 'Cidade',
+              'tags': [
+                '{id: 20547, name: Cidade , category: terr, color: danger, allow_multi: true, global: false}',
+              ],
+            },
+          ],
+          'territoryAddresses': [
+            {
+              'id': 1,
+              'territoryId': 10,
+              'sortOrder': 1,
+              'line1': 'D001',
+              'location': {'x': -67.9415, 'y': -3.1040},
+            },
+            {
+              'id': 2,
+              'territoryId': 10,
+              'sortOrder': 2,
+              'line1': 'D002',
+              'location': {'x': -67.9420, 'y': -3.1045},
+            },
+          ],
+        });
+        await repo.importBackupJson(payload);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              hourglassReverseGeocodeProvider.overrideWithValue(
+                (lat, lon) async => ReverseGeocodingResult(
+                  latitude: lat,
+                  longitude: lon,
+                  street: 'Rua Nossa Senhora da Saúde',
+                  neighborhood: 'Centro',
+                  city: 'Santo Antônio do Içá',
+                  state: 'AM',
+                ),
+              ),
+            ],
+            child: const MaterialApp(home: HourglassHubScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Dashboard recolher tudo / mostrar tudo + card Visita do SC
+        expect(
+          find.text('Relatório Visita do Superintendente (SC)'),
+          findsOneWidget,
+        );
+        expect(find.text('Recolher tudo'), findsOneWidget);
+        await tester.tap(find.text('Recolher tudo'));
+        await tester.pumpAndSettle();
+        expect(find.text('Mostrar tudo'), findsOneWidget);
+
+        // Nenhuma string JSON crua visível na aba Territórios & S-13
+        await tester.tap(find.text('Territórios & S-13'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('{id:'), findsNothing);
+        expect(find.text('Cidade (1)'), findsOneWidget);
+        expect(find.text('Etiquetas'), findsOneWidget);
+
+        // Abre modal Mapa Real & GeoJSON e testa stepper + reverse geocode
+        await tester.tap(find.text('Mapa Real & GeoJSON'));
+        await tester.pumpAndSettle();
+        expect(find.text('D001'), findsOneWidget);
+        await tester.tap(find.text('D001'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('1 / 2'), findsOneWidget);
+        expect(find.text('Usar Rua & Preservar "D001"'), findsOneWidget);
+        await tester.tap(find.text('Usar Rua & Preservar "D001"'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Salvar e Próximo'));
+        await tester.pumpAndSettle();
+        expect(find.text('2 / 2'), findsOneWidget);
+
+        final savedWs = await repo.loadWorkspace();
+        final addr1 = savedWs.territoryAddresses.firstWhere((a) => a.id == 1);
+        expect(addr1.line1, 'Rua Nossa Senhora da Saúde');
+        expect(addr1.line2, contains('D001'));
 
         await tester.pumpWidget(const SizedBox());
         await tester.pump(const Duration(milliseconds: 100));

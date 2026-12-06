@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,11 +8,23 @@ import '../../../core/app_logger.dart';
 import '../../../hourglass/hourglass_map_pdf_service.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../reports/binary_file_saver.dart';
+import '../../../territory/geocoding/offline_geocoding_service.dart';
+import '../../../territory/geocoding_service.dart';
 import '../../../territory/geolocation_helper.dart';
 import '../../../territory/routing/external_navigation_launcher.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
 import '../../providers.dart';
 import 'hourglass_slippy_map_widget.dart';
+
+/// Provedor testável para geocodificação reversa (OSM Nominatim + cache local Drift 30d).
+final hourglassReverseGeocodeProvider =
+    Provider<Future<ReverseGeocodingResult?> Function(double lat, double lon)>((
+      ref,
+    ) {
+      final db = ref.read(databaseProvider);
+      return (lat, lon) =>
+          OfflineGeocodingService.reverseGeocode(lat, lon, db: db);
+    });
 
 /// Modal interativo offline-first com mapa real (OSM / Satélite / Relevo / MBTiles),
 /// desenho/ajuste de polígonos GeoJSON, cadastro/edição de endereços e marcações,
@@ -34,8 +48,22 @@ class HourglassGeoJsonMapDialog extends ConsumerStatefulWidget {
 
 class _HourglassGeoJsonMapDialogState
     extends ConsumerState<HourglassGeoJsonMapDialog> {
+  static const List<String> _suggestedAddressTags = <String>[
+    'Comércio',
+    'Casa fechada',
+    'Interessado',
+    'Ticuna',
+    'Espanhol',
+    'Surdo',
+    'Cachorro',
+    'Portão trancado',
+    'Apartamento',
+  ];
+
   final TextEditingController _searchCtrl = TextEditingController();
   bool _onlyDnc = false;
+  String? _addressTagFilter;
+  bool _autoPreserveCodeOnStep = false;
   bool _busyPdf = false;
   MapLayerStyle _mapStyle = TileCacheService.instance.activeStyle;
   HourglassMapInteractionMode _mode = HourglassMapInteractionMode.browse;
@@ -197,242 +225,1153 @@ class _HourglassGeoJsonMapDialogState
     }
   }
 
+  static bool _isEmptyOrGenericLine1(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return true;
+    return RegExp(
+      r'^(ponto|marcacao|marcação|sem rua|s/n)(\s*#?\d*)?$',
+      caseSensitive: false,
+    ).hasMatch(trimmed);
+  }
+
+  static bool _looksLikeMarkerCode(String value) {
+    final trimmed = value.trim();
+    if (_isEmptyOrGenericLine1(trimmed)) return false;
+    if (trimmed.length > 14) return false;
+    final hasStreetKeyword = RegExp(
+      r'\b(rua|r\.|av\.?|avenida|travessa|tv\.?|beco|alameda|estrada|estr\.?|rodovia|rod\.?|praca|praça|largo|vila|comunidade)\b',
+      caseSensitive: false,
+    ).hasMatch(trimmed);
+    if (hasStreetKeyword) return false;
+    if (!trimmed.contains(' ')) return true;
+    return RegExp(r'^[a-zA-Z]{0,5}\s*[-#]?\s*\d+[a-zA-Z]?$').hasMatch(trimmed);
+  }
+
+  static String _buildReverseStreetLabel(ReverseGeocodingResult result) {
+    final sn = result.streetAndNumber.trim();
+    if (sn.isNotEmpty) return sn;
+    final full = (result.fullAddress ?? '').trim();
+    if (full.isNotEmpty) {
+      return full.split(',').first.trim();
+    }
+    return '';
+  }
+
+  static String _mergeCodeAndComplement(String code, String currentLine2) {
+    final cleanCode = code.trim();
+    final cleanL2 = currentLine2.trim();
+    if (cleanCode.isEmpty) return cleanL2;
+    if (cleanL2.isEmpty) return cleanCode;
+    if (cleanL2.toLowerCase().contains(cleanCode.toLowerCase())) {
+      return cleanL2;
+    }
+    return '$cleanCode · $cleanL2';
+  }
+
+  Future<HourglassTerritory?> _pickTargetTerritoryForTransfer(
+    HourglassTerritory currentTerritory,
+  ) async {
+    final ws =
+        ref.read(hourglassWorkspaceStreamProvider).value ??
+        const HourglassWorkspace();
+    final others =
+        ws.territories.where((t) => t.id != currentTerritory.id).toList()..sort(
+          (a, b) => HourglassWorkspace.compareNaturalTerritoryNumber(
+            a.number,
+            b.number,
+          ),
+        );
+    if (others.isEmpty) {
+      _showSnack('Não há outro território disponível para transferência.');
+      return null;
+    }
+    var query = '';
+    return showDialog<HourglassTerritory>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDState) {
+          final q = query.trim().toLowerCase();
+          final matches = others.where((t) {
+            if (q.isEmpty) return true;
+            return t.number.toLowerCase().contains(q) ||
+                t.locality.toLowerCase().contains(q) ||
+                t.tags.any((tag) => tag.toLowerCase().contains(q));
+          }).toList();
+          return AlertDialog(
+            title: const Text('Transferir endereço para outro cartão'),
+            content: SizedBox(
+              width: 380,
+              height: 360,
+              child: Column(
+                children: [
+                  TextField(
+                    autofocus: true,
+                    onChanged: (v) => setDState(() => query = v),
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.search, size: 18),
+                      hintText: 'Buscar território destino...',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: matches.length,
+                      itemBuilder: (_, idx) {
+                        final t = matches[idx];
+                        final subtitle = [
+                          if (t.locality.isNotEmpty) t.locality,
+                          if (t.tags.isNotEmpty) t.tags.join(' · '),
+                        ].join(' — ');
+                        return ListTile(
+                          dense: true,
+                          leading: CircleAvatar(
+                            radius: 15,
+                            child: Text(
+                              t.number,
+                              style: const TextStyle(fontSize: 10),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          title: Text(t.number),
+                          subtitle: subtitle.isNotEmpty
+                              ? Text(
+                                  subtitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                )
+                              : null,
+                          onTap: () => Navigator.pop(dCtx, t),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx),
+                child: const Text('Cancelar'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _showAddOrEditAddressDialog(
     HourglassTerritory territory, {
     HourglassTerritoryAddress? existing,
     GeoPointLatLng? pickedCoord,
     List<HourglassTerritoryAddress> allAddresses = const [],
   }) async {
-    final line1Ctrl = TextEditingController(text: existing?.line1 ?? '');
-    final line2Ctrl = TextEditingController(text: existing?.line2 ?? '');
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final phoneCtrl = TextEditingController(text: existing?.phone ?? '');
-    final langCtrl = TextEditingController(text: existing?.lang ?? '');
-    final notesCtrl = TextEditingController(text: existing?.notes ?? '');
+    final mutableAddresses = List<HourglassTerritoryAddress>.from(allAddresses);
+    var currentIndex = existing == null
+        ? -1
+        : mutableAddresses.indexWhere((a) => a.id == existing.id);
+    final isStepping = existing != null && mutableAddresses.isNotEmpty;
+    if (isStepping && currentIndex < 0) {
+      mutableAddresses.add(existing);
+      currentIndex = mutableAddresses.length - 1;
+    }
 
-    final fallback =
-        pickedCoord ??
-        (existing?.latitude != null && existing?.longitude != null
-            ? GeoPointLatLng(existing!.latitude!, existing.longitude!)
-            : territory.centroidPoint(linkedAddresses: allAddresses));
-    final latCtrl = TextEditingController(
-      text: fallback?.latitude.toStringAsFixed(6) ?? '',
-    );
-    final lonCtrl = TextEditingController(
-      text: fallback?.longitude.toStringAsFixed(6) ?? '',
-    );
-    var isDnc = existing?.dnc ?? false;
+    final reverseGeocodeFn = ref.read(hourglassReverseGeocodeProvider);
+    final knownTerritoryAddressTags = <String>{
+      ..._suggestedAddressTags,
+      for (final a in allAddresses) ...a.tags,
+    }.toList()..sort();
 
-    try {
-      final action = await showDialog<String>(
-        context: context,
-        builder: (dCtx) => StatefulBuilder(
-          builder: (dCtx, setDState) => AlertDialog(
-            title: Text(
-              existing == null
-                  ? 'Novo Endereço — ${territory.number}'
-                  : 'Editar Endereço — ${existing.displayTitle}',
-            ),
-            content: SizedBox(
-              width: 440,
-              child: SingleChildScrollView(
-                child: Column(
+    while (mounted) {
+      final currentExisting = isStepping
+          ? mutableAddresses[currentIndex]
+          : existing;
+      final initialLine1 = currentExisting?.line1 ?? '';
+      final initialLine2 = currentExisting?.line2 ?? '';
+      final initialCity = currentExisting?.city.isNotEmpty == true
+          ? currentExisting!.city
+          : territory.locality;
+
+      final line1Ctrl = TextEditingController(text: initialLine1);
+      final line2Ctrl = TextEditingController(text: initialLine2);
+      final cityCtrl = TextEditingController(text: initialCity);
+      final nameCtrl = TextEditingController(text: currentExisting?.name ?? '');
+      final phoneCtrl = TextEditingController(
+        text: currentExisting?.phone ?? '',
+      );
+      final langCtrl = TextEditingController(text: currentExisting?.lang ?? '');
+      final notesCtrl = TextEditingController(
+        text: currentExisting?.notes ?? '',
+      );
+      final customTagCtrl = TextEditingController();
+
+      final fallback =
+          pickedCoord ??
+          (currentExisting?.latitude != null &&
+                  currentExisting?.longitude != null
+              ? GeoPointLatLng(
+                  currentExisting!.latitude!,
+                  currentExisting.longitude!,
+                )
+              : territory.centroidPoint(linkedAddresses: mutableAddresses));
+      final latCtrl = TextEditingController(
+        text: fallback?.latitude.toStringAsFixed(6) ?? '',
+      );
+      final lonCtrl = TextEditingController(
+        text: fallback?.longitude.toStringAsFixed(6) ?? '',
+      );
+      var isDnc = currentExisting?.dnc ?? false;
+      final selectedTags = <String>{...currentExisting?.tags ?? const []};
+
+      var lookupStarted = false;
+      var lookupLoading = false;
+      ReverseGeocodingResult? geoResult;
+      String? geoNotice;
+      bool geoNoticeIsWarning = false;
+      var appliedAutoFromGeo = false;
+      HourglassTerritory? transferTarget;
+
+      Future<void> runReverseLookup(
+        StateSetter setDState,
+        BuildContext dCtx, {
+        bool allowAutoApply = true,
+      }) async {
+        final lat = double.tryParse(latCtrl.text.trim().replaceAll(',', '.'));
+        final lon = double.tryParse(lonCtrl.text.trim().replaceAll(',', '.'));
+        if (lat == null ||
+            lon == null ||
+            lat < -90 ||
+            lat > 90 ||
+            lon < -180 ||
+            lon > 180) {
+          if (!dCtx.mounted) return;
+          setDState(() {
+            lookupLoading = false;
+            geoResult = null;
+            geoNotice = 'Coordenadas ausentes ou inválidas para buscar rua.';
+            geoNoticeIsWarning = true;
+          });
+          return;
+        }
+        setDState(() {
+          lookupLoading = true;
+          geoNotice = null;
+          geoNoticeIsWarning = false;
+        });
+        try {
+          final res = await reverseGeocodeFn(lat, lon);
+          if (!dCtx.mounted) return;
+          if (res == null) {
+            setDState(() {
+              lookupLoading = false;
+              geoResult = null;
+              geoNotice = 'Endereço automático indisponível (offline ou sem rua mapeada no OSM neste ponto).';
+              geoNoticeIsWarning = true;
+            });
+            return;
+          }
+          final streetLabel = _buildReverseStreetLabel(res);
+          final neighborhood = (res.neighborhood ?? '').trim();
+          final city = (res.city ?? '').trim();
+          var notice = 'OSM encontrado: ${res.formattedSummary}';
+          if (allowAutoApply && streetLabel.isNotEmpty) {
+            if (_isEmptyOrGenericLine1(line1Ctrl.text)) {
+              line1Ctrl.text = streetLabel;
+              if (line2Ctrl.text.trim().isEmpty && neighborhood.isNotEmpty) {
+                line2Ctrl.text = neighborhood;
+              }
+              if (cityCtrl.text.trim().isEmpty && city.isNotEmpty) {
+                cityCtrl.text = city;
+              }
+              appliedAutoFromGeo = true;
+              notice = 'Rua preenchida automaticamente pela localização GPS.';
+            } else if (_autoPreserveCodeOnStep &&
+                _looksLikeMarkerCode(line1Ctrl.text)) {
+              final prevCode = line1Ctrl.text.trim();
+              line2Ctrl.text = _mergeCodeAndComplement(
+                prevCode,
+                line2Ctrl.text,
+              );
+              if (neighborhood.isNotEmpty &&
+                  !line2Ctrl.text.toLowerCase().contains(
+                    neighborhood.toLowerCase(),
+                  )) {
+                line2Ctrl.text = '${line2Ctrl.text} · $neighborhood';
+              }
+              line1Ctrl.text = streetLabel;
+              if (cityCtrl.text.trim().isEmpty && city.isNotEmpty) {
+                cityCtrl.text = city;
+              }
+              appliedAutoFromGeo = true;
+              notice =
+                  'Rua preenchida e código "$prevCode" preservado no complemento.';
+            }
+          }
+          setDState(() {
+            lookupLoading = false;
+            geoResult = res;
+            geoNotice = notice;
+            geoNoticeIsWarning = false;
+          });
+        } catch (e, st) {
+          AppLogger.warning('Falha ao consultar geocodificação reversa', e, st);
+          if (!dCtx.mounted) return;
+          setDState(() {
+            lookupLoading = false;
+            geoResult = null;
+            geoNotice = 'Erro ao consultar endereço via GPS: $e';
+            geoNoticeIsWarning = true;
+          });
+        }
+      }
+
+      try {
+        final action = await showDialog<String>(
+          context: context,
+          builder: (dCtx) => StatefulBuilder(
+            builder: (dCtx, setDState) {
+              if (!lookupStarted) {
+                lookupStarted = true;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (dCtx.mounted) {
+                    runReverseLookup(setDState, dCtx);
+                  }
+                });
+              }
+              final allTagChoices = <String>{
+                ...knownTerritoryAddressTags,
+                ...selectedTags,
+              }.toList()..sort();
+              final streetCandidate = geoResult == null
+                  ? ''
+                  : _buildReverseStreetLabel(geoResult!);
+              final neighCandidate = (geoResult?.neighborhood ?? '').trim();
+              final cityCandidate = (geoResult?.city ?? '').trim();
+              final currentL1 = line1Ctrl.text.trim();
+              final isCode = _looksLikeMarkerCode(currentL1);
+              final alreadyMatchesStreet =
+                  streetCandidate.isNotEmpty &&
+                  currentL1.toLowerCase().contains(
+                    streetCandidate.toLowerCase(),
+                  );
+
+              return AlertDialog(
+                titlePadding: const EdgeInsets.fromLTRB(20, 16, 16, 8),
+                title: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    TextField(
-                      controller: line1Ctrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Rua / Código da Casa (ex: D015)',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: line2Ctrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Número / Complemento / Quadra',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
                     Row(
                       children: [
                         Expanded(
-                          child: TextField(
-                            controller: nameCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Morador (opcional)',
-                            ),
+                          child: Text(
+                            currentExisting == null
+                                ? 'Novo Endereço — ${territory.number}'
+                                : 'Editar Endereço — ${currentExisting.displayTitle}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: phoneCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Telefone',
+                        if (isStepping)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1E3A8A)
+                                  .withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '${currentIndex + 1} / ${mutableAddresses.length}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
-                        ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: langCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Idioma (opcional, ex: Ticuna, Espanhol)',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: notesCtrl,
-                      maxLines: 2,
-                      decoration: const InputDecoration(
-                        labelText:
-                            'Observações (referência, horário, motivo DNC)',
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: latCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              signed: true,
-                              decimal: true,
-                            ),
-                            decoration: const InputDecoration(
-                              labelText: 'Latitude',
-                              isDense: true,
-                            ),
+                    if (isStepping) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: currentIndex > 0
+                                ? () => Navigator.pop(dCtx, 'prev')
+                                : null,
+                            icon: const Icon(Icons.chevron_left, size: 16),
+                            label: const Text('Anterior'),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: lonCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              signed: true,
-                              decimal: true,
-                            ),
-                            decoration: const InputDecoration(
-                              labelText: 'Longitude',
-                              isDense: true,
-                            ),
+                          OutlinedButton.icon(
+                            onPressed:
+                                currentIndex < mutableAddresses.length - 1
+                                ? () => Navigator.pop(dCtx, 'next')
+                                : null,
+                            icon: const Icon(Icons.chevron_right, size: 16),
+                            label: const Text('Próximo'),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        IconButton(
-                          tooltip: 'Capturar GPS atual',
-                          icon: const Icon(Icons.my_location),
-                          onPressed: () async {
-                            final res =
-                                await GeolocationHelper.getCurrentLocationWithStatus();
-                            final c = res.coordinates;
-                            if (res.isSuccess && c != null) {
-                              setDState(() {
-                                latCtrl.text = c.latitude.toStringAsFixed(6);
-                                lonCtrl.text = c.longitude.toStringAsFixed(6);
-                              });
-                            } else {
-                              _showSnack(res.userMessage, isError: true);
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Não Bater (DNC)'),
-                      value: isDnc,
-                      onChanged: (v) => setDState(() => isDnc = v),
-                    ),
+                          FilterChip(
+                            avatar: const Icon(Icons.auto_fix_high, size: 14),
+                            label: const Text('Auto-mover código ao avançar'),
+                            selected: _autoPreserveCodeOnStep,
+                            onSelected: (v) {
+                              setState(() => _autoPreserveCodeOnStep = v);
+                              setDState(() {});
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
+                content: SizedBox(
+                  width: 480,
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (lookupLoading || geoNotice != null)
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: geoNoticeIsWarning
+                                  ? const Color(0xFFFEF3C7)
+                                  : const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: geoNoticeIsWarning
+                                    ? const Color(0xFFF59E0B)
+                                    : const Color(0xFF93C5FD),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (lookupLoading)
+                                  const Row(
+                                    children: [
+                                      SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      ),
+                                      SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          'Consultando rua via GPS (OSM Nominatim · cache 30d)...',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: Color(0xFF1E3A8A),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                if (!lookupLoading && geoNotice != null)
+                                  Text(
+                                    geoNotice!,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: geoNoticeIsWarning
+                                          ? const Color(0xFF92400E)
+                                          : const Color(0xFF1E3A8A),
+                                    ),
+                                  ),
+                                if (!lookupLoading &&
+                                    geoResult != null &&
+                                    streetCandidate.isNotEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: [
+                                      if (isCode && !alreadyMatchesStreet)
+                                        FilledButton.tonalIcon(
+                                          icon: const Icon(
+                                            Icons.swap_vert,
+                                            size: 16,
+                                          ),
+                                          label: Text(
+                                            'Usar Rua & Preservar "$currentL1"',
+                                          ),
+                                          onPressed: () => setDState(() {
+                                            final prev = line1Ctrl.text.trim();
+                                            line2Ctrl.text =
+                                                _mergeCodeAndComplement(
+                                                  prev,
+                                                  line2Ctrl.text,
+                                                );
+                                            if (neighCandidate.isNotEmpty &&
+                                                !line2Ctrl.text
+                                                    .toLowerCase()
+                                                    .contains(
+                                                      neighCandidate
+                                                          .toLowerCase(),
+                                                    )) {
+                                              line2Ctrl.text =
+                                                  '${line2Ctrl.text} · $neighCandidate';
+                                            }
+                                            line1Ctrl.text = streetCandidate;
+                                            if (cityCtrl.text.trim().isEmpty &&
+                                                cityCandidate.isNotEmpty) {
+                                              cityCtrl.text = cityCandidate;
+                                            }
+                                            appliedAutoFromGeo = true;
+                                          }),
+                                        ),
+                                      if (!alreadyMatchesStreet)
+                                        OutlinedButton.icon(
+                                          icon: const Icon(
+                                            Icons.edit_road,
+                                            size: 15,
+                                          ),
+                                          label: const Text('Aplicar na Rua'),
+                                          onPressed: () => setDState(() {
+                                            line1Ctrl.text = streetCandidate;
+                                            if (cityCtrl.text.trim().isEmpty &&
+                                                cityCandidate.isNotEmpty) {
+                                              cityCtrl.text = cityCandidate;
+                                            }
+                                            appliedAutoFromGeo = true;
+                                          }),
+                                        ),
+                                      if (!alreadyMatchesStreet)
+                                        OutlinedButton.icon(
+                                          icon: const Icon(
+                                            Icons.notes,
+                                            size: 15,
+                                          ),
+                                          label: const Text(
+                                            'Colocar no Compl.',
+                                          ),
+                                          onPressed: () => setDState(() {
+                                            final extra =
+                                                geoResult!.formattedSummary;
+                                            line2Ctrl.text =
+                                                line2Ctrl.text.trim().isEmpty
+                                                ? extra
+                                                : '${line2Ctrl.text.trim()} · $extra';
+                                            appliedAutoFromGeo = true;
+                                          }),
+                                        ),
+                                      if (appliedAutoFromGeo)
+                                        TextButton(
+                                          onPressed: () => setDState(() {
+                                            line1Ctrl.text = initialLine1;
+                                            line2Ctrl.text = initialLine2;
+                                            cityCtrl.text = initialCity;
+                                            appliedAutoFromGeo = false;
+                                          }),
+                                          child: const Text('Desfazer'),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        TextField(
+                          controller: line1Ctrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Rua / Código da Casa (ex: Rua X, D015)',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: line2Ctrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Código, Número, Bairro ou Complemento',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: cityCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Cidade / Comunidade',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: langCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Idioma (ex: Ticuna)',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: nameCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Morador (opcional)',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: phoneCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Telefone',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: notesCtrl,
+                          maxLines: 2,
+                          decoration: const InputDecoration(
+                            labelText:
+                                'Observações (referência, horário, motivo DNC)',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: latCtrl,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      signed: true,
+                                      decimal: true,
+                                    ),
+                                decoration: const InputDecoration(
+                                  labelText: 'Latitude',
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: lonCtrl,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      signed: true,
+                                      decimal: true,
+                                    ),
+                                decoration: const InputDecoration(
+                                  labelText: 'Longitude',
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            IconButton(
+                              tooltip: 'Capturar GPS atual',
+                              icon: const Icon(Icons.my_location),
+                              onPressed: () async {
+                                final res =
+                                    await GeolocationHelper.getCurrentLocationWithStatus();
+                                final c = res.coordinates;
+                                if (res.isSuccess && c != null) {
+                                  if (!dCtx.mounted) return;
+                                  setDState(() {
+                                    latCtrl.text = c.latitude.toStringAsFixed(
+                                      6,
+                                    );
+                                    lonCtrl.text = c.longitude.toStringAsFixed(
+                                      6,
+                                    );
+                                  });
+                                  await runReverseLookup(setDState, dCtx);
+                                } else {
+                                  _showSnack(res.userMessage, isError: true);
+                                }
+                              },
+                            ),
+                            IconButton(
+                              tooltip: 'Puxar rua automaticamente pelas coordenadas (OSM)',
+                              icon: const Icon(Icons.travel_explore),
+                              onPressed: lookupLoading
+                                  ? null
+                                  : () => runReverseLookup(
+                                      setDState,
+                                      dCtx,
+                                      allowAutoApply: true,
+                                    ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Etiquetas do endereço',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            for (final tag in allTagChoices)
+                              FilterChip(
+                                label: Text(tag),
+                                selected: selectedTags.any(
+                                  (s) => s.toLowerCase() == tag.toLowerCase(),
+                                ),
+                                onSelected: (sel) => setDState(() {
+                                  if (sel) {
+                                    selectedTags.add(tag);
+                                  } else {
+                                    selectedTags.removeWhere(
+                                      (s) =>
+                                          s.toLowerCase() == tag.toLowerCase(),
+                                    );
+                                  }
+                                }),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: customTagCtrl,
+                                decoration: const InputDecoration(
+                                  hintText: 'Nova etiqueta (ex: Portão azul)',
+                                  isDense: true,
+                                ),
+                                onSubmitted: (val) {
+                                  final clean = val.trim();
+                                  if (clean.isEmpty) return;
+                                  setDState(() {
+                                    selectedTags.add(clean);
+                                    customTagCtrl.clear();
+                                  });
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            IconButton.filledTonal(
+                              tooltip: 'Adicionar etiqueta',
+                              icon: const Icon(Icons.add, size: 18),
+                              onPressed: () {
+                                final clean = customTagCtrl.text.trim();
+                                if (clean.isEmpty) return;
+                                setDState(() {
+                                  selectedTags.add(clean);
+                                  customTagCtrl.clear();
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Não Bater (DNC)'),
+                          value: isDnc,
+                          onChanged: (v) => setDState(() => isDnc = v),
+                        ),
+                        if (currentExisting != null)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              icon: const Icon(
+                                Icons.drive_file_move_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('Mover p/ outro território...'),
+                              onPressed: () async {
+                                final chosen =
+                                    await _pickTargetTerritoryForTransfer(
+                                      territory,
+                                    );
+                                if (chosen != null && dCtx.mounted) {
+                                  transferTarget = chosen;
+                                  Navigator.pop(dCtx, 'transfer');
+                                }
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                actions: [
+                  if (currentExisting != null)
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.redAccent,
+                      ),
+                      onPressed: () => Navigator.pop(dCtx, 'delete'),
+                      child: const Text('Excluir'),
+                    ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(dCtx, 'cancel'),
+                    child: const Text('Cancelar'),
+                  ),
+                  if (isStepping && currentIndex < mutableAddresses.length - 1)
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.skip_next, size: 17),
+                      label: const Text('Salvar e Próximo'),
+                      onPressed: () => Navigator.pop(dCtx, 'save_next'),
+                    ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dCtx, 'save'),
+                    child: Text(
+                      currentExisting == null ? 'Adicionar' : 'Salvar',
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+
+        if (action == 'prev' && isStepping && currentIndex > 0) {
+          currentIndex--;
+          continue;
+        }
+        if (action == 'next' &&
+            isStepping &&
+            currentIndex < mutableAddresses.length - 1) {
+          currentIndex++;
+          continue;
+        }
+        if (action == 'transfer' &&
+            currentExisting != null &&
+            transferTarget != null) {
+          await ref
+              .read(hourglassRepositoryProvider)
+              .transferTerritoryAddress(
+                addressId: currentExisting.id,
+                targetTerritoryId: transferTarget!.id,
+              );
+          _showSnack(
+            'Endereço "${currentExisting.displayTitle}" transferido para ${transferTarget!.number}.',
+          );
+          break;
+        }
+        if (action == 'delete' && currentExisting != null) {
+          await ref
+              .read(hourglassRepositoryProvider)
+              .deleteTerritoryAddress(currentExisting.id);
+          break;
+        }
+        if (action != 'save' && action != 'save_next') {
+          break;
+        }
+        if (line1Ctrl.text.trim().isEmpty &&
+            nameCtrl.text.trim().isEmpty &&
+            notesCtrl.text.trim().isEmpty) {
+          break;
+        }
+        final parsedLat = double.tryParse(
+          latCtrl.text.trim().replaceAll(',', '.'),
+        );
+        final parsedLon = double.tryParse(
+          lonCtrl.text.trim().replaceAll(',', '.'),
+        );
+        final tagObjs = [
+          for (final t in (selectedTags.toList()..sort()))
+            HourglassTerritoryTag(name: t, category: 'addr'),
+        ];
+
+        final nextAddr = HourglassTerritoryAddress(
+          id: currentExisting?.id ?? 0,
+          territoryId: territory.id,
+          sortOrder: currentExisting?.sortOrder ?? mutableAddresses.length + 1,
+          line1: line1Ctrl.text.trim(),
+          line2: line2Ctrl.text.trim(),
+          city: cityCtrl.text.trim().isNotEmpty
+              ? cityCtrl.text.trim()
+              : (currentExisting?.city ?? territory.locality),
+          state: geoResult?.state?.trim().isNotEmpty == true
+              ? geoResult!.state!.trim()
+              : (currentExisting?.state ?? ''),
+          postalcode: currentExisting?.postalcode ?? '',
+          notes: notesCtrl.text.trim(),
+          name: nameCtrl.text.trim(),
+          phone: phoneCtrl.text.trim(),
+          lastWorked: currentExisting?.lastWorked,
+          lastWorkedBy: currentExisting?.lastWorkedBy,
+          dnc: isDnc,
+          lang: langCtrl.text.trim(),
+          status: currentExisting?.status ?? '',
+          latitude: parsedLat,
+          longitude: parsedLon,
+          hideOnMap: currentExisting?.hideOnMap ?? false,
+          tagObjects: tagObjs,
+          raw: currentExisting?.raw ?? const {},
+        );
+        await ref
+            .read(hourglassRepositoryProvider)
+            .upsertTerritoryAddress(nextAddr);
+        if (!mounted) break;
+        if (action == 'save_next' &&
+            isStepping &&
+            currentIndex < mutableAddresses.length - 1) {
+          mutableAddresses[currentIndex] = nextAddr;
+          currentIndex++;
+          continue;
+        }
+        setState(() => _mode = HourglassMapInteractionMode.browse);
+        break;
+      } catch (e, st) {
+        AppLogger.warning('Falha ao salvar endereço Hourglass', e, st);
+        _showSnack('Erro ao salvar endereço: $e', isError: true);
+        break;
+      } finally {
+        line1Ctrl.dispose();
+        line2Ctrl.dispose();
+        cityCtrl.dispose();
+        nameCtrl.dispose();
+        phoneCtrl.dispose();
+        langCtrl.dispose();
+        notesCtrl.dispose();
+        customTagCtrl.dispose();
+        latCtrl.dispose();
+        lonCtrl.dispose();
+      }
+    }
+  }
+
+  Future<void> _showBatchReverseGeocodeDialog(
+    HourglassTerritory territory,
+    List<HourglassTerritoryAddress> allAddresses,
+  ) async {
+    final withCoords = allAddresses
+        .where((a) => a.latitude != null && a.longitude != null)
+        .toList();
+    if (withCoords.isEmpty) {
+      _showSnack(
+        'Nenhum endereço com latitude/longitude neste território.',
+        isError: true,
+      );
+      return;
+    }
+    var onlyMissingOrCode = true;
+    var running = false;
+    var cancelled = false;
+    var completed = 0;
+    var updatedCount = 0;
+    var failedCount = 0;
+    var currentLabel = '';
+    final reverseFn = ref.read(hourglassReverseGeocodeProvider);
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDState) {
+          final candidates = withCoords.where((a) {
+            if (!onlyMissingOrCode) return true;
+            return _isEmptyOrGenericLine1(a.line1) ||
+                _looksLikeMarkerCode(a.line1);
+          }).toList();
+
+          Future<void> startBatch() async {
+            if (candidates.isEmpty) {
+              Navigator.pop(dCtx);
+              _showSnack('Todos os endereços com GPS já possuem nome de rua.');
+              return;
+            }
+            setDState(() {
+              running = true;
+              cancelled = false;
+              completed = 0;
+              updatedCount = 0;
+              failedCount = 0;
+            });
+            final toSave = <HourglassTerritoryAddress>[];
+            for (final addr in candidates) {
+              if (cancelled || !dCtx.mounted) break;
+              setDState(() => currentLabel = addr.displayTitle);
+              try {
+                final res = await reverseFn(addr.latitude!, addr.longitude!);
+                if (res != null) {
+                  final street = _buildReverseStreetLabel(res);
+                  if (street.isNotEmpty) {
+                    final prevL1 = addr.line1.trim();
+                    final preserveCode = _looksLikeMarkerCode(prevL1);
+                    final nextL2 = preserveCode
+                        ? _mergeCodeAndComplement(prevL1, addr.line2)
+                        : addr.line2;
+                    final nextCity = addr.city.trim().isNotEmpty
+                        ? addr.city
+                        : (res.city?.trim() ?? territory.locality);
+                    final nextState = addr.state.trim().isNotEmpty
+                        ? addr.state
+                        : (res.state?.trim() ?? '');
+                    toSave.add(
+                      addr.copyWith(
+                        line1: street,
+                        line2: nextL2,
+                        city: nextCity,
+                        state: nextState,
+                      ),
+                    );
+                    updatedCount++;
+                  }
+                } else {
+                  failedCount++;
+                }
+              } catch (e, st) {
+                failedCount++;
+                AppLogger.warning(
+                  'Erro no lote de geocodificação reversa (${addr.displayTitle})',
+                  e,
+                  st,
+                );
+              }
+              completed++;
+              if (dCtx.mounted) {
+                setDState(() {});
+              }
+            }
+            if (toSave.isNotEmpty) {
+              await ref
+                  .read(hourglassRepositoryProvider)
+                  .upsertManyTerritoryAddresses(toSave);
+            }
+            if (!dCtx.mounted) return;
+            Navigator.pop(dCtx);
+            _showSnack(
+              cancelled
+                  ? 'Interrompido: $updatedCount endereço(s) atualizados, $failedCount sem resposta OSM.'
+                  : 'Concluído: $updatedCount endereço(s) com rua preenchida ($failedCount sem retorno OSM).',
+              isError: updatedCount == 0 && failedCount > 0,
+            );
+          }
+
+          return AlertDialog(
+            title: Text('Puxar Ruas via GPS — ${territory.number}'),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Consulta OpenStreetMap Nominatim (máx. 1 req/s online, com cache local offline de 30 dias). Códigos como D001 são preservados no Complemento.',
+                    style: TextStyle(fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 10),
+                  if (!running) ...[
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Somente vazios ou códigos (ex: D001)'),
+                      subtitle: Text(
+                        '${candidates.length} de ${withCoords.length} pontos elegíveis',
+                      ),
+                      value: onlyMissingOrCode,
+                      onChanged: (v) => setDState(() => onlyMissingOrCode = v),
+                    ),
+                  ] else ...[
+                    LinearProgressIndicator(
+                      value: candidates.isEmpty
+                          ? null
+                          : completed / candidates.length,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Processando $completed de ${candidates.length}: $currentLabel',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                    Text(
+                      'Atualizados: $updatedCount · Sem retorno: $failedCount',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                  ],
+                ],
               ),
             ),
             actions: [
-              if (existing != null)
-                TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: Colors.redAccent,
-                  ),
-                  onPressed: () => Navigator.pop(dCtx, 'delete'),
-                  child: const Text('Excluir'),
-                ),
               TextButton(
-                onPressed: () => Navigator.pop(dCtx, 'cancel'),
-                child: const Text('Cancelar'),
+                onPressed: () {
+                  if (running) {
+                    setDState(() => cancelled = true);
+                  } else {
+                    Navigator.pop(dCtx);
+                  }
+                },
+                child: Text(running ? 'Parar e Salvar Parcial' : 'Cancelar'),
               ),
-              FilledButton(
-                onPressed: () => Navigator.pop(dCtx, 'save'),
-                child: Text(existing == null ? 'Adicionar' : 'Salvar'),
-              ),
+              if (!running)
+                FilledButton.icon(
+                  icon: const Icon(Icons.travel_explore, size: 17),
+                  label: Text('Iniciar (${candidates.length})'),
+                  onPressed: candidates.isEmpty ? null : startBatch,
+                ),
             ],
-          ),
-        ),
-      );
-      if (action == 'delete' && existing != null) {
-        await ref
-            .read(hourglassRepositoryProvider)
-            .deleteTerritoryAddress(existing.id);
-        return;
-      }
-      if (action != 'save') return;
-      if (line1Ctrl.text.trim().isEmpty &&
-          nameCtrl.text.trim().isEmpty &&
-          notesCtrl.text.trim().isEmpty) {
-        return;
-      }
-      final parsedLat = double.tryParse(
-        latCtrl.text.trim().replaceAll(',', '.'),
-      );
-      final parsedLon = double.tryParse(
-        lonCtrl.text.trim().replaceAll(',', '.'),
-      );
+          );
+        },
+      ),
+    );
+  }
 
-      final nextAddr = HourglassTerritoryAddress(
-        id: existing?.id ?? 0,
-        territoryId: territory.id,
-        sortOrder: existing?.sortOrder ?? allAddresses.length + 1,
-        line1: line1Ctrl.text.trim(),
-        line2: line2Ctrl.text.trim(),
-        city: existing?.city.isNotEmpty == true
-            ? existing!.city
-            : territory.locality,
-        state: existing?.state ?? '',
-        postalcode: existing?.postalcode ?? '',
-        notes: notesCtrl.text.trim(),
-        name: nameCtrl.text.trim(),
-        phone: phoneCtrl.text.trim(),
-        lastWorked: existing?.lastWorked,
-        lastWorkedBy: existing?.lastWorkedBy,
-        dnc: isDnc,
-        lang: langCtrl.text.trim(),
-        status: existing?.status ?? '',
-        latitude: parsedLat,
-        longitude: parsedLon,
-        hideOnMap: existing?.hideOnMap ?? false,
-        tags: existing?.tags ?? const [],
-        raw: existing?.raw ?? const {},
+  Future<void> _confirmAndOrderByRoute(
+    HourglassTerritory territory,
+    List<HourglassTerritoryAddress> allAddresses,
+  ) async {
+    if (allAddresses.length < 2) {
+      _showSnack('São necessários pelo menos 2 endereços para ordenar rota.');
+      return;
+    }
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Ordenar endereços por rota'),
+        content: Text(
+          'Reorganiza os pinos (#1, #2, #3...) de ${territory.number} pelo vizinho mais próximo a partir da entrada do território, facilitando o trabalho a pé.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.route_outlined, size: 17),
+            label: const Text('Ordenar Agora'),
+            onPressed: () => Navigator.pop(dCtx, true),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      final ordered = HourglassWorkspace.orderAddressesByNearestRoute(
+        allAddresses,
       );
       await ref
           .read(hourglassRepositoryProvider)
-          .upsertTerritoryAddress(nextAddr);
-      if (!mounted) return;
-      setState(() => _mode = HourglassMapInteractionMode.browse);
+          .upsertManyTerritoryAddresses(ordered);
+      _showSnack(
+        '${ordered.length} endereços ordenados por proximidade geográfica!',
+      );
     } catch (e, st) {
-      AppLogger.warning('Falha ao salvar endereço Hourglass', e, st);
-      _showSnack('Erro ao salvar endereço: $e', isError: true);
-    } finally {
-      line1Ctrl.dispose();
-      line2Ctrl.dispose();
-      nameCtrl.dispose();
-      phoneCtrl.dispose();
-      langCtrl.dispose();
-      notesCtrl.dispose();
-      latCtrl.dispose();
-      lonCtrl.dispose();
+      AppLogger.warning('Falha ao reordenar rota dos endereços', e, st);
+      _showSnack('Erro ao ordenar rota: $e', isError: true);
     }
   }
 
@@ -577,9 +1516,14 @@ class _HourglassGeoJsonMapDialogState
       );
     }
 
-    final addresses = ws.territoryAddresses
-        .where((a) => a.territoryId == territory.id)
-        .toList();
+    final addresses =
+        ws.territoryAddresses
+            .where((a) => a.territoryId == territory.id)
+            .toList()
+          ..sort((a, b) {
+            final cmp = a.sortOrder.compareTo(b.sortOrder);
+            return cmp != 0 ? cmp : a.id.compareTo(b.id);
+          });
     final polygons = _mode == HourglassMapInteractionMode.drawPolygon
         ? [
             for (var i = 0; i < _editingPolygons.length; i++)
@@ -588,20 +1532,37 @@ class _HourglassGeoJsonMapDialogState
         : territory.extractPolygons();
     final annotations = territory.extractAnnotations();
 
+    final availableAddressTags = <String>{
+      for (final a in addresses) ...a.tags,
+    }.toList()..sort();
+    final effectiveAddressTagFilter =
+        (_addressTagFilter != null &&
+            availableAddressTags.any(
+              (t) => t.toLowerCase() == _addressTagFilter!.toLowerCase(),
+            ))
+        ? _addressTagFilter
+        : null;
+
     final q = _searchCtrl.text.trim().toLowerCase();
     final filteredAddr = addresses.where((a) {
       if (_onlyDnc && !a.dnc) return false;
+      if (effectiveAddressTagFilter != null &&
+          !a.hasTag(effectiveAddressTagFilter)) {
+        return false;
+      }
       if (q.isEmpty) return true;
       return a.displayTitle.toLowerCase().contains(q) ||
           a.notes.toLowerCase().contains(q) ||
-          a.name.toLowerCase().contains(q);
+          a.name.toLowerCase().contains(q) ||
+          a.city.toLowerCase().contains(q) ||
+          a.tags.any((t) => t.toLowerCase().contains(q));
     }).toList();
 
     final isWide = MediaQuery.of(context).size.width >= 820;
     final centroid = territory.centroidPoint(linkedAddresses: addresses);
     final tagsBadge = territory.tags.isNotEmpty
         ? territory.tags.join(' · ')
-        : territory.locality;
+        : HourglassTerritoryTag.fromDynamic(territory.locality).displayName;
 
     return Dialog(
       insetPadding: const EdgeInsets.all(14),
@@ -706,6 +1667,8 @@ class _HourglassGeoJsonMapDialogState
                             territory,
                             filteredAddr,
                             addresses,
+                            availableAddressTags,
+                            effectiveAddressTagFilter,
                           ),
                         ),
                       ],
@@ -728,6 +1691,8 @@ class _HourglassGeoJsonMapDialogState
                             territory,
                             filteredAddr,
                             addresses,
+                            availableAddressTags,
+                            effectiveAddressTagFilter,
                           ),
                         ),
                       ],
@@ -935,7 +1900,18 @@ class _HourglassGeoJsonMapDialogState
     HourglassTerritory territory,
     List<HourglassTerritoryAddress> filtered,
     List<HourglassTerritoryAddress> allAddresses,
+    List<String> availableTags,
+    String? activeTagFilter,
   ) {
+    final gpsNeedsLookupCount = allAddresses
+        .where(
+          (a) =>
+              a.latitude != null &&
+              a.longitude != null &&
+              (_isEmptyOrGenericLine1(a.line1) ||
+                  _looksLikeMarkerCode(a.line1)),
+        )
+        .length;
     return Column(
       children: [
         Padding(
@@ -947,7 +1923,7 @@ class _HourglassGeoJsonMapDialogState
                   controller: _searchCtrl,
                   onChanged: (_) => setState(() {}),
                   decoration: InputDecoration(
-                    hintText: 'Filtrar endereço ou nota...',
+                    hintText: 'Filtrar endereço, etiqueta ou nota...',
                     prefixIcon: const Icon(Icons.search, size: 18),
                     isDense: true,
                     border: OutlineInputBorder(
@@ -974,6 +1950,50 @@ class _HourglassGeoJsonMapDialogState
             ],
           ),
         ),
+        SizedBox(
+          height: 38,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            children: [
+              ActionChip(
+                avatar: const Icon(Icons.travel_explore, size: 15),
+                label: Text(
+                  gpsNeedsLookupCount > 0
+                      ? 'Puxar Ruas ($gpsNeedsLookupCount)'
+                      : 'Puxar Ruas (GPS)',
+                ),
+                onPressed: () =>
+                    _showBatchReverseGeocodeDialog(territory, allAddresses),
+              ),
+              const SizedBox(width: 6),
+              ActionChip(
+                avatar: const Icon(Icons.route_outlined, size: 15),
+                label: const Text('Ordenar Rota'),
+                onPressed: () =>
+                    _confirmAndOrderByRoute(territory, allAddresses),
+              ),
+              if (availableTags.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('Todas etiquetas'),
+                  selected: activeTagFilter == null,
+                  onSelected: (_) => setState(() => _addressTagFilter = null),
+                ),
+                for (final t in availableTags) ...[
+                  const SizedBox(width: 6),
+                  ChoiceChip(
+                    label: Text(t),
+                    selected: activeTagFilter?.toLowerCase() == t.toLowerCase(),
+                    onSelected: (sel) =>
+                        setState(() => _addressTagFilter = sel ? t : null),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
         const Divider(height: 1),
         Expanded(
           child: filtered.isEmpty
@@ -992,6 +2012,11 @@ class _HourglassGeoJsonMapDialogState
                   itemBuilder: (ctx, i) {
                     final a = filtered[i];
                     final numIdx = allAddresses.indexWhere((x) => x.id == a.id);
+                    final hasPendingStreet =
+                        a.latitude != null &&
+                        a.longitude != null &&
+                        (_isEmptyOrGenericLine1(a.line1) ||
+                            _looksLikeMarkerCode(a.line1));
                     return ListTile(
                       dense: true,
                       onTap: () => _showAddOrEditAddressDialog(
@@ -1017,16 +2042,65 @@ class _HourglassGeoJsonMapDialogState
                         a.displayTitle,
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
-                      subtitle: Text(
-                        [
-                          if (a.name.isNotEmpty) a.name,
-                          if (a.lang.isNotEmpty) a.lang,
-                          if (a.notes.isNotEmpty) a.notes,
-                          if (a.lastWorked != null && a.lastWorked!.isNotEmpty)
-                            'Últ. visita: ${a.lastWorked!.split('T').first}',
-                        ].join(' · '),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (a.name.isNotEmpty ||
+                              a.lang.isNotEmpty ||
+                              a.notes.isNotEmpty ||
+                              a.city.isNotEmpty ||
+                              (a.lastWorked != null &&
+                                  a.lastWorked!.isNotEmpty) ||
+                              hasPendingStreet)
+                            Text(
+                              [
+                                if (a.name.isNotEmpty) a.name,
+                                if (a.lang.isNotEmpty) a.lang,
+                                if (a.notes.isNotEmpty) a.notes,
+                                if (a.city.isNotEmpty) a.city,
+                                if (a.lastWorked != null &&
+                                    a.lastWorked!.isNotEmpty)
+                                  'Últ. visita: ${a.lastWorked!.split('T').first}',
+                                if (hasPendingStreet) 'GPS sem rua',
+                              ].join(' · '),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          if (a.tags.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Wrap(
+                              spacing: 4,
+                              runSpacing: 2,
+                              children: [
+                                for (final t in a.tagObjects)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Color(t.resolvedColorInt)
+                                          .withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: Color(t.resolvedColorInt)
+                                            .withValues(alpha: 0.45),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      t.displayName,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(t.resolvedColorInt),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ],
                       ),
                       trailing: Wrap(
                         spacing: 2,

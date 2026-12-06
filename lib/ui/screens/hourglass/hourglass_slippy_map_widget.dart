@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -76,9 +78,10 @@ class HourglassSlippyMapWidget extends StatefulWidget {
 
 class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
   late MapLayerStyle _style;
+  bool _preferStreetDetail = true;
   double _centerLat = GeolocationHelper.defaultLat;
   double _centerLng = GeolocationHelper.defaultLng;
-  int _zoom = 15;
+  double _zoom = 16.5;
   double _pinchAccum = 1.0;
   DateTime? _lastPinchStepAt;
   bool _hasFittedInitial = false;
@@ -148,17 +151,15 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
     }
   }
 
-  int _bestZoomFor(HourglassGeoBounds bounds, Size viewport) {
-    final spanLat = (bounds.maxLat - bounds.minLat).abs();
-    final spanLon = (bounds.maxLon - bounds.minLon).abs();
-    if (spanLat < 0.00025 && spanLon < 0.00025) return 16;
-    return HourglassMapProjection.chooseFitZoom(
+  double _bestZoomFor(HourglassGeoBounds bounds, Size viewport) {
+    return HourglassMapProjection.chooseContinuousFitZoom(
       bounds: bounds,
       viewportWidth: viewport.width,
       viewportHeight: viewport.height,
-      minZoom: 9,
-      maxZoom: 17,
-      paddingFactor: 0.78,
+      minZoom: 9.5,
+      maxZoom: 18.2,
+      singlePointZoom: 17.5,
+      paddingFactor: 0.85,
     );
   }
 
@@ -168,7 +169,7 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
       setState(() {
         _centerLat = GeolocationHelper.defaultLat;
         _centerLng = GeolocationHelper.defaultLng;
-        _zoom = 14;
+        _zoom = 15.0;
       });
       return;
     }
@@ -179,9 +180,9 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
     });
   }
 
-  void _changeZoom(int delta) {
+  void _changeZoom(double delta) {
     setState(() {
-      _zoom = (_zoom + delta).clamp(8, 19);
+      _zoom = (_zoom + delta).clamp(8.0, 19.0);
     });
   }
 
@@ -229,19 +230,31 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
         final originPx = cPx - vw / 2.0;
         final originPy = cPy - vh / 2.0;
 
-        final maxTileIdx = (1 << _zoom) - 1;
-        final minTx = (originPx / HourglassMapProjection.tileSize)
-            .floor()
-            .clamp(0, maxTileIdx);
-        final maxTx = ((originPx + vw) / HourglassMapProjection.tileSize)
-            .floor()
-            .clamp(0, maxTileIdx);
-        final minTy = (originPy / HourglassMapProjection.tileSize)
-            .floor()
-            .clamp(0, maxTileIdx);
-        final maxTy = ((originPy + vh) / HourglassMapProjection.tileSize)
-            .floor()
-            .clamp(0, maxTileIdx);
+        final tileZoom = HourglassMapProjection.chooseDetailTileZoom(
+          effectiveZoom: _zoom,
+          originPx: originPx,
+          originPy: originPy,
+          viewportWidth: vw,
+          viewportHeight: vh,
+          preferStreetDetail: _preferStreetDetail,
+          minTileZoom: 8,
+          maxTileZoom: 18,
+          maxTileCount: 42,
+        );
+        final tileScale = math.pow(2.0, _zoom - tileZoom).toDouble();
+        final tileDrawSize = HourglassMapProjection.tileSize * tileScale;
+
+        final maxTileIdx = (1 << tileZoom) - 1;
+        final minTx = (originPx / tileDrawSize).floor().clamp(0, maxTileIdx);
+        final maxTx = ((originPx + vw) / tileDrawSize).floor().clamp(
+          0,
+          maxTileIdx,
+        );
+        final minTy = (originPy / tileDrawSize).floor().clamp(0, maxTileIdx);
+        final maxTy = ((originPy + vh) / tileDrawSize).floor().clamp(
+          0,
+          maxTileIdx,
+        );
 
         Offset toScreen(GeoPointLatLng pt) {
           final wx = HourglassMapProjection.lon2pixelX(pt.longitude, _zoom);
@@ -263,6 +276,30 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
           zoom: _zoom,
         );
 
+        final singleLayerPins = widget.layers.length == 1
+            ? HourglassMapProjection.layoutAddressPins(
+                allSortedAddresses: widget.layers.first.addresses,
+                project: (lat, lon) {
+                  final o = toScreen(GeoPointLatLng(lat, lon));
+                  return (x: o.dx, y: o.dy);
+                },
+                minSpacing: 19.0,
+                maxX: vw,
+                maxY: vh,
+                edgeMargin: 12.0,
+              )
+            : const <
+                ({
+                  HourglassTerritoryAddress address,
+                  int displayNumber,
+                  double x,
+                  double y,
+                  double pinX,
+                  double pinY,
+                  bool isDisplaced,
+                })
+              >[];
+
         final draftPts = widget.draftPolygonRing ?? const <GeoPointLatLng>[];
 
         return ClipRect(
@@ -274,9 +311,9 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                 ) {
                   if (!mounted || resolved is! PointerScrollEvent) return;
                   if (resolved.scrollDelta.dy < -4) {
-                    _changeZoom(1);
+                    _changeZoom(0.5);
                   } else if (resolved.scrollDelta.dy > 4) {
-                    _changeZoom(-1);
+                    _changeZoom(-0.5);
                   }
                 });
               }
@@ -289,13 +326,13 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                   _pinchAccum = details.scale;
                   final now = DateTime.now();
                   if (_lastPinchStepAt == null ||
-                      now.difference(_lastPinchStepAt!).inMilliseconds >= 220) {
-                    if (_pinchAccum >= 1.28) {
+                      now.difference(_lastPinchStepAt!).inMilliseconds >= 160) {
+                    if (_pinchAccum >= 1.18) {
                       _lastPinchStepAt = now;
-                      _changeZoom(1);
-                    } else if (_pinchAccum <= 0.78) {
+                      _changeZoom(0.5);
+                    } else if (_pinchAccum <= 0.84) {
                       _lastPinchStepAt = now;
-                      _changeZoom(-1);
+                      _changeZoom(-0.5);
                     }
                   }
                   return;
@@ -341,27 +378,28 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                     : const Color(0xFFE2E8F0),
                 child: Stack(
                   children: [
-                    // 1. Azulejos reais do mapa (cache disco + .mbtiles offline + OSM/Satélite)
+                    // 1. Azulejos reais do mapa (cache disco + OSM Z17+ detalhado + .mbtiles offline)
                     for (var tx = minTx; tx <= maxTx; tx++)
                       for (var ty = minTy; ty <= maxTy; ty++)
                         Positioned(
-                          key: ValueKey('hg_pos_${_zoom}_${tx}_$ty'),
-                          left: tx * HourglassMapProjection.tileSize - originPx,
-                          top: ty * HourglassMapProjection.tileSize - originPy,
+                          key: ValueKey('hg_pos_${tileZoom}_${tx}_$ty'),
+                          left: tx * tileDrawSize - originPx,
+                          top: ty * tileDrawSize - originPy,
                           child: CachedTileWidget(
                             key: ValueKey(
-                              'hg_tile_${_style.id}_${_zoom}_${tx}_$ty',
+                              'hg_tile_${_style.id}_${_preferStreetDetail ? 1 : 0}_${tileZoom}_${tx}_$ty',
                             ),
-                            z: _zoom,
+                            z: tileZoom,
                             x: tx,
                             y: ty,
-                            size: HourglassMapProjection.tileSize,
+                            size: tileDrawSize,
                             isDark: isDark,
                             layerStyle: _style,
+                            preferOnlineStreetDetail: _preferStreetDetail,
                           ),
                         ),
 
-                    // 2. Polígonos vetoriais GeoJSON & rascunho em edição
+                    // 2. Polígonos vetoriais GeoJSON & rascunho em edição & hastes de pinos
                     Positioned.fill(
                       child: IgnorePointer(
                         child: CustomPaint(
@@ -369,6 +407,14 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                             layers: widget.layers,
                             draftRing: draftPts,
                             project: toScreen,
+                            displacedPins: [
+                              for (final p in singleLayerPins)
+                                if (p.isDisplaced)
+                                  (
+                                    exact: Offset(p.x, p.y),
+                                    pin: Offset(p.pinX, p.pinY),
+                                  ),
+                            ],
                           ),
                         ),
                       ),
@@ -472,65 +518,113 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                         }(),
 
                     // 5. Pinos numerados de endereço / Não Bater (DNC)
-                    for (final l in widget.layers)
-                      for (var i = 0; i < l.addresses.length; i++)
-                        () {
-                          final addr = l.addresses[i];
-                          if (addr.hideOnMap ||
-                              addr.latitude == null ||
-                              addr.longitude == null) {
-                            return const SizedBox.shrink();
-                          }
-                          final sp = toScreen(
-                            GeoPointLatLng(addr.latitude!, addr.longitude!),
-                          );
-                          if (sp.dx < -20 ||
-                              sp.dy < -20 ||
-                              sp.dx > vw + 20 ||
-                              sp.dy > vh + 20) {
-                            return const SizedBox.shrink();
-                          }
-                          return Positioned(
-                            left: sp.dx - 11,
-                            top: sp.dy - 11,
-                            child: Tooltip(
-                              message:
-                                  '${addr.displayTitle}${addr.dnc ? ' (NÃO BATER)' : ''}',
-                              child: GestureDetector(
-                                onTap: () => widget.onAddressTap?.call(addr),
-                                child: Container(
-                                  width: 22,
-                                  height: 22,
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    color: addr.dnc
-                                        ? const Color(0xFFDC2626)
-                                        : const Color(0xFF16A34A),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: Colors.white,
-                                      width: 1.8,
-                                    ),
-                                    boxShadow: const [
-                                      BoxShadow(
-                                        color: Colors.black38,
-                                        blurRadius: 3,
-                                      ),
-                                    ],
+                    if (widget.layers.length == 1)
+                      for (final pin in singleLayerPins)
+                        Positioned(
+                          left: pin.pinX - 11,
+                          top: pin.pinY - 11,
+                          child: Tooltip(
+                            message:
+                                '#${pin.displayNumber} ${pin.address.displayTitle}${pin.address.dnc ? ' (NÃO BATER)' : ''}',
+                            child: GestureDetector(
+                              onTap: () =>
+                                  widget.onAddressTap?.call(pin.address),
+                              child: Container(
+                                width: 22,
+                                height: 22,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: pin.address.dnc
+                                      ? const Color(0xFFDC2626)
+                                      : const Color(0xFF16A34A),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 1.8,
                                   ),
-                                  child: Text(
-                                    l.addresses.length <= 35 ? '${i + 1}' : '',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 9,
-                                      fontWeight: FontWeight.bold,
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Colors.black38,
+                                      blurRadius: 3,
                                     ),
+                                  ],
+                                ),
+                                child: Text(
+                                  '${pin.displayNumber}',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: pin.displayNumber >= 100
+                                        ? 7.5
+                                        : 9,
+                                    fontWeight: FontWeight.bold,
                                   ),
                                 ),
                               ),
                             ),
-                          );
-                        }(),
+                          ),
+                        )
+                    else
+                      for (final l in widget.layers)
+                        for (var i = 0; i < l.addresses.length; i++)
+                          () {
+                            final addr = l.addresses[i];
+                            if (addr.hideOnMap ||
+                                addr.latitude == null ||
+                                addr.longitude == null) {
+                              return const SizedBox.shrink();
+                            }
+                            final sp = toScreen(
+                              GeoPointLatLng(addr.latitude!, addr.longitude!),
+                            );
+                            if (sp.dx < -20 ||
+                                sp.dy < -20 ||
+                                sp.dx > vw + 20 ||
+                                sp.dy > vh + 20) {
+                              return const SizedBox.shrink();
+                            }
+                            return Positioned(
+                              left: sp.dx - 11,
+                              top: sp.dy - 11,
+                              child: Tooltip(
+                                message:
+                                    '${addr.displayTitle}${addr.dnc ? ' (NÃO BATER)' : ''}',
+                                child: GestureDetector(
+                                  onTap: () => widget.onAddressTap?.call(addr),
+                                  child: Container(
+                                    width: 22,
+                                    height: 22,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: addr.dnc
+                                          ? const Color(0xFFDC2626)
+                                          : const Color(0xFF16A34A),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Colors.white,
+                                        width: 1.8,
+                                      ),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Colors.black38,
+                                          blurRadius: 3,
+                                        ),
+                                      ],
+                                    ),
+                                    child: Text(
+                                      l.addresses.length <= 35
+                                          ? '${i + 1}'
+                                          : '',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }(),
 
                     // 6. Alças arrastáveis dos vértices quando em modo Desenhar/Ajustar Polígono
                     if (widget.mode == HourglassMapInteractionMode.drawPolygon)
@@ -661,7 +755,7 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                                   tooltip: 'Aumentar zoom',
                                   visualDensity: VisualDensity.compact,
                                   icon: const Icon(Icons.add, size: 18),
-                                  onPressed: () => _changeZoom(1),
+                                  onPressed: () => _changeZoom(0.5),
                                 ),
                                 const Divider(
                                   height: 1,
@@ -672,7 +766,29 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                                   tooltip: 'Diminuir zoom',
                                   visualDensity: VisualDensity.compact,
                                   icon: const Icon(Icons.remove, size: 18),
-                                  onPressed: () => _changeZoom(-1),
+                                  onPressed: () => _changeZoom(-0.5),
+                                ),
+                                const Divider(
+                                  height: 1,
+                                  indent: 6,
+                                  endIndent: 6,
+                                ),
+                                IconButton(
+                                  tooltip: _preferStreetDetail
+                                      ? 'Detalhes e nomes de ruas (Z17+) ativos'
+                                      : 'Usar base offline .mbtiles prioritária',
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(
+                                    Icons.signpost_outlined,
+                                    size: 18,
+                                    color: _preferStreetDetail
+                                        ? AppTheme.primaryBlue
+                                        : null,
+                                  ),
+                                  onPressed: () => setState(
+                                    () => _preferStreetDetail =
+                                        !_preferStreetDetail,
+                                  ),
                                 ),
                                 const Divider(
                                   height: 1,
@@ -813,11 +929,13 @@ class _SlippyPolygonPainter extends CustomPainter {
   final List<HourglassSlippyTerritoryLayer> layers;
   final List<GeoPointLatLng> draftRing;
   final Offset Function(GeoPointLatLng pt) project;
+  final List<({Offset exact, Offset pin})> displacedPins;
 
   _SlippyPolygonPainter({
     required this.layers,
     required this.draftRing,
     required this.project,
+    this.displacedPins = const [],
   });
 
   @override
@@ -844,6 +962,20 @@ class _SlippyPolygonPainter extends CustomPainter {
         path.close();
         canvas.drawPath(path, fillPaint);
         canvas.drawPath(path, strokePaint);
+      }
+    }
+
+    if (displacedPins.isNotEmpty) {
+      final tetherPaint = Paint()
+        ..color = const Color(0xFF0F172A)
+        ..strokeWidth = 1.4
+        ..style = PaintingStyle.stroke;
+      final dotPaint = Paint()
+        ..color = const Color(0xFF0F172A)
+        ..style = PaintingStyle.fill;
+      for (final d in displacedPins) {
+        canvas.drawLine(d.exact, d.pin, tetherPaint);
+        canvas.drawCircle(d.exact, 2.8, dotPaint);
       }
     }
 

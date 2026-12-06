@@ -382,6 +382,146 @@ class HourglassRepository {
     return target;
   }
 
+  Future<HourglassTerritory> updateTerritoryTags({
+    required int territoryId,
+    required List<HourglassTerritoryTag> tagObjects,
+  }) async {
+    final ws = await loadWorkspace();
+    final idx = ws.territories.indexWhere((t) => t.id == territoryId);
+    if (idx < 0) {
+      throw ArgumentError('Território #$territoryId não encontrado.');
+    }
+    final next = ws.territories[idx].copyWith(tagObjects: tagObjects);
+    final list = List<HourglassTerritory>.from(ws.territories);
+    list[idx] = next;
+    await _saveTerritoriesSlice(ws.copyWith(territories: list));
+    return next;
+  }
+
+  /// Renomeia e/ou altera a cor de uma etiqueta de território em toda a base (e mescla se já existir).
+  Future<void> renameOrRecolorTerritoryTag({
+    required String oldName,
+    required String newName,
+    String? newColor,
+  }) async {
+    final oldLower = oldName.trim().toLowerCase();
+    final cleanNew = newName.trim();
+    if (oldLower.isEmpty || cleanNew.isEmpty) return;
+
+    final ws = await loadWorkspace();
+    final existingTargetTag = ws.availableTerritoryTagObjects
+        .where((t) => t.displayName.toLowerCase() == cleanNew.toLowerCase())
+        .firstOrNull;
+
+    final updated = <HourglassTerritory>[];
+    var changed = false;
+    for (final t in ws.territories) {
+      final hasOld = t.tagObjects.any(
+        (tg) => tg.displayName.toLowerCase() == oldLower,
+      );
+      if (!hasOld) {
+        updated.add(t);
+        continue;
+      }
+      changed = true;
+      final seen = <String>{};
+      final nextTags = <HourglassTerritoryTag>[];
+      for (final tg in t.tagObjects) {
+        final isMatch = tg.displayName.toLowerCase() == oldLower;
+        final candidate = isMatch
+            ? (existingTargetTag != null && cleanNew.toLowerCase() != oldLower
+                  ? existingTargetTag.copyWith(
+                      color: newColor ?? existingTargetTag.color,
+                    )
+                  : tg.copyWith(name: cleanNew, color: newColor ?? tg.color))
+            : tg;
+        final k = candidate.displayName.toLowerCase();
+        if (k.isNotEmpty && seen.add(k)) {
+          nextTags.add(candidate);
+        }
+      }
+      updated.add(t.copyWith(tagObjects: nextTags));
+    }
+    if (changed) {
+      await _saveTerritoriesSlice(ws.copyWith(territories: updated));
+    }
+  }
+
+  /// Remove uma etiqueta de todos os territórios sem apagar os territórios.
+  Future<void> deleteTerritoryTag(String tagName) async {
+    final targetLower = tagName.trim().toLowerCase();
+    if (targetLower.isEmpty) return;
+    final ws = await loadWorkspace();
+    var changed = false;
+    final updated = <HourglassTerritory>[];
+    for (final t in ws.territories) {
+      final filtered = t.tagObjects
+          .where((tg) => tg.displayName.toLowerCase() != targetLower)
+          .toList();
+      if (filtered.length != t.tagObjects.length) {
+        changed = true;
+        updated.add(t.copyWith(tagObjects: filtered));
+      } else {
+        updated.add(t);
+      }
+    }
+    if (changed) {
+      await _saveTerritoriesSlice(ws.copyWith(territories: updated));
+    }
+  }
+
+  /// Cria uma nova etiqueta (com ID compatível com Hourglass) e opcionalmente vincula a territórios.
+  Future<HourglassTerritoryTag> createAndAssignTerritoryTag({
+    required String name,
+    String color = 'info',
+    List<int> territoryIds = const [],
+  }) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) {
+      throw ArgumentError('O nome da etiqueta não pode ficar vazio.');
+    }
+    final ws = await loadWorkspace();
+    final existing = ws.availableTerritoryTagObjects
+        .where((t) => t.displayName.toLowerCase() == cleanName.toLowerCase())
+        .firstOrNull;
+
+    var maxTagId = 50000;
+    for (final t in ws.availableTerritoryTagObjects) {
+      if (t.id != null && t.id! > maxTagId) {
+        maxTagId = t.id!;
+      }
+    }
+    final tag =
+        existing?.copyWith(color: color) ??
+        HourglassTerritoryTag(
+          id: maxTagId + 1,
+          name: cleanName,
+          category: 'terr',
+          color: color,
+        );
+
+    if (territoryIds.isNotEmpty) {
+      final idSet = territoryIds.toSet();
+      final nextTerrs = <HourglassTerritory>[];
+      for (final t in ws.territories) {
+        if (!idSet.contains(t.id)) {
+          nextTerrs.add(t);
+          continue;
+        }
+        final already = t.tagObjects.any(
+          (tg) => tg.displayName.toLowerCase() == cleanName.toLowerCase(),
+        );
+        if (already) {
+          nextTerrs.add(t);
+        } else {
+          nextTerrs.add(t.copyWith(tagObjects: [...t.tagObjects, tag]));
+        }
+      }
+      await _saveTerritoriesSlice(ws.copyWith(territories: nextTerrs));
+    }
+    return tag;
+  }
+
   Future<void> toggleAddressDnc(int addressId, bool dnc) async {
     final ws = await loadWorkspace();
     final updated = [
@@ -421,7 +561,8 @@ class HourglassRepository {
         longitude: address.longitude,
         latitude: address.latitude,
         hideOnMap: address.hideOnMap,
-        tags: address.tags,
+        tagObjects: address.tagObjects,
+        raw: address.raw,
       );
     }
     final list = List<HourglassTerritoryAddress>.from(ws.territoryAddresses);
@@ -433,6 +574,77 @@ class HourglassRepository {
     }
     await _saveAddressesSlice(ws.copyWith(territoryAddresses: list));
     return target;
+  }
+
+  /// Atualiza em lote múltiplos endereços (ex.: geocodificação reversa em massa ou ordenação por rota).
+  Future<void> upsertManyTerritoryAddresses(
+    List<HourglassTerritoryAddress> addressesToSave,
+  ) async {
+    if (addressesToSave.isEmpty) return;
+    final ws = await loadWorkspace();
+    final byId = <int, HourglassTerritoryAddress>{
+      for (final a in ws.territoryAddresses) a.id: a,
+    };
+    var nextId = ws.territoryAddresses.fold<int>(
+      0,
+      (prev, e) => e.id > prev ? e.id : prev,
+    );
+    for (final a in addressesToSave) {
+      if (a.id <= 0) {
+        nextId++;
+        final created = HourglassTerritoryAddress(
+          id: nextId,
+          territoryId: a.territoryId,
+          sortOrder: a.sortOrder,
+          line1: a.line1,
+          line2: a.line2,
+          city: a.city,
+          state: a.state,
+          postalcode: a.postalcode,
+          notes: a.notes,
+          name: a.name,
+          phone: a.phone,
+          lastWorked: a.lastWorked,
+          lastWorkedBy: a.lastWorkedBy,
+          dnc: a.dnc,
+          lang: a.lang,
+          status: a.status,
+          longitude: a.longitude,
+          latitude: a.latitude,
+          hideOnMap: a.hideOnMap,
+          tagObjects: a.tagObjects,
+          raw: a.raw,
+        );
+        byId[created.id] = created;
+      } else {
+        byId[a.id] = a;
+      }
+    }
+    await _saveAddressesSlice(
+      ws.copyWith(territoryAddresses: byId.values.toList()),
+    );
+  }
+
+  /// Transfere um endereço para outro território (ex.: divisão de cartão).
+  Future<void> transferTerritoryAddress({
+    required int addressId,
+    required int targetTerritoryId,
+  }) async {
+    final ws = await loadWorkspace();
+    final targetMaxSort = ws.territoryAddresses
+        .where((a) => a.territoryId == targetTerritoryId)
+        .fold<int>(0, (prev, e) => e.sortOrder > prev ? e.sortOrder : prev);
+    final updated = [
+      for (final a in ws.territoryAddresses)
+        if (a.id == addressId)
+          a.copyWith(
+            territoryId: targetTerritoryId,
+            sortOrder: targetMaxSort + 1,
+          )
+        else
+          a,
+    ];
+    await _saveAddressesSlice(ws.copyWith(territoryAddresses: updated));
   }
 
   Future<void> deleteTerritoryAddress(int addressId) async {

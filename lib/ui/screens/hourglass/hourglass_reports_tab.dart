@@ -90,7 +90,7 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
 
   Widget _buildMonthlyS1TotalsView(HourglassWorkspace ws) {
     final nonZero =
-        ws.monthlyTotals
+        ws.effectiveMonthlyTotals
             .where((m) => m.totalReportedCount > 0 || m.totalHours > 0)
             .toList()
           ..sort((a, b) => a.month.compareTo(b.month));
@@ -238,11 +238,11 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                 ),
               ),
               title: Text(
-                '${m.month} — ${m.totalHours.round()}h · ${m.totalStudies} estudos (${m.totalReportedCount} relat.)',
+                '${m.month} — ${m.totalHours.round()}h · ${m.totalStudies} est. (${m.studiesPerReporter.toStringAsFixed(2)}/pub · ${m.totalReportedCount}${m.rosterActiveCount > 0 ? '/${m.rosterActiveCount}' : ''} relat.)',
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               subtitle: Text(
-                'Pub: ${m.pub.count} (${m.pub.studies} est.) · Aux: ${m.aux.count} (${m.aux.hours.round()}h) · Reg: ${m.reg.count} (${m.reg.hours.round()}h)',
+                'Pub: ${m.pub.count} (${m.pub.studies} est.) · Aux: ${m.aux.count} (${m.aux.hours.round()}h) · Reg: ${m.reg.count} (${m.reg.hours.round()}h · ${m.avgHoursPerRegPioneer.toStringAsFixed(1)}h/PR)${m.totalLateReports > 0 ? ' · ${m.totalLateReports} atraso(s)' : ''}',
               ),
               trailing: const Icon(Icons.chevron_right),
             ),
@@ -448,6 +448,9 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
   Widget _buildFieldGroupsView(HourglassWorkspace ws) {
     final sortedAll = List<HourglassPublisher>.from(ws.publishers)
       ..sort((a, b) => a.fullName.compareTo(b.fullName));
+    final groupSummaries = <int, HourglassGroupHealthSummary>{
+      for (final s in ws.buildGroupHealthSummaries()) s.group.id: s,
+    };
 
     return ListView(
       padding: const EdgeInsets.all(14),
@@ -458,12 +461,16 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
               final members =
                   ws.publishers.where((p) => p.groupId == g.id).toList()
                     ..sort((a, b) => a.fullName.compareTo(b.fullName));
+              final summary = groupSummaries[g.id];
               final overseer = g.overseerId != null
                   ? ws.resolvePersonName(g.overseerId!)
                   : '—';
               final assistant = g.assistantId != null
                   ? ws.resolvePersonName(g.assistantId!)
                   : '—';
+              final ratePct = summary != null
+                  ? (summary.latestReportingRate * 100).round()
+                  : null;
               return Card(
                 margin: const EdgeInsets.only(bottom: 12),
                 child: ExpansionTile(
@@ -474,7 +481,11 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                   subtitle: Text(
-                    'Dirigente: $overseer · Ajudante: $assistant (${members.length} membros)',
+                    [
+                      'Dirigente: $overseer · Ajudante: $assistant (${members.length} membros)',
+                      if (summary != null)
+                        'Ativos: ${summary.activeMembers} · PR: ${summary.regularPioneersCount}${ratePct != null ? ' · Relat.: $ratePct% · ${summary.latestStudiesPerMember.toStringAsFixed(1)} est./pub' : ''}',
+                    ].join('\n'),
                   ),
                   children: [for (final m in members) _publisherTile(ws, m)],
                 ),

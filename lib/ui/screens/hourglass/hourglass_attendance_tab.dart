@@ -53,15 +53,44 @@ class _HourglassAttendanceTabState
       }
       maxPeak = math.max(maxPeak, a.weAvg.round());
     }
-    final activePubs = ws.monthlyTotals.isNotEmpty
-        ? ws.monthlyTotals
-              .where((m) => m.pub.active > 0 || m.totalReportedCount > 0)
-              .map((m) => math.max(m.pub.active, m.totalReportedCount))
-              .fold<int>(0, (_, e) => e)
+    final effectiveTotals = ws.effectiveMonthlyTotals;
+    final totalsByMonth = <String, HourglassMonthlyTotal>{
+      for (final m in effectiveTotals) m.month: m,
+    };
+    int resolveActiveBaseForMonth(String month) {
+      final exact = totalsByMonth[month];
+      if (exact != null && exact.rosterActiveCount > 0) {
+        return exact.rosterActiveCount;
+      }
+      HourglassMonthlyTotal? fallbackMonth;
+      for (final m in effectiveTotals) {
+        if (m.month.compareTo(month) <= 0 && m.rosterActiveCount > 0) {
+          fallbackMonth = m;
+        }
+      }
+      if (fallbackMonth != null) return fallbackMonth.rosterActiveCount;
+      for (final m in effectiveTotals) {
+        if (m.rosterActiveCount > 0) return m.rosterActiveCount;
+      }
+      return ws.publishers.where((p) => !p.isInactive).length;
+    }
+
+    final latestBasePubs = latest != null
+        ? resolveActiveBaseForMonth(latest.month)
         : ws.publishers.where((p) => !p.isInactive).length;
-    final presencePct = (activePubs > 0 && latest != null)
-        ? ((latest.weAvg / activePubs) * 100).round()
+    final latestPresencePct = (latestBasePubs > 0 && latest != null)
+        ? ((latest.weAvg / latestBasePubs) * 100).round()
         : null;
+    final visibleRatios = <double>[
+      for (final a in visible)
+        if (resolveActiveBaseForMonth(a.month) > 0)
+          (a.weAvg / resolveActiveBaseForMonth(a.month)) * 100,
+    ];
+    final avgPresencePct = visibleRatios.isNotEmpty
+        ? (visibleRatios.fold<double>(0, (s, r) => s + r) /
+                  visibleRatios.length)
+              .round()
+        : latestPresencePct;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -139,9 +168,11 @@ class _HourglassAttendanceTabState
                 ),
                 _statBox(
                   w,
-                  'Relação Públic./Presentes',
-                  presencePct != null ? '$presencePct%' : '—',
-                  activePubs > 0 ? 'Base $activePubs ativos' : 'Sem base ativa',
+                  'Assistência % Base Ativa',
+                  avgPresencePct != null ? '$avgPresencePct%' : '—',
+                  latestPresencePct != null
+                      ? 'Últ. ${latest!.month}: $latestPresencePct% (base $latestBasePubs pub.)'
+                      : 'Sem base ativa',
                   const Color(0xFFD97706),
                 ),
               ],
@@ -345,36 +376,45 @@ class _HourglassAttendanceTabState
               ),
               const Divider(height: 1),
               for (final a in sorted.reversed)
-                ListTile(
-                  dense: true,
-                  onTap: () => showHourglassEditAttendanceDialog(
-                    context,
-                    ref,
-                    existingRow: a,
-                  ),
-                  leading: CircleAvatar(
-                    radius: 16,
-                    backgroundColor: const Color(0xFF1B365D),
-                    child: Text(
-                      a.month.length >= 7 ? a.month.substring(5) : a.month,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
+                () {
+                  final base = resolveActiveBaseForMonth(a.month);
+                  final wePct = base > 0
+                      ? ((a.weAvg / base) * 100).round()
+                      : null;
+                  final mwPct = base > 0
+                      ? ((a.mwAvg / base) * 100).round()
+                      : null;
+                  return ListTile(
+                    dense: true,
+                    onTap: () => showHourglassEditAttendanceDialog(
+                      context,
+                      ref,
+                      existingRow: a,
+                    ),
+                    leading: CircleAvatar(
+                      radius: 16,
+                      backgroundColor: const Color(0xFF1B365D),
+                      child: Text(
+                        a.month.length >= 7 ? a.month.substring(5) : a.month,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
-                  ),
-                  title: Text(
-                    '${a.month} — Meio: ${a.mwAvg.round()} (${a.mwCount} reun.) · Fim: ${a.weAvg.round()} (${a.weCount} reun.)',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: a.hasWeeklyBreakdown
-                      ? Text(
-                          'Meio [${a.mwWeeks.whereType<int>().join(' · ')}]  |  Fim [${a.weWeeks.whereType<int>().join(' · ')}]',
-                        )
-                      : null,
-                  trailing: const Icon(Icons.edit_outlined, size: 17),
-                ),
+                    title: Text(
+                      '${a.month} — Meio: ${a.mwAvg.round()}${mwPct != null ? ' ($mwPct%)' : ''} · Fim: ${a.weAvg.round()}${wePct != null ? ' ($wePct%)' : ''}${base > 0 ? ' · base $base' : ''}',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: a.hasWeeklyBreakdown
+                        ? Text(
+                            'Meio [${a.mwWeeks.whereType<int>().join(' · ')}]  |  Fim [${a.weWeeks.whereType<int>().join(' · ')}]',
+                          )
+                        : null,
+                    trailing: const Icon(Icons.edit_outlined, size: 17),
+                  );
+                }(),
             ],
           ),
         ),

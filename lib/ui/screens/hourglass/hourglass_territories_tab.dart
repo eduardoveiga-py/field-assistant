@@ -33,6 +33,11 @@ class _HourglassTerritoriesTabState
     extends ConsumerState<HourglassTerritoriesTab> {
   final TextEditingController _searchCtrl = TextEditingController();
   String? _selectedTag; // null = Todas regiões
+  final Set<String> _excludedTags = <String>{};
+  String? _addressTagFilter;
+  HourglassS13SortField _sortBy = HourglassS13SortField.priorityNextToWork;
+  bool _sortAscending = true;
+  bool _closingCardExpanded = true;
   HourglassTerritoryHealthStatus? _statusFilter;
   bool _onlyMissingPolygon = false;
   bool _onlyWithAddresses = false;
@@ -86,16 +91,10 @@ class _HourglassTerritoriesTabState
   }
 
   Color _regionColor(HourglassTerritory t) {
-    final primary = t.tags.isNotEmpty
-        ? t.tags.first.toLowerCase()
-        : t.locality.toLowerCase();
-    if (primary.contains('cidade')) return const Color(0xFFDC2626);
-    if (primary.contains('betânia') || primary.contains('betania')) {
-      return const Color(0xFFD97706);
+    if (t.tagObjects.isNotEmpty) {
+      return Color(t.tagObjects.first.resolvedColorInt);
     }
-    if (primary.contains('lago')) return const Color(0xFF0284C7);
-    if (primary.contains('comun')) return const Color(0xFF7C3AED);
-    return const Color(0xFF0D9488);
+    return Color(HourglassTerritoryTag(name: t.locality).resolvedColorInt);
   }
 
   Future<void> _exportS13Pdf(HourglassWorkspace ws) async {
@@ -104,8 +103,12 @@ class _HourglassTerritoriesTabState
       final bytes = await HourglassMapPdfService.generateS13SheetPdfBytes(
         ws,
         tagFilter: _selectedTag,
+        excludedTags: _excludedTags,
+        addressTagFilter: _addressTagFilter,
         statusFilter: _statusFilter,
         searchQuery: _searchCtrl.text.trim(),
+        sortBy: _sortBy,
+        ascending: _sortAscending,
       );
       final suffix = _selectedTag != null && _selectedTag!.isNotEmpty
           ? '_${_selectedTag!.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}'
@@ -448,6 +451,570 @@ class _HourglassTerritoriesTabState
     }
   }
 
+  Future<void> _showExcludeTagsPicker(
+    List<HourglassTerritoryTag> tagObjects,
+  ) async {
+    final draft = Set<String>.from(_excludedTags);
+    final applied = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDState) => AlertDialog(
+          title: const Text('Ocultar cartões com etiquetas'),
+          content: SizedBox(
+            width: 360,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Útil para esconder regiões (ex.: Comunidades) ao filtrar cartões nunca trabalhados.',
+                    style: TextStyle(fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final tag in tagObjects)
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      secondary: CircleAvatar(
+                        radius: 8,
+                        backgroundColor: Color(tag.resolvedColorInt),
+                      ),
+                      title: Text(tag.displayName),
+                      value: draft.any(
+                        (e) => e.toLowerCase() == tag.displayName.toLowerCase(),
+                      ),
+                      onChanged: (checked) => setDState(() {
+                        draft.removeWhere(
+                          (e) =>
+                              e.toLowerCase() == tag.displayName.toLowerCase(),
+                        );
+                        if (checked == true) {
+                          draft.add(tag.displayName);
+                        }
+                      }),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                setDState(draft.clear);
+              },
+              child: const Text('Limpar'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dCtx, true),
+              child: const Text('Aplicar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (applied == true && mounted) {
+      setState(() {
+        _excludedTags
+          ..clear()
+          ..addAll(draft);
+      });
+    }
+  }
+
+  Future<void> _showTagManagerDialog(HourglassWorkspace ws) async {
+    Future<void> createNewTagDialog() async {
+      final nameCtrl = TextEditingController();
+      var colorKey = 'info';
+      final chosenIds = <int>{};
+      final sortedTerritories = List<HourglassTerritory>.from(ws.territories)
+        ..sort(
+          (a, b) => HourglassWorkspace.compareNaturalTerritoryNumber(
+            a.number,
+            b.number,
+          ),
+        );
+      var terrQuery = '';
+      try {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (dCtx) => StatefulBuilder(
+            builder: (dCtx, setDState) {
+              final matches = sortedTerritories.where((t) {
+                final q = terrQuery.trim().toLowerCase();
+                if (q.isEmpty) return true;
+                return t.number.toLowerCase().contains(q) ||
+                    t.locality.toLowerCase().contains(q);
+              }).toList();
+              return AlertDialog(
+                title: const Text('Nova Etiqueta de Cartão'),
+                content: SizedBox(
+                  width: 420,
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TextField(
+                          controller: nameCtrl,
+                          autofocus: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Nome da etiqueta (ex: Comunidades, Zona Norte)',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Cor da etiqueta:',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final entry
+                                in HourglassTerritoryTag
+                                    .semanticColorPalette
+                                    .entries)
+                              InkWell(
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () =>
+                                    setDState(() => colorKey = entry.key),
+                                child: Container(
+                                  width: 28,
+                                  height: 28,
+                                  decoration: BoxDecoration(
+                                    color: Color(entry.value),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: colorKey == entry.key
+                                          ? Colors.black
+                                          : Colors.white,
+                                      width: colorKey == entry.key ? 3 : 1,
+                                    ),
+                                  ),
+                                  child: colorKey == entry.key
+                                      ? const Icon(
+                                          Icons.check,
+                                          color: Colors.white,
+                                          size: 16,
+                                        )
+                                      : null,
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          onChanged: (v) => setDState(() => terrQuery = v),
+                          decoration: const InputDecoration(
+                            hintText: 'Vincular cartões agora (opcional)...',
+                            prefixIcon: Icon(Icons.search, size: 17),
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        SizedBox(
+                          height: 180,
+                          child: ListView.builder(
+                            itemCount: matches.length,
+                            itemBuilder: (_, idx) {
+                              final t = matches[idx];
+                              return CheckboxListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  '${t.number} — ${t.locality.isEmpty ? 'Sem setor' : t.locality}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                value: chosenIds.contains(t.id),
+                                onChanged: (sel) => setDState(() {
+                                  if (sel == true) {
+                                    chosenIds.add(t.id);
+                                  } else {
+                                    chosenIds.remove(t.id);
+                                  }
+                                }),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dCtx, false),
+                    child: const Text('Cancelar'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dCtx, true),
+                    child: const Text('Criar Etiqueta'),
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+        if (ok == true && nameCtrl.text.trim().isNotEmpty) {
+          await ref
+              .read(hourglassRepositoryProvider)
+              .createAndAssignTerritoryTag(
+                name: nameCtrl.text.trim(),
+                color: colorKey,
+                territoryIds: chosenIds.toList(),
+              );
+          _showSnack('Etiqueta "${nameCtrl.text.trim()}" criada!');
+        }
+      } finally {
+        nameCtrl.dispose();
+      }
+    }
+
+    Future<void> editExistingTagDialog(HourglassTerritoryTag tag) async {
+      final nameCtrl = TextEditingController(text: tag.displayName);
+      var colorKey =
+          HourglassTerritoryTag.semanticColorPalette.containsKey(
+            tag.color.toLowerCase(),
+          )
+          ? tag.color.toLowerCase()
+          : 'info';
+      try {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (dCtx) => StatefulBuilder(
+            builder: (dCtx, setDState) => AlertDialog(
+              title: Text('Editar Etiqueta — ${tag.displayName}'),
+              content: SizedBox(
+                width: 360,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Nome da etiqueta',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final entry
+                            in HourglassTerritoryTag
+                                .semanticColorPalette
+                                .entries)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () => setDState(() => colorKey = entry.key),
+                            child: Container(
+                              width: 28,
+                              height: 28,
+                              decoration: BoxDecoration(
+                                color: Color(entry.value),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: colorKey == entry.key
+                                      ? Colors.black
+                                      : Colors.white,
+                                  width: colorKey == entry.key ? 3 : 1,
+                                ),
+                              ),
+                              child: colorKey == entry.key
+                                  ? const Icon(
+                                      Icons.check,
+                                      color: Colors.white,
+                                      size: 16,
+                                    )
+                                  : null,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dCtx, false),
+                  child: const Text('Cancelar'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dCtx, true),
+                  child: const Text('Salvar'),
+                ),
+              ],
+            ),
+          ),
+        );
+        final nextName = nameCtrl.text.trim();
+        if (ok == true && nextName.isNotEmpty) {
+          await ref
+              .read(hourglassRepositoryProvider)
+              .renameOrRecolorTerritoryTag(
+                oldName: tag.displayName,
+                newName: nextName,
+                newColor: colorKey,
+              );
+          if (_selectedTag?.toLowerCase() == tag.displayName.toLowerCase()) {
+            setState(() => _selectedTag = nextName);
+          }
+          _showSnack('Etiqueta "$nextName" atualizada!');
+        }
+      } finally {
+        nameCtrl.dispose();
+      }
+    }
+
+    Future<void> batchAssignTagDialog(HourglassTerritoryTag tag) async {
+      final latestWs = ref.read(hourglassWorkspaceStreamProvider).value ?? ws;
+      final sorted = List<HourglassTerritory>.from(latestWs.territories)
+        ..sort(
+          (a, b) => HourglassWorkspace.compareNaturalTerritoryNumber(
+            a.number,
+            b.number,
+          ),
+        );
+      final initialAssigned = {
+        for (final t in sorted)
+          if (t.hasTag(tag.displayName)) t.id,
+      };
+      final currentAssigned = Set<int>.from(initialAssigned);
+      var query = '';
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) {
+            final q = query.trim().toLowerCase();
+            final matches = sorted.where((t) {
+              if (q.isEmpty) return true;
+              return t.number.toLowerCase().contains(q) ||
+                  t.locality.toLowerCase().contains(q);
+            }).toList();
+            return AlertDialog(
+              title: Text('Cartões com "${tag.displayName}"'),
+              content: SizedBox(
+                width: 420,
+                height: 380,
+                child: Column(
+                  children: [
+                    TextField(
+                      onChanged: (v) => setDState(() => query = v),
+                      decoration: const InputDecoration(
+                        hintText: 'Filtrar cartões...',
+                        prefixIcon: Icon(Icons.search, size: 17),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: matches.length,
+                        itemBuilder: (_, idx) {
+                          final t = matches[idx];
+                          return CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              '${t.number} — ${t.locality.isEmpty ? 'Sem setor' : t.locality}',
+                            ),
+                            value: currentAssigned.contains(t.id),
+                            onChanged: (sel) => setDState(() {
+                              if (sel == true) {
+                                currentAssigned.add(t.id);
+                              } else {
+                                currentAssigned.remove(t.id);
+                              }
+                            }),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dCtx, false),
+                  child: const Text('Cancelar'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dCtx, true),
+                  child: const Text('Aplicar Lote'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      if (saved != true) return;
+      final repo = ref.read(hourglassRepositoryProvider);
+      var changed = 0;
+      for (final t in sorted) {
+        final was = initialAssigned.contains(t.id);
+        final nowHas = currentAssigned.contains(t.id);
+        if (was == nowHas) continue;
+        final nextObjs = List<HourglassTerritoryTag>.from(t.tagObjects);
+        if (nowHas) {
+          nextObjs.add(tag);
+        } else {
+          nextObjs.removeWhere(
+            (e) => e.displayName.toLowerCase() == tag.displayName.toLowerCase(),
+          );
+        }
+        await repo.updateTerritoryTags(territoryId: t.id, tagObjects: nextObjs);
+        changed++;
+      }
+      _showSnack('$changed cartão(ões) atualizados para "${tag.displayName}".');
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dCtx) => Consumer(
+        builder: (dCtx, modalRef, _) {
+          final liveWs =
+              modalRef.watch(hourglassWorkspaceStreamProvider).value ?? ws;
+          final tagObjs = liveWs.availableTerritoryTagObjects;
+          return AlertDialog(
+            title: Row(
+              children: [
+                const Expanded(
+                  child: Text('Gerenciador de Etiquetas (Territórios)'),
+                ),
+                FilledButton.icon(
+                  onPressed: createNewTagDialog,
+                  icon: const Icon(Icons.add, size: 17),
+                  label: const Text('Nova'),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 480,
+              height: 360,
+              child: tagObjs.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'Nenhuma etiqueta cadastrada ainda. Clique em "Nova" para criar.',
+                      ),
+                    )
+                  : ListView.separated(
+                      itemCount: tagObjs.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (_, idx) {
+                        final tag = tagObjs[idx];
+                        final count = liveWs.territories
+                            .where((t) => t.hasTag(tag.displayName))
+                            .length;
+                        return ListTile(
+                          dense: true,
+                          leading: CircleAvatar(
+                            radius: 12,
+                            backgroundColor: Color(tag.resolvedColorInt),
+                          ),
+                          title: Text(
+                            tag.displayName,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text('$count território(s)'),
+                          trailing: Wrap(
+                            spacing: 2,
+                            children: [
+                              IconButton(
+                                tooltip: 'Atribuir cartões em lote',
+                                icon: const Icon(
+                                  Icons.checklist_rtl_outlined,
+                                  size: 19,
+                                ),
+                                onPressed: () => batchAssignTagDialog(tag),
+                              ),
+                              IconButton(
+                                tooltip: 'Renomear ou mudar cor',
+                                icon: const Icon(Icons.edit_outlined, size: 19),
+                                onPressed: () => editExistingTagDialog(tag),
+                              ),
+                              IconButton(
+                                tooltip: 'Excluir etiqueta',
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  color: Colors.redAccent,
+                                  size: 19,
+                                ),
+                                onPressed: () async {
+                                  final ok = await showDialog<bool>(
+                                    context: dCtx,
+                                    builder: (cCtx) => AlertDialog(
+                                      title: Text(
+                                        'Remover "${tag.displayName}"?',
+                                      ),
+                                      content: Text(
+                                        'Esta etiqueta será removida de $count território(s), sem excluir os cartões nem o histórico S-13.',
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () =>
+                                              Navigator.pop(cCtx, false),
+                                          child: const Text('Cancelar'),
+                                        ),
+                                        FilledButton(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: Colors.redAccent,
+                                          ),
+                                          onPressed: () =>
+                                              Navigator.pop(cCtx, true),
+                                          child: const Text('Remover'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (ok == true) {
+                                    await ref
+                                        .read(hourglassRepositoryProvider)
+                                        .deleteTerritoryTag(tag.displayName);
+                                    if (mounted) {
+                                      setState(() {
+                                        if (_selectedTag?.toLowerCase() ==
+                                            tag.displayName.toLowerCase()) {
+                                          _selectedTag = null;
+                                        }
+                                        _excludedTags.removeWhere(
+                                          (e) =>
+                                              e.toLowerCase() ==
+                                              tag.displayName.toLowerCase(),
+                                        );
+                                      });
+                                    }
+                                  }
+                                },
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx),
+                child: const Text('Fechar'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _showAddEditTerritoryDialog(
     HourglassWorkspace ws, {
     HourglassTerritory? existing,
@@ -615,8 +1182,13 @@ class _HourglassTerritoriesTabState
   @override
   Widget build(BuildContext context) {
     final ws = widget.workspace;
-    final allHealth = ws.buildTerritoryHealthList();
-    final tagOptions = ws.availableTerritoryTags;
+    final allHealth = HourglassWorkspace.sortTerritoryHealthList(
+      ws.buildTerritoryHealthList(),
+      sortBy: _sortBy,
+      ascending: _sortAscending,
+    );
+    final tagObjects = ws.availableTerritoryTagObjects;
+    final addressTagOptions = ws.availableAddressTags;
     final addrsByTid = <int, List<HourglassTerritoryAddress>>{};
     for (final a in ws.territoryAddresses) {
       addrsByTid.putIfAbsent(a.territoryId, () => []).add(a);
@@ -627,6 +1199,9 @@ class _HourglassTerritoriesTabState
       if (_selectedTag != null && !h.territory.hasTag(_selectedTag!)) {
         return false;
       }
+      if (_excludedTags.any((ex) => h.territory.hasTag(ex))) {
+        return false;
+      }
       if (_statusFilter != null && h.healthStatus != _statusFilter) {
         return false;
       }
@@ -634,38 +1209,39 @@ class _HourglassTerritoriesTabState
         return false;
       }
       if (_onlyWithAddresses && h.addressCount == 0) return false;
-      if (q.isEmpty) return true;
       final addrs = addrsByTid[h.territory.id] ?? const [];
+      if (_addressTagFilter != null &&
+          !addrs.any((a) => a.hasTag(_addressTagFilter!))) {
+        return false;
+      }
+      if (q.isEmpty) return true;
       return h.territory.number.toLowerCase().contains(q) ||
           h.territory.locality.toLowerCase().contains(q) ||
           h.territory.notes.toLowerCase().contains(q) ||
           h.territory.tags.any((tg) => tg.toLowerCase().contains(q)) ||
           (h.currentHolderName?.toLowerCase().contains(q) ?? false) ||
+          (h.lastHolderName?.toLowerCase().contains(q) ?? false) ||
           addrs.any(
             (a) =>
                 a.displayTitle.toLowerCase().contains(q) ||
                 a.notes.toLowerCase().contains(q) ||
-                a.name.toLowerCase().contains(q),
+                a.name.toLowerCase().contains(q) ||
+                a.city.toLowerCase().contains(q) ||
+                a.tags.any((tg) => tg.toLowerCase().contains(q)),
           );
     }).toList();
 
-    final suggestions =
-        filtered
-            .where(
-              (h) =>
-                  h.healthStatus != HourglassTerritoryHealthStatus.disabled &&
-                  h.healthStatus != HourglassTerritoryHealthStatus.assigned,
-            )
-            .toList()
-          ..sort((a, b) {
-            if (a.daysSinceLastWorked == null &&
-                b.daysSinceLastWorked == null) {
-              return a.territory.number.compareTo(b.territory.number);
-            }
-            if (a.daysSinceLastWorked == null) return -1;
-            if (b.daysSinceLastWorked == null) return 1;
-            return b.daysSinceLastWorked!.compareTo(a.daysSinceLastWorked!);
-          });
+    final suggestions = HourglassWorkspace.sortTerritoryHealthList(
+      filtered
+          .where(
+            (h) =>
+                h.healthStatus != HourglassTerritoryHealthStatus.disabled &&
+                h.healthStatus != HourglassTerritoryHealthStatus.assigned,
+          )
+          .toList(),
+      sortBy: HourglassS13SortField.priorityNextToWork,
+      ascending: true,
+    );
 
     return Column(
       children: [
@@ -678,7 +1254,7 @@ class _HourglassTerritoriesTabState
                   controller: _searchCtrl,
                   onChanged: (_) => setState(() {}),
                   decoration: InputDecoration(
-                    hintText: 'Buscar código, bairro, região, endereço ou dirigente...',
+                    hintText: 'Buscar código, bairro, região, endereço, etiqueta ou dirigente...',
                     prefixIcon: const Icon(Icons.search, size: 18),
                     suffixIcon: _searchCtrl.text.isNotEmpty
                         ? IconButton(
@@ -705,39 +1281,77 @@ class _HourglassTerritoriesTabState
             ],
           ),
         ),
-        // Filtros por Tags/Regiões do Hourglass (Cidade, Lago Grande, Betânia, Comunidades...)
-        if (tagOptions.isNotEmpty)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-            child: Row(
-              children: [
+        // Filtros por Tags/Regiões + Gerenciador de Etiquetas + Exclusão ("Sem: ...")
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+          child: Row(
+            children: [
+              ChoiceChip(
+                avatar: const Icon(Icons.public, size: 15),
+                label: Text('Todas Regiões (${allHealth.length})'),
+                selected: _selectedTag == null,
+                onSelected: (_) => setState(() => _selectedTag = null),
+              ),
+              const SizedBox(width: 6),
+              for (final tagObj in tagObjects) ...[
                 ChoiceChip(
-                  avatar: const Icon(Icons.public, size: 15),
-                  label: Text('Todas Regiões (${allHealth.length})'),
-                  selected: _selectedTag == null,
-                  onSelected: (_) => setState(() => _selectedTag = null),
+                  avatar: Container(
+                    width: 10,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      color: Color(tagObj.resolvedColorInt),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  label: Text(
+                    '${tagObj.displayName} (${allHealth.where((h) => h.territory.hasTag(tagObj.displayName)).length})',
+                  ),
+                  selected:
+                      _selectedTag?.toLowerCase() ==
+                      tagObj.displayName.toLowerCase(),
+                  onSelected: (_) => setState(() {
+                    _selectedTag =
+                        _selectedTag?.toLowerCase() ==
+                            tagObj.displayName.toLowerCase()
+                        ? null
+                        : tagObj.displayName;
+                  }),
                 ),
                 const SizedBox(width: 6),
-                for (final tag in tagOptions) ...[
-                  ChoiceChip(
-                    label: Text(
-                      '$tag (${allHealth.where((h) => h.territory.hasTag(tag)).length})',
-                    ),
-                    selected: _selectedTag?.toLowerCase() == tag.toLowerCase(),
-                    onSelected: (_) => setState(() {
-                      _selectedTag =
-                          _selectedTag?.toLowerCase() == tag.toLowerCase()
-                          ? null
-                          : tag;
-                    }),
-                  ),
-                  const SizedBox(width: 6),
-                ],
               ],
-            ),
+              if (tagObjects.isNotEmpty) ...[
+                ActionChip(
+                  avatar: Icon(
+                    Icons.filter_alt_off_outlined,
+                    size: 15,
+                    color: _excludedTags.isNotEmpty ? Colors.deepOrange : null,
+                  ),
+                  label: Text(
+                    _excludedTags.isEmpty
+                        ? 'Ocultar etiquetas'
+                        : 'Ocultando (${_excludedTags.length})',
+                  ),
+                  onPressed: () => _showExcludeTagsPicker(tagObjects),
+                ),
+                const SizedBox(width: 6),
+              ],
+              for (final ex in _excludedTags) ...[
+                InputChip(
+                  label: Text('Sem: $ex'),
+                  onDeleted: () => setState(() => _excludedTags.remove(ex)),
+                ),
+                const SizedBox(width: 6),
+              ],
+              ActionChip(
+                avatar: const Icon(Icons.label_outline, size: 15),
+                label: const Text('Etiquetas'),
+                onPressed: () => _showTagManagerDialog(ws),
+              ),
+            ],
           ),
-        // Filtros por Status S-13 & Geometria
+        ),
+        // Filtros por Status S-13, Geometria & Etiquetas de Endereço
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
@@ -748,11 +1362,13 @@ class _HourglassTerritoriesTabState
                 selected:
                     _statusFilter == null &&
                     !_onlyMissingPolygon &&
-                    !_onlyWithAddresses,
+                    !_onlyWithAddresses &&
+                    _addressTagFilter == null,
                 onSelected: (_) => setState(() {
                   _statusFilter = null;
                   _onlyMissingPolygon = false;
                   _onlyWithAddresses = false;
+                  _addressTagFilter = null;
                 }),
               ),
               const SizedBox(width: 6),
@@ -783,10 +1399,21 @@ class _HourglassTerritoriesTabState
                 selected: _onlyWithAddresses,
                 onSelected: (v) => setState(() => _onlyWithAddresses = v),
               ),
+              for (final addrTag in addressTagOptions) ...[
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  avatar: const Icon(Icons.home_outlined, size: 14),
+                  label: Text('End: $addrTag'),
+                  selected:
+                      _addressTagFilter?.toLowerCase() == addrTag.toLowerCase(),
+                  onSelected: (sel) =>
+                      setState(() => _addressTagFilter = sel ? addrTag : null),
+                ),
+              ],
             ],
           ),
         ),
-        // Barra de modo (Cartões | Folha S-13 | Mapa Geral) + Botões PDF
+        // Barra de Ordenação S-13 (Prioridade, Código, Localidade, Data, Dirigente...) + Sub-visões + PDFs
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
           child: Wrap(
@@ -812,7 +1439,50 @@ class _HourglassTerritoriesTabState
               ),
               Wrap(
                 spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Theme.of(context).dividerColor),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: DropdownButton<HourglassS13SortField>(
+                      value: _sortBy,
+                      isDense: true,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        for (final f in HourglassS13SortField.values)
+                          DropdownMenuItem(
+                            value: f,
+                            child: Text(
+                              'Ordem: ${f.label}',
+                              style: const TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() => _sortBy = v);
+                        }
+                      },
+                    ),
+                  ),
+                  ActionChip(
+                    avatar: Icon(
+                      _sortAscending
+                          ? Icons.arrow_upward
+                          : Icons.arrow_downward,
+                      size: 15,
+                    ),
+                    label: Text(_sortAscending ? 'ASC' : 'DESC'),
+                    onPressed: () =>
+                        setState(() => _sortAscending = !_sortAscending),
+                  ),
                   OutlinedButton.icon(
                     icon: const Icon(Icons.assignment_outlined, size: 16),
                     label: const Text('PDF S-13'),
@@ -927,7 +1597,8 @@ class _HourglassTerritoriesTabState
                                               fontWeight: FontWeight.bold,
                                             ),
                                           ),
-                                          for (final tg in h.territory.tags)
+                                          for (final tagObj
+                                              in h.territory.tagObjects)
                                             Container(
                                               padding:
                                                   const EdgeInsets.symmetric(
@@ -935,18 +1606,19 @@ class _HourglassTerritoriesTabState
                                                     vertical: 1.5,
                                                   ),
                                               decoration: BoxDecoration(
-                                                color: _regionColor(h.territory)
-                                                    .withValues(alpha: 0.12),
+                                                color: Color(
+                                                  tagObj.resolvedColorInt,
+                                                ).withValues(alpha: 0.14),
                                                 borderRadius:
                                                     BorderRadius.circular(6),
                                               ),
                                               child: Text(
-                                                tg,
+                                                tagObj.displayName,
                                                 style: TextStyle(
                                                   fontSize: 10.5,
                                                   fontWeight: FontWeight.w600,
-                                                  color: _regionColor(
-                                                    h.territory,
+                                                  color: Color(
+                                                    tagObj.resolvedColorInt,
                                                   ),
                                                 ),
                                               ),
@@ -957,7 +1629,7 @@ class _HourglassTerritoriesTabState
                                         h.activeCheckout != null
                                             ? 'Em campo com ${h.currentHolderName ?? '-'} desde ${h.activeCheckout!.start}'
                                             : (h.daysSinceLastWorked != null
-                                                  ? '${h.healthStatus.label} · Último fim em ${h.lastRecord?.end ?? ''} (${h.daysSinceLastWorked}d)'
+                                                  ? '${h.healthStatus.label} · Últ. fim ${h.lastRecord?.end ?? ''} (${h.daysSinceLastWorked}d)${h.lastHolderName != null ? ' · ${h.lastHolderName}' : ''}'
                                                   : h.healthStatus.label),
                                         style: TextStyle(
                                           fontSize: 12,
@@ -1097,8 +1769,12 @@ class _HourglassTerritoriesTabState
     final regionCards = summaries.skip(1).toList();
     final sheetRows = ws.buildS13SheetRows(
       tagFilter: _selectedTag,
+      excludedTags: _excludedTags,
+      addressTagFilter: _addressTagFilter,
       statusFilter: _statusFilter,
       searchQuery: _searchCtrl.text.trim(),
+      sortBy: _sortBy,
+      ascending: _sortAscending,
     );
 
     return ListView(
@@ -1110,134 +1786,158 @@ class _HourglassTerritoriesTabState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 6,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    const Text(
-                      'Fechamento de Territórios por Região',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 15,
-                      ),
-                    ),
-                    DropdownButton<int?>(
-                      value: effectiveClosingSy,
-                      underline: const SizedBox.shrink(),
-                      items: [
-                        const DropdownMenuItem<int?>(
-                          value: null,
-                          child: Text('Últimos 180 dias'),
-                        ),
-                        for (final sy in availSy)
-                          DropdownMenuItem<int?>(
-                            value: sy,
-                            child: Text('Ano Serv. $sy'),
-                          ),
-                      ],
-                      onChanged: (v) => setState(() => _closingServiceYear = v),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                if (regionCards.isNotEmpty) ...[
-                  SizedBox(
-                    height: 160,
-                    child: BarChart(
-                      BarChartData(
-                        borderData: FlBorderData(show: false),
-                        gridData: const FlGridData(show: true),
-                        titlesData: FlTitlesData(
-                          topTitles: const AxisTitles(
-                            sideTitles: SideTitles(showTitles: false),
-                          ),
-                          rightTitles: const AxisTitles(
-                            sideTitles: SideTitles(showTitles: false),
-                          ),
-                          bottomTitles: AxisTitles(
-                            sideTitles: SideTitles(
-                              showTitles: true,
-                              getTitlesWidget: (v, _) {
-                                final i = v.toInt();
-                                if (i < 0 || i >= regionCards.length) {
-                                  return const SizedBox.shrink();
-                                }
-                                return Padding(
-                                  padding: const EdgeInsets.only(top: 4),
-                                  child: Text(
-                                    regionCards[i].tagName,
-                                    style: const TextStyle(fontSize: 10),
-                                  ),
-                                );
-                              },
+                InkWell(
+                  onTap: () => setState(
+                    () => _closingCardExpanded = !_closingCardExpanded,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Fechamento de Territórios por Região',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                              ),
                             ),
-                          ),
-                        ),
-                        barGroups: [
-                          for (var i = 0; i < regionCards.length; i++)
-                            BarChartGroupData(
-                              x: i,
-                              barRods: [
-                                BarChartRodData(
-                                  toY: regionCards[i].totalTerritories
-                                      .toDouble(),
-                                  width: 22,
-                                  borderRadius: BorderRadius.circular(4),
-                                  rodStackItems: [
-                                    BarChartRodStackItem(
-                                      0,
-                                      regionCards[i].workedInPeriodCount
-                                          .toDouble(),
-                                      const Color(0xFF16A34A),
-                                    ),
-                                    BarChartRodStackItem(
-                                      regionCards[i].workedInPeriodCount
-                                          .toDouble(),
-                                      regionCards[i].totalTerritories
-                                          .toDouble(),
-                                      const Color(0xFFD97706),
-                                    ),
-                                  ],
+                            if (summaries.isNotEmpty)
+                              Text(
+                                '${summaries.first.workedInPeriodCount}/${summaries.first.totalTerritories} fechados na janela · ${summaries.first.neverWorkedCount} nunca trabalhados',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.grey,
                                 ),
-                              ],
+                              ),
+                          ],
+                        ),
+                      ),
+                      DropdownButton<int?>(
+                        value: effectiveClosingSy,
+                        underline: const SizedBox.shrink(),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('Últimos 180 dias'),
+                          ),
+                          for (final sy in availSy)
+                            DropdownMenuItem<int?>(
+                              value: sy,
+                              child: Text('Ano Serv. $sy'),
                             ),
                         ],
+                        onChanged: (v) =>
+                            setState(() => _closingServiceYear = v),
                       ),
-                    ),
+                      Icon(
+                        _closingCardExpanded
+                            ? Icons.expand_less
+                            : Icons.expand_more,
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  for (final r in regionCards)
-                    ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      onTap: () => setState(() => _selectedTag = r.tagName),
-                      title: Text(
-                        '${r.tagName}: ${r.workedInPeriodCount}/${r.totalTerritories} fechados (${(r.closingProgressRatio * 100).round()}%)',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      subtitle: Text(
-                        'Faltam ${r.pendingCount} · ${r.assignedNowCount} em campo · ${r.neverWorkedCount} nunca trab.${r.avgCycleDays != null ? ' · Média ${r.avgCycleDays!.round()}d/giro' : ''}',
-                      ),
-                      trailing: r.pendingInCycle.isNotEmpty
-                          ? TextButton(
-                              onPressed: _busyPdf
-                                  ? null
-                                  : () => _exportMapsBookletPdf(
-                                      ws,
-                                      r.pendingInCycle
-                                          .take(10)
-                                          .map((h) => h.territory)
-                                          .toList(),
-                                    ),
-                              child: const Text('PDF Pendentes'),
-                            )
-                          : const Icon(
-                              Icons.check_circle,
-                              color: Color(0xFF16A34A),
+                ),
+                if (_closingCardExpanded) ...[
+                  const SizedBox(height: 10),
+                  if (regionCards.isNotEmpty) ...[
+                    SizedBox(
+                      height: 160,
+                      child: BarChart(
+                        BarChartData(
+                          borderData: FlBorderData(show: false),
+                          gridData: const FlGridData(show: true),
+                          titlesData: FlTitlesData(
+                            topTitles: const AxisTitles(
+                              sideTitles: SideTitles(showTitles: false),
                             ),
+                            rightTitles: const AxisTitles(
+                              sideTitles: SideTitles(showTitles: false),
+                            ),
+                            bottomTitles: AxisTitles(
+                              sideTitles: SideTitles(
+                                showTitles: true,
+                                getTitlesWidget: (v, _) {
+                                  final i = v.toInt();
+                                  if (i < 0 || i >= regionCards.length) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Text(
+                                      regionCards[i].tagName,
+                                      style: const TextStyle(fontSize: 10),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                          barGroups: [
+                            for (var i = 0; i < regionCards.length; i++)
+                              BarChartGroupData(
+                                x: i,
+                                barRods: [
+                                  BarChartRodData(
+                                    toY: regionCards[i].totalTerritories
+                                        .toDouble(),
+                                    width: 22,
+                                    borderRadius: BorderRadius.circular(4),
+                                    rodStackItems: [
+                                      BarChartRodStackItem(
+                                        0,
+                                        regionCards[i].workedInPeriodCount
+                                            .toDouble(),
+                                        const Color(0xFF16A34A),
+                                      ),
+                                      BarChartRodStackItem(
+                                        regionCards[i].workedInPeriodCount
+                                            .toDouble(),
+                                        regionCards[i].totalTerritories
+                                            .toDouble(),
+                                        const Color(0xFFD97706),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
                     ),
+                    const SizedBox(height: 8),
+                    for (final r in regionCards)
+                      ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        onTap: () => setState(() => _selectedTag = r.tagName),
+                        title: Text(
+                          '${r.tagName}: ${r.workedInPeriodCount}/${r.totalTerritories} fechados (${(r.closingProgressRatio * 100).round()}%)',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          'Faltam ${r.pendingCount} · ${r.assignedNowCount} em campo · ${r.neverWorkedCount} nunca trab.${r.avgCycleDays != null ? ' · Média ${r.avgCycleDays!.round()}d/giro' : ''}',
+                        ),
+                        trailing: r.pendingInCycle.isNotEmpty
+                            ? TextButton(
+                                onPressed: _busyPdf
+                                    ? null
+                                    : () => _exportMapsBookletPdf(
+                                        ws,
+                                        r.pendingInCycle
+                                            .take(10)
+                                            .map((h) => h.territory)
+                                            .toList(),
+                                      ),
+                                child: const Text('PDF Pendentes'),
+                              )
+                            : const Icon(
+                                Icons.check_circle,
+                                color: Color(0xFF16A34A),
+                              ),
+                      ),
+                  ],
                 ],
               ],
             ),

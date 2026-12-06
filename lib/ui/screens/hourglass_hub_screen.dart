@@ -315,6 +315,43 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
     }
   }
 
+  Future<void> _exportCircuitOverseerPdf(
+    HourglassWorkspace ws, {
+    int monthsWindow = 6,
+  }) async {
+    setState(() => _busy = true);
+    try {
+      final bytes =
+          await HourglassPdfService.generateCircuitOverseerVisitPdfBytes(
+            ws,
+            monthsWindow: monthsWindow,
+          );
+      final now = DateTime.now();
+      final name =
+          'visita_superintendente_${monthsWindow}m_${now.year}${now.month.toString().padLeft(2, '0')}.pdf';
+      await BinaryFileSaver.saveBytes(
+        fileName: name,
+        bytes: bytes,
+        mimeType: 'application/pdf',
+        dialogTitle: 'Salvar Relatório Visita do Superintendente (SC)',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('PDF Visita do SC "$name" gerado!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha ao gerar PDF Visita do Superintendente (SC)',
+        e,
+        st,
+      );
+      _showError('Falha ao gerar PDF do SC: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _exportFullS13Pdf(HourglassWorkspace ws) async {
     setState(() => _busy = true);
     try {
@@ -374,10 +411,60 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
               icon: const Icon(Icons.file_download_outlined),
               onPressed: _busy ? null : () => _exportJson(ws),
             ),
-            IconButton(
-              tooltip: 'Gerar PDF Campo & Estatísticas',
+            PopupMenuButton<String>(
+              tooltip: 'Gerar Relatórios em PDF',
               icon: const Icon(Icons.picture_as_pdf_outlined),
-              onPressed: _busy ? null : () => _exportExecutivePdf(ws),
+              enabled: !_busy,
+              onSelected: (value) {
+                switch (value) {
+                  case 'sc_6':
+                    _exportCircuitOverseerPdf(ws, monthsWindow: 6);
+                  case 'sc_12':
+                    _exportCircuitOverseerPdf(ws, monthsWindow: 12);
+                  case 'exec':
+                    _exportExecutivePdf(ws);
+                  case 's13':
+                    _exportFullS13Pdf(ws);
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'sc_6',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.summarize_outlined),
+                    title: Text('PDF Visita do Superintendente (6m)'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'sc_12',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.summarize_outlined),
+                    title: Text('PDF Visita do Superintendente (12m)'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'exec',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.picture_as_pdf_outlined),
+                    title: Text('PDF Campo & Estatísticas'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 's13',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.assignment_outlined),
+                    title: Text('PDF Folha S-13 Completa'),
+                  ),
+                ),
+              ],
             ),
           ],
         ],
@@ -406,6 +493,8 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                     setState(() => _jumpRegionFilter = region);
                     _tabController.animateTo(3);
                   },
+                  onExportCircuitOverseerPdf: (m) =>
+                      _exportCircuitOverseerPdf(ws, monthsWindow: m),
                 ),
                 HourglassAttendanceTab(workspace: ws),
                 HourglassReportsTab(workspace: ws),
@@ -561,6 +650,14 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                       icon: const Icon(Icons.picture_as_pdf_outlined),
                       label: const Text('PDF Campo & Estatísticas'),
                       onPressed: _busy ? null : () => _exportExecutivePdf(ws),
+                    ),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.summarize_outlined),
+                      label: const Text('PDF Visita do Superintendente (SC)'),
+                      onPressed: _busy
+                          ? null
+                          : () =>
+                                _exportCircuitOverseerPdf(ws, monthsWindow: 6),
                     ),
                   ],
                 ),
