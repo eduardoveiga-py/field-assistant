@@ -1508,7 +1508,7 @@ class _HourglassTerritoriesTabState
                         const DropdownMenuItem<int?>(
                           value: null,
                           child: Text(
-                            'Mapa: Auto',
+                            'Zoom PDF: Auto',
                             style: TextStyle(fontSize: 12.5),
                           ),
                         ),
@@ -1517,7 +1517,7 @@ class _HourglassTerritoriesTabState
                           DropdownMenuItem<int?>(
                             value: m,
                             child: Text(
-                              'Mapa: $m m',
+                              'Zoom PDF: $m m',
                               style: const TextStyle(fontSize: 12.5),
                             ),
                           ),

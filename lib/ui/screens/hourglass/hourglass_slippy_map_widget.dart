@@ -514,7 +514,7 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                           );
                         }(),
 
-                    // 4. Anotações GeoJSON (01, 02...)
+                    // 4. Anotações GeoJSON / Pontos de Referência com ícones e cores por categoria
                     for (final l in widget.layers)
                       for (final ann in l.annotations)
                         () {
@@ -525,19 +525,35 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                               sp.dy > vh + 30) {
                             return const SizedBox.shrink();
                           }
+                          final cat = ann.category;
+                          final catColor = Color(cat.argbColor);
+                          final catIcon = switch (cat) {
+                            HourglassMapAnnotationCategory.commerce =>
+                              Icons.storefront_rounded,
+                            HourglassMapAnnotationCategory.landmark =>
+                              Icons.school_rounded,
+                            HourglassMapAnnotationCategory.waterAccess =>
+                              Icons.directions_boat_filled_rounded,
+                            HourglassMapAnnotationCategory.caution =>
+                              Icons.warning_amber_rounded,
+                            HourglassMapAnnotationCategory.hall =>
+                              Icons.account_balance_rounded,
+                            HourglassMapAnnotationCategory.meetingPoint =>
+                              Icons.flag_rounded,
+                          };
                           return Positioned(
-                            left: sp.dx - 13,
-                            top: sp.dy - 11,
+                            left: sp.dx - 16,
+                            top: sp.dy - 12,
                             child: GestureDetector(
                               onTap: () => widget.onAnnotationTap?.call(ann),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 6,
-                                  vertical: 2,
+                                  vertical: 2.5,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF1D4ED8),
-                                  borderRadius: BorderRadius.circular(6),
+                                  color: catColor,
+                                  borderRadius: BorderRadius.circular(7),
                                   border: Border.all(
                                     color: Colors.white,
                                     width: 1.5,
@@ -549,13 +565,26 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                                     ),
                                   ],
                                 ),
-                                child: Text(
-                                  ann.label.isNotEmpty ? ann.label : '•',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                  ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      catIcon,
+                                      size: 12,
+                                      color: Colors.white,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      ann.label.isNotEmpty
+                                          ? ann.label
+                                          : cat.label,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),

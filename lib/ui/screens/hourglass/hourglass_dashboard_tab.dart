@@ -529,8 +529,8 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Rol ajustado de ${cmp.avgRosterActivePrevious.round()} para ${cmp.avgRosterActiveCurrent.round()} publicadores ($hcPctStr). '
-                      'Os indicadores abaixo normalizam por publicador para mostrar o esforço real sem distorção pela saída de irmãos.',
+                      'Média mensal do rol ajustada de ${cmp.avgGrandActivePrevious.round()} para ${cmp.avgGrandActiveCurrent.round()} publicadores ($hcPctStr). '
+                      'Todas as métricas abaixo são médias mensais por período e normalizam pelo tamanho da congregação.',
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),
@@ -544,19 +544,13 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
             runSpacing: 12,
             children: [
               deltaMetric(
-                'Estudos / Publicador',
+                'Estudos / Pub. (Média/mês)',
                 cmp.avgStudiesPerPubCurrent,
                 cmp.avgStudiesPerPubPrevious,
                 decimals: 2,
               ),
               deltaMetric(
-                'Participação S-1',
-                cmp.participationRateCurrent * 100,
-                cmp.participationRatePrevious * 100,
-                suffix: '%',
-              ),
-              deltaMetric(
-                'Horas / Pioneiro Reg.',
+                'Horas / P. Reg. (Média/mês)',
                 cmp.hoursPerRegPioneerCurrent,
                 cmp.hoursPerRegPioneerPrevious,
                 decimals: 1,
@@ -568,20 +562,14 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                 cmp.weAttendancePctOfPubsPrevious,
                 suffix: '%',
               ),
-              deltaMetric(
-                'Pontualidade S-1',
-                cmp.onTimeRateCurrent * 100,
-                cmp.onTimeRatePrevious * 100,
-                suffix: '%',
-              ),
             ],
           ),
           const Divider(height: 18),
           Text(
-            'Totais brutos (dependem do nº de publicadores · Cong. ${cmp.avgRosterActiveCurrent.round()}${cmp.avgGrandActiveCurrent > cmp.avgRosterActiveCurrent ? ' + ${(cmp.avgGrandActiveCurrent - cmp.avgRosterActiveCurrent).round()} PE' : ''}): '
+            'Médias mensais brutas no período (Cong. S-1 sem h/est de PE · ${cmp.avgRosterActiveCurrent.round()} cong. + ${cmp.avgSpecialCountCurrent.round()} PE): '
             '${cmp.avgHoursCurrent.round()}h vs ${cmp.avgHoursPrevious.round()}h/mês · '
-            '${cmp.avgStudiesCurrent.round()} vs ${cmp.avgStudiesPrevious.round()} estudos/mês · '
-            'Assist. FS ${cmp.avgWeAttendanceCurrent.round()} vs ${cmp.avgWeAttendancePrevious.round()} pres.',
+            '${cmp.avgStudiesCurrent.round()} vs ${cmp.avgStudiesPrevious.round()} est./mês · '
+            'Assist. FS ${cmp.avgWeAttendanceCurrent.round()} vs ${cmp.avgWeAttendancePrevious.round()} pres./mês.',
             style: const TextStyle(fontSize: 11.5, color: Colors.grey),
           ),
         ],

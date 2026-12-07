@@ -612,6 +612,11 @@ class HourglassPdfService {
                 color: navy,
               ),
             ),
+            pw.SizedBox(height: 2),
+            pw.Text(
+              'Obs.: As colunas Anterior e Atual exibem as MÉDIAS MENSAIS de cada período. No S-1 enviado a Betel, os Pioneiros Especiais (PE) entram na Base Ativa de publicadores, mas suas horas e estudos ficam contabilizados em separado.',
+              style: pw.TextStyle(fontSize: 7.7, color: slate),
+            ),
             pw.SizedBox(height: 4),
             if (cmp.hasSignificantHeadcountShift)
               pw.Container(
@@ -624,8 +629,8 @@ class HourglassPdfService {
                   borderRadius: pw.BorderRadius.circular(4),
                 ),
                 child: pw.Text(
-                  'Nota Demográfica Importante: A base da congregação passou de ${cmp.avgRosterActivePrevious.round()} para ${cmp.avgRosterActiveCurrent.round()} pub. (${deltaPctStr(cmp.avgRosterActiveCurrent, cmp.avgRosterActivePrevious)}; total c/ PE: ${cmp.avgGrandActivePrevious.round()} -> ${cmp.avgGrandActiveCurrent.round()}). '
-                  'Por isso, os indicadores abaixo medem a média por publicador além dos totais brutos.',
+                  'Nota Demográfica Importante: A média mensal da base total S-1 passou de ${cmp.avgGrandActivePrevious.round()} para ${cmp.avgGrandActiveCurrent.round()} publicadores ativos (${deltaPctStr(cmp.avgGrandActiveCurrent, cmp.avgGrandActivePrevious)}). '
+                  'Por isso, os indicadores abaixo comparam as médias proporcionais por publicador entre os períodos.',
                   style: pw.TextStyle(fontSize: 8.1, color: amber),
                 ),
               ),
@@ -642,28 +647,28 @@ class HourglassPdfService {
                   decoration: pw.BoxDecoration(color: navy),
                   children: [
                     _cell(
-                      'Indicador',
+                      'Indicador (Média mensal no período)',
                       bold: true,
                       color: PdfColors.white,
-                      fontSize: 8,
+                      fontSize: 7.8,
                       padding: tblPad,
                     ),
                     _cell(
                       cmp.previousPeriodSpanLabel.isNotEmpty
-                          ? 'Anterior (${cmp.previousPeriodSpanLabel})'
+                          ? 'Média Ant. (${cmp.previousPeriodSpanLabel})'
                           : 'Período Anterior',
                       bold: true,
                       color: PdfColors.white,
-                      fontSize: 7.8,
+                      fontSize: 7.7,
                       padding: tblPad,
                     ),
                     _cell(
                       cmp.currentPeriodSpanLabel.isNotEmpty
-                          ? 'Atual (${cmp.currentPeriodSpanLabel})'
+                          ? 'Média Atual (${cmp.currentPeriodSpanLabel})'
                           : 'Período Atual',
                       bold: true,
                       color: PdfColors.white,
-                      fontSize: 7.8,
+                      fontSize: 7.7,
                       padding: tblPad,
                     ),
                     _cell(
@@ -678,25 +683,25 @@ class HourglassPdfService {
                 pw.TableRow(
                   children: [
                     _cell(
-                      'Base Ativa (Cong. / Total c/ PE)',
+                      'Base Ativa (Média mensal · S-1 Total c/ PE)',
                       bold: true,
-                      fontSize: 8,
+                      fontSize: 7.9,
                       padding: tblPad,
                     ),
                     _cell(
-                      '${cmp.avgRosterActivePrevious.round()} cong. (${cmp.avgGrandActivePrevious.round()} c/ PE)',
-                      fontSize: 8,
+                      '${cmp.avgGrandActivePrevious.round()} pub. (${cmp.avgRosterActivePrevious.round()} cong. + ${cmp.avgSpecialCountPrevious.round()} PE)',
+                      fontSize: 7.8,
                       padding: tblPad,
                     ),
                     _cell(
-                      '${cmp.avgRosterActiveCurrent.round()} cong. (${cmp.avgGrandActiveCurrent.round()} c/ PE)',
-                      fontSize: 8,
+                      '${cmp.avgGrandActiveCurrent.round()} pub. (${cmp.avgRosterActiveCurrent.round()} cong. + ${cmp.avgSpecialCountCurrent.round()} PE)',
+                      fontSize: 7.8,
                       padding: tblPad,
                     ),
                     _cell(
                       deltaPctStr(
-                        cmp.avgRosterActiveCurrent,
-                        cmp.avgRosterActivePrevious,
+                        cmp.avgGrandActiveCurrent,
+                        cmp.avgGrandActivePrevious,
                       ),
                       fontSize: 8,
                       padding: tblPad,
@@ -707,9 +712,9 @@ class HourglassPdfService {
                   decoration: pw.BoxDecoration(color: lightBg),
                   children: [
                     _cell(
-                      'Estudos Bíblicos por Publicador (Cong.)',
+                      'Estudos Bíblicos por Publicador (Média Cong.)',
                       bold: true,
-                      fontSize: 8,
+                      fontSize: 7.9,
                       padding: tblPad,
                     ),
                     _cell(
@@ -742,39 +747,9 @@ class HourglassPdfService {
                 pw.TableRow(
                   children: [
                     _cell(
-                      'Participação S-1 (Relatantes / Base Cong.)',
-                      bold: true,
-                      fontSize: 8,
-                      padding: tblPad,
-                    ),
-                    _cell(
-                      pctStr(cmp.participationRatePrevious),
-                      fontSize: 8,
-                      padding: tblPad,
-                    ),
-                    _cell(
-                      pctStr(cmp.participationRateCurrent),
-                      bold: true,
-                      fontSize: 8,
-                      padding: tblPad,
-                    ),
-                    _cell(
-                      deltaPctStr(
-                        cmp.participationRateCurrent,
-                        cmp.participationRatePrevious,
-                      ),
-                      fontSize: 8,
-                      padding: tblPad,
-                    ),
-                  ],
-                ),
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: lightBg),
-                  children: [
-                    _cell(
                       'Média Horas / Pioneiro Regular (excl. PE)',
                       bold: true,
-                      fontSize: 8,
+                      fontSize: 7.9,
                       padding: tblPad,
                     ),
                     _cell(
@@ -801,11 +776,12 @@ class HourglassPdfService {
                 if (cmp.avgSpecialCountCurrent > 0 ||
                     cmp.avgSpecialCountPrevious > 0)
                   pw.TableRow(
+                    decoration: pw.BoxDecoration(color: lightBg),
                     children: [
                       _cell(
-                        'Pioneiros Especiais (Separado S-1)',
+                        'Pioneiros Especiais (Média mensal separada)',
                         bold: true,
-                        fontSize: 8,
+                        fontSize: 7.9,
                         padding: tblPad,
                       ),
                       _cell(
@@ -832,9 +808,9 @@ class HourglassPdfService {
                 pw.TableRow(
                   children: [
                     _cell(
-                      'Assistência Fim Sem. (% Base Total c/ PE)',
+                      'Assistência Fim Sem. (% Base Total — Média)',
                       bold: true,
-                      fontSize: 8,
+                      fontSize: 7.9,
                       padding: tblPad,
                     ),
                     _cell(
@@ -862,46 +838,21 @@ class HourglassPdfService {
                   decoration: pw.BoxDecoration(color: lightBg),
                   children: [
                     _cell(
-                      'Pontualidade S-1 (No Prazo)',
-                      bold: true,
-                      fontSize: 8,
-                      padding: tblPad,
-                    ),
-                    _cell(
-                      pctStr(cmp.onTimeRatePrevious),
-                      fontSize: 8,
-                      padding: tblPad,
-                    ),
-                    _cell(
-                      pctStr(cmp.onTimeRateCurrent),
-                      fontSize: 8,
-                      padding: tblPad,
-                    ),
-                    _cell(
-                      'Atrasos/mês: ${cmp.lateReportsAvgCurrent.toStringAsFixed(1)}',
-                      fontSize: 7.8,
-                      padding: tblPad,
-                    ),
-                  ],
-                ),
-                pw.TableRow(
-                  children: [
-                    _cell(
-                      'Totais Brutos Cong. (Horas / Est. / Assist. FS)',
+                      'Média Mensal Bruta Cong. (Horas · Est. · Assist. FS)',
                       fontSize: 7.8,
                       padding: tblPad,
                     ),
                     _cell(
-                      '${cmp.avgHoursPrevious.round()}h · ${cmp.avgStudiesPrevious.round()} est. · ${cmp.avgWeAttendancePrevious.round()} pres.',
-                      fontSize: 7.8,
+                      '${cmp.avgHoursPrevious.round()}h/m · ${cmp.avgStudiesPrevious.round()} est/m · ${cmp.avgWeAttendancePrevious.round()} pres/m',
+                      fontSize: 7.6,
                       padding: tblPad,
                     ),
                     _cell(
-                      '${cmp.avgHoursCurrent.round()}h · ${cmp.avgStudiesCurrent.round()} est. · ${cmp.avgWeAttendanceCurrent.round()} pres.',
-                      fontSize: 7.8,
+                      '${cmp.avgHoursCurrent.round()}h/m · ${cmp.avgStudiesCurrent.round()} est/m · ${cmp.avgWeAttendanceCurrent.round()} pres/m',
+                      fontSize: 7.6,
                       padding: tblPad,
                     ),
-                    _cell('Cong. (sem PE)', fontSize: 7.6, padding: tblPad),
+                    _cell('Média/mês (sem PE)', fontSize: 7.5, padding: tblPad),
                   ],
                 ),
               ],
@@ -950,7 +901,7 @@ class HourglassPdfService {
                       padding: tblPad,
                     ),
                     _cell(
-                      'Publicadores (h · méd · est)',
+                      'Publicadores (Qtd · Est.)',
                       bold: true,
                       color: PdfColors.white,
                       fontSize: 7.5,
@@ -982,9 +933,6 @@ class HourglassPdfService {
                 for (var i = 0; i < sc.recentTotals.length; i++)
                   () {
                     final m = sc.recentTotals[i];
-                    final pubAvg = m.pub.count > 0
-                        ? (m.pub.hours / m.pub.count).toStringAsFixed(1)
-                        : '0.0';
                     final auxAvg = m.aux.count > 0
                         ? m.avgHoursPerAuxPioneer.toStringAsFixed(1)
                         : '0.0';
@@ -1006,7 +954,7 @@ class HourglassPdfService {
                           padding: tblPad,
                         ),
                         _cell(
-                          '${m.pub.count} · ${m.pub.hours.round()}h (${pubAvg}h) · ${m.pub.studies} est',
+                          '${m.pub.count} pub. · ${m.pub.studies} est',
                           fontSize: 7.4,
                           padding: tblPad,
                         ),
@@ -1043,17 +991,7 @@ class HourglassPdfService {
                   children: [
                     _cell('MÉDIA', bold: true, fontSize: 7.5, padding: tblPad),
                     _cell(
-                      fmtAvgMod(
-                        sc.recentTotals.fold<double>(
-                          0,
-                          (s, m) => s + m.pub.hours,
-                        ),
-                        sc.recentTotals.fold<int>(0, (s, m) => s + m.pub.count),
-                        sc.recentTotals.fold<int>(
-                          0,
-                          (s, m) => s + m.pub.studies,
-                        ),
-                      ),
+                      '${(sc.recentTotals.fold<int>(0, (s, m) => s + m.pub.count) / s1Count).toStringAsFixed(1)} pub · ${(sc.recentTotals.fold<int>(0, (s, m) => s + m.pub.studies) / s1Count).toStringAsFixed(1)} est/m',
                       bold: true,
                       fontSize: 7.2,
                       padding: tblPad,
@@ -1144,14 +1082,14 @@ class HourglassPdfService {
                       padding: tblPad,
                     ),
                     _cell(
-                      'Cong. (Relat./Base)',
+                      'Total Pub. S-1 (Cong + PE)',
                       bold: true,
                       color: PdfColors.white,
                       fontSize: 7.5,
                       padding: tblPad,
                     ),
                     _cell(
-                      'Congregação S-1 (Horas · Est)',
+                      'Congregação S-1 (Sem h/est PE)',
                       bold: true,
                       color: PdfColors.white,
                       fontSize: 7.5,
@@ -1176,9 +1114,9 @@ class HourglassPdfService {
                 for (var i = 0; i < sc.recentTotals.length; i++)
                   () {
                     final m = sc.recentTotals[i];
-                    final congBase = m.rosterActiveCount > 0
-                        ? m.rosterActiveCount
-                        : sc.congregationActivePublishersCount;
+                    final s1TotalBase = m.grandRosterActiveCount > 0
+                        ? m.grandRosterActiveCount
+                        : sc.activePublishersCount;
                     return pw.TableRow(
                       decoration: pw.BoxDecoration(
                         color: i.isOdd ? lightBg : PdfColors.white,
@@ -1191,8 +1129,10 @@ class HourglassPdfService {
                           padding: tblPad,
                         ),
                         _cell(
-                          '${m.congregationReportedCount}/$congBase${m.totalLateReports > 0 ? ' (${m.totalLateReports} atr.)' : ''}',
-                          fontSize: 7.4,
+                          m.spec.count > 0
+                              ? '${m.grandTotalReportedCount}/$s1TotalBase (${m.congregationReportedCount}+${m.spec.count} PE)'
+                              : '${m.grandTotalReportedCount}/$s1TotalBase',
+                          fontSize: 7.3,
                           padding: tblPad,
                         ),
                         _cell(
@@ -1210,7 +1150,7 @@ class HourglassPdfService {
                           color: m.specialHours > 0 ? teal : slate,
                         ),
                         _cell(
-                          '${m.grandTotalHours.round()}h · ${m.grandTotalStudies} est (${m.grandTotalReportedCount}/${m.grandRosterActiveCount} rel.)',
+                          '${m.grandTotalHours.round()}h · ${m.grandTotalStudies} est (${m.grandTotalReportedCount}/$s1TotalBase)',
                           bold: true,
                           fontSize: 7.4,
                           padding: tblPad,
@@ -1225,7 +1165,7 @@ class HourglassPdfService {
                   children: [
                     _cell('MÉDIA', bold: true, fontSize: 7.5, padding: tblPad),
                     _cell(
-                      '${(sc.recentTotals.fold<int>(0, (s, m) => s + m.congregationReportedCount) / s1Count).toStringAsFixed(1)} rel/m',
+                      '${(sc.recentTotals.fold<int>(0, (s, m) => s + m.grandTotalReportedCount) / s1Count).toStringAsFixed(1)} pub/m',
                       bold: true,
                       fontSize: 7.4,
                       padding: tblPad,
@@ -1581,7 +1521,9 @@ class HourglassPdfService {
                       ),
                       children: [
                         _cell(g.group.name, bold: true),
-                        _cell('${g.overseerName} / ${g.assistantName}'),
+                        _cell(
+                          '${g.overseerName} / ${g.assistantName == '—' ? 'Sem ajudante' : g.assistantName}',
+                        ),
                         _cell(
                           '${g.activeMembers} (${g.regularPioneersCount} PR${g.specialPioneersCount > 0 ? ' · ${g.specialPioneersCount} PE' : ''}${g.nativeMembersCount > 0 ? ' · ${g.nativeMembersCount} Nat.' : ''} · ${g.inactiveMembers} inat.)',
                         ),

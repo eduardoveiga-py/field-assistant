@@ -1117,6 +1117,7 @@ void main() {
         cmp.weAttendancePctOfPubsCurrent,
         greaterThan(cmp.weAttendancePctOfPubsPrevious),
       );
+      expect(cmp.weAttendancePctOfPubsCurrent, greaterThan(100.0));
 
       final sc = ws.buildCircuitOverseerSummary(
         monthsWindow: 6,
@@ -1698,5 +1699,270 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       },
     );
+
+    test('reconcilia Betel S-1 sem duplicar 22 pub, calcula ritmo 150h/300h em Set-Nov, recupera Grupo 1 sem group_id e gera mapa Z18+ com tags coloridas', () async {
+      // 1. Tiles Z18/Z19 no PDF em escala urbana 16.7
+      final pdfTileZoom = HourglassMapProjection.chooseDetailTileZoom(
+        effectiveZoom: 16.7,
+        originPx: 0,
+        originPy: 0,
+        viewportWidth: 539,
+        viewportHeight: 344,
+        preferStreetDetail: true,
+        maxTileZoom: 19,
+        maxTileCount: 96,
+      );
+      expect(pdfTileZoom, greaterThanOrEqualTo(18));
+
+      // 2. Reconciliação S-1 (6+1+11+2 = 20 total), ritmo 3m Set-Nov e Grupo 1 automático para sem grupo
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = HourglassRepository(db: db);
+
+      final payload = jsonEncode({
+        'congregation': {'id': 1, 'number': 990003, 'name': 'Cong Modelo 20'},
+        'fsGroups': [
+          {'id': 2, 'name': 'Grupo 2', 'overseer_id': 1, 'assistant_id': 2},
+        ],
+        'publishers': [
+          {
+            'id': 1,
+            'firstname': 'Especial',
+            'lastname': 'A',
+            'status': 'Special',
+            'group_id': 2,
+          },
+          {
+            'id': 2,
+            'firstname': 'Especial',
+            'lastname': 'B',
+            'status': 'Special',
+            'group_id': 2,
+          },
+          {
+            'id': 3,
+            'firstname': 'Dirigente',
+            'lastname': 'G1',
+            'status': 'Regular Pioneer',
+            'appt': 'Elder',
+          },
+          for (var id = 4; id <= 13; id++)
+            {
+              'id': id,
+              'firstname': 'Pioneiro',
+              'lastname': 'P$id',
+              'status': 'Regular Pioneer',
+            },
+          {
+            'id': 14,
+            'firstname': 'Auxiliar',
+            'lastname': 'Unico',
+            'status': 'Auxiliary Pioneer',
+          },
+          for (var id = 15; id <= 20; id++)
+            {
+              'id': id,
+              'firstname': 'Pub',
+              'lastname': 'N$id',
+              'status': 'Baptized Publisher',
+            },
+        ],
+        'monthlyTotals': [
+          {
+            'month': '2026-11',
+            'pub': {'active': 20, 'count': 6, 'studies': 3},
+            'aux': {'count': 1, 'hours': 25, 'studies': 2},
+            // Hourglass inclui 11 PR (453h, 49 est) + 2 PE (245h, 46 est) = 13 / 698h / 95 est
+            'reg': {'count': 13, 'hours': 698, 'studies': 95},
+          },
+        ],
+        'reports': [
+          // 2 PE em Set, Out, Nov (total ~300h em 3 meses)
+          {
+            'id': 101,
+            'userid': 1,
+            'year': 2026,
+            'month': 9,
+            'hours': 100,
+            'studies': 10,
+            'pioneer': 'Special',
+          },
+          {
+            'id': 102,
+            'userid': 1,
+            'year': 2026,
+            'month': 10,
+            'hours': 100,
+            'studies': 10,
+            'pioneer': 'Special',
+          },
+          {
+            'id': 103,
+            'userid': 1,
+            'year': 2026,
+            'month': 11,
+            'hours': 125,
+            'studies': 24,
+            'pioneer': 'Special',
+          },
+          {
+            'id': 201,
+            'userid': 2,
+            'year': 2026,
+            'month': 9,
+            'hours': 95,
+            'studies': 8,
+            'pioneer': 'Special',
+          },
+          {
+            'id': 202,
+            'userid': 2,
+            'year': 2026,
+            'month': 10,
+            'hours': 105,
+            'studies': 9,
+            'pioneer': 'Special',
+          },
+          {
+            'id': 203,
+            'userid': 2,
+            'year': 2026,
+            'month': 11,
+            'hours': 120,
+            'studies': 22,
+            'pioneer': 'Special',
+          },
+          // 11 PR em 2026-11 (somando exatos 453h e 49 est)
+          {
+            'id': 301,
+            'userid': 3,
+            'year': 2026,
+            'month': 11,
+            'hours': 53,
+            'studies': 9,
+            'pioneer': 'Regular',
+          },
+          for (var id = 4; id <= 13; id++)
+            {
+              'id': 300 + id,
+              'userid': id,
+              'year': 2026,
+              'month': 11,
+              'hours': 40,
+              'studies': 4,
+              'pioneer': 'Regular',
+            },
+        ],
+        'territories': [
+          {
+            'id': 701,
+            'number': 'IND-01',
+            'locality': 'Cidade',
+            'annotations': jsonEncode({
+              'type': 'FeatureCollection',
+              'features': [
+                {
+                  'type': 'Feature',
+                  'geometry': {
+                    'type': 'Point',
+                    'coordinates': [-67.951, -3.107],
+                  },
+                  'properties': {'text': 'Escola Central', 'hgType': 3},
+                },
+              ],
+            }),
+          },
+        ],
+        'territoryAddresses': [
+          {
+            'id': 801,
+            'territoryId': 701,
+            'sortOrder': 1,
+            'line1': 'Igarapé do Franco',
+            'name': 'Morador Confidencial Oculto',
+            'phone': '99999-0000',
+            'notes': 'Casa azul',
+            'tags': ['Ticuna', 'Comércio'],
+            'location': {'x': -67.9512, 'y': -3.1072},
+          },
+        ],
+      });
+
+      var ws = await repo.importBackupJson(payload);
+
+      // S-1 reconciliado: 11 PR (453h, 49 est), Cong S-1 (478h, 54 est), PE (245h, 46 est), Total Geral 20/20 (723h, 100 est)
+      final nov = ws.effectiveMonthlyTotals.firstWhere(
+        (m) => m.month == '2026-11',
+      );
+      expect(nov.reg.count, equals(11));
+      expect(nov.reg.hours, closeTo(453.0, 0.1));
+      expect(nov.reg.studies, equals(49));
+      expect(nov.spec.count, equals(2));
+      expect(nov.specialHours, closeTo(245.0, 0.1));
+      expect(nov.specialStudies, equals(46));
+      expect(nov.congregationHours, closeTo(478.0, 0.1));
+      expect(nov.congregationStudies, equals(54));
+      expect(nov.grandTotalHours, closeTo(723.0, 0.1));
+      expect(nov.grandTotalStudies, equals(100));
+      expect(nov.grandTotalReportedCount, equals(20));
+      expect(nov.grandRosterActiveCount, equals(20));
+
+      // Ritmo esperado em AS 2027 mesmo consultado em dezembro: ancorado a Set-Nov (3m = 150h PR, 300h PE)
+      final pacing = ws.buildPioneerPacing(
+        2027,
+        currentYear: 2026,
+        currentMonth: 12,
+      );
+      final pePace = pacing.firstWhere((p) => p.publisher.id == 1);
+      final prPace = pacing.firstWhere((p) => p.publisher.id == 3);
+      expect(pePace.expectedPaceHours, closeTo(300.0, 0.1));
+      expect(prPace.expectedPaceHours, closeTo(150.0, 0.1));
+      expect(prPace.remainingMonthsInSy, equals(9));
+
+      // Grupo 1 recuperado automaticamente com os 18 publicadores restantes (sem group_id) + edição de dirigente sem ajudante
+      final groups = ws.resolvedFsGroups;
+      expect(groups.length, equals(2));
+      expect(groups.first.id, equals(1));
+      expect(groups.first.name, equals('Grupo 1'));
+      expect(ws.membersOfGroup(groups.first).length, equals(18));
+      expect(ws.membersOfGroup(groups.last).length, equals(2));
+
+      await repo.upsertFsGroup(
+        groups.first.copyWith(overseerId: 3, clearAssistantId: true),
+      );
+      ws = await repo.loadWorkspace();
+      final g1Saved = ws.resolvedFsGroups.firstWhere((g) => g.id == 1);
+      expect(g1Saved.overseerId, equals(3));
+      expect(g1Saved.assistantId, isNull);
+
+      // Categoria colorida de ponto de referência + Mapa PDF com multi-tags sem vazar PII
+      final anns = ws.territories.first.extractAnnotations();
+      expect(
+        anns.single.category,
+        equals(HourglassMapAnnotationCategory.landmark),
+      );
+
+      final mapPdf = await HourglassMapPdfService.generateTerritoryMapPdfBytes(
+        ws,
+        ws.territories,
+        includeTiles: false,
+        targetDistanceMeters: 150,
+      );
+      expect(String.fromCharCodes(mapPdf.take(4)), '%PDF');
+      expect(
+        utf8
+            .decode(mapPdf, allowMalformed: true)
+            .contains('Morador Confidencial Oculto'),
+        isFalse,
+      );
+
+      final scPdf =
+          await HourglassPdfService.generateCircuitOverseerVisitPdfBytes(
+            ws,
+            monthsWindow: 1,
+            referenceNow: DateTime(2026, 12, 6),
+          );
+      expect(String.fromCharCodes(scPdf.take(4)), '%PDF');
+    });
   });
 }

@@ -468,7 +468,8 @@ class HourglassFsGroup {
         json['members'] ??
         json['publishers'] ??
         json['users'] ??
-        json['memberIds'];
+        json['memberIds'] ??
+        json['fa_member_ids'];
     final memberIds = <int>[];
     if (rawMembers is List) {
       for (final m in rawMembers) {
@@ -501,6 +502,28 @@ class HourglassFsGroup {
     );
   }
 
+  HourglassFsGroup copyWith({
+    String? name,
+    int? overseerId,
+    bool clearOverseerId = false,
+    int? assistantId,
+    bool clearAssistantId = false,
+    String? notes,
+    List<int>? memberIds,
+  }) {
+    final nextRaw = Map<String, dynamic>.from(raw);
+    nextRaw['fa_group_override'] = true;
+    return HourglassFsGroup(
+      id: id,
+      name: name ?? this.name,
+      overseerId: clearOverseerId ? null : (overseerId ?? this.overseerId),
+      assistantId: clearAssistantId ? null : (assistantId ?? this.assistantId),
+      notes: notes ?? this.notes,
+      memberIds: memberIds ?? this.memberIds,
+      raw: nextRaw,
+    );
+  }
+
   Map<String, dynamic> toJson() {
     final out = Map<String, dynamic>.from(raw);
     out['id'] = id;
@@ -508,6 +531,11 @@ class HourglassFsGroup {
     out['overseer_id'] = overseerId;
     out['assistant_id'] = assistantId;
     if (notes.isNotEmpty) out['notes'] = notes;
+    if (memberIds.isNotEmpty) {
+      out['fa_member_ids'] = memberIds;
+    } else {
+      out.remove('fa_member_ids');
+    }
     return out;
   }
 }
@@ -951,6 +979,7 @@ class HourglassMonthlyTotal {
   final HourglassMonthlyTierStat aux;
   final HourglassMonthlyTierStat reg;
   final HourglassMonthlyTierStat spec;
+  final bool rosterIncludesSpec;
   final Map<String, dynamic> raw;
 
   const HourglassMonthlyTotal({
@@ -959,6 +988,7 @@ class HourglassMonthlyTotal {
     this.aux = const HourglassMonthlyTierStat(),
     this.reg = const HourglassMonthlyTierStat(),
     this.spec = const HourglassMonthlyTierStat(),
+    this.rosterIncludesSpec = false,
     this.raw = const {},
   });
 
@@ -1024,20 +1054,31 @@ class HourglassMonthlyTotal {
   int get totalLateReports =>
       pub.lateReports + aux.lateReports + reg.lateReports + spec.lateReports;
 
-  /// Base ativa da congregação (sem duplicar quando `pub.active` já contém todo o rol S-1).
+  /// Base ativa no S-1 de Betel (inclui os Pioneiros Especiais no total quando `rosterIncludesSpec` é true).
   int get rosterActiveCount {
+    final minReported = rosterIncludesSpec
+        ? grandTotalReportedCount
+        : congregationReportedCount;
     if (pub.active > 0 && aux.active == 0 && reg.active == 0) {
-      return math.max(pub.active, congregationReportedCount);
+      return math.max(pub.active, minReported);
     }
     final activeSum = pub.active + aux.active + reg.active;
-    return activeSum > 0
-        ? math.max(activeSum, congregationReportedCount)
-        : congregationReportedCount;
+    return activeSum > 0 ? math.max(activeSum, minReported) : minReported;
   }
 
+  /// Total Geral de publicadores ativos (sem duplicar PE quando já contados no rol S-1).
   int get grandRosterActiveCount {
+    if (rosterIncludesSpec) {
+      return math.max(rosterActiveCount, grandTotalReportedCount);
+    }
     final spBase = spec.active > 0 ? spec.active : spec.count;
     return math.max(rosterActiveCount + spBase, grandTotalReportedCount);
+  }
+
+  /// Quantidade de publicadores ativos da congregação (excluindo Pioneiros Especiais).
+  int get congregationActiveCount {
+    final spBase = spec.active > 0 ? spec.active : spec.count;
+    return math.max(congregationReportedCount, grandRosterActiveCount - spBase);
   }
 
   double get studiesPerReporter => congregationReportedCount > 0
@@ -1333,6 +1374,74 @@ class HourglassTerritoryTag {
   }
 }
 
+/// Categorias visuais coloridas para pontos de referência / marcações GeoJSON no mapa e PDF.
+enum HourglassMapAnnotationCategory {
+  meetingPoint(1, 'Ponto de Saída', 0xFF1D4ED8),
+  commerce(2, 'Comércio / Serviço', 0xFFD97706),
+  landmark(3, 'Escola / Igreja / Marco', 0xFF7C3AED),
+  waterAccess(4, 'Porto / Acesso Fluvial', 0xFF0D9488),
+  caution(5, 'Atenção / Acesso Difícil', 0xFFDC2626),
+  hall(6, 'Salão / Ponto Base', 0xFF15803D);
+
+  final int code;
+  final String label;
+  final int argbColor;
+
+  const HourglassMapAnnotationCategory(this.code, this.label, this.argbColor);
+
+  static HourglassMapAnnotationCategory fromCodeAndLabel(
+    int code,
+    String label,
+  ) {
+    if (code >= 2 && code <= 6) {
+      for (final c in values) {
+        if (c.code == code) return c;
+      }
+    }
+    final l = label.toLowerCase();
+    if (l.contains('porto') ||
+        l.contains('rio') ||
+        l.contains('igarapé') ||
+        l.contains('igarape') ||
+        l.contains('canoa') ||
+        l.contains('barco') ||
+        l.contains('fluvial')) {
+      return HourglassMapAnnotationCategory.waterAccess;
+    }
+    if (l.contains('escola') ||
+        l.contains('igreja') ||
+        l.contains('posto') ||
+        l.contains('hospital') ||
+        l.contains('praça') ||
+        l.contains('praca')) {
+      return HourglassMapAnnotationCategory.landmark;
+    }
+    if (l.contains('comérc') ||
+        l.contains('comerc') ||
+        l.contains('loja') ||
+        l.contains('mercado') ||
+        l.contains('feira')) {
+      return HourglassMapAnnotationCategory.commerce;
+    }
+    if (l.contains('cuidado') ||
+        l.contains('cachorro') ||
+        l.contains('perigo') ||
+        l.contains('atenção') ||
+        l.contains('atencao') ||
+        l.contains('bloqueio')) {
+      return HourglassMapAnnotationCategory.caution;
+    }
+    if (l.contains('salão') ||
+        l.contains('salao') ||
+        l.contains('reunião') ||
+        l.contains('reuniao') ||
+        l.contains('congreg')) {
+      return HourglassMapAnnotationCategory.hall;
+    }
+    return HourglassMapAnnotationCategory.meetingPoint;
+  }
+}
+
 /// Anotação GeoJSON contida em `territory.annotations` (FeatureCollection com pontos/rótulos).
 class HourglassMapAnnotation {
   final String label;
@@ -1346,6 +1455,9 @@ class HourglassMapAnnotation {
     this.hgType = 1,
     this.raw = const {},
   });
+
+  HourglassMapAnnotationCategory get category =>
+      HourglassMapAnnotationCategory.fromCodeAndLabel(hgType, label);
 
   factory HourglassMapAnnotation.fromFeatureMap(Map<String, dynamic> feat) {
     final geom = feat['geometry'];
@@ -2925,7 +3037,29 @@ class HourglassWorkspace {
     } else if (serviceYear > currentSy) {
       monthsElapsedInSy = 0;
     } else {
-      monthsElapsedInSy = refM >= 9 ? (refM - 8) : (refM + 4);
+      // Ancora o ritmo esperado aos meses efetivamente fechados/relatados do Ano de Serviço
+      // (ex.: relatórios até novembro = 3 meses -> 150h PR / 300h PE, mesmo se já estivermos em dezembro).
+      var maxReportedSlot = 0;
+      for (final r in reports) {
+        if (r.serviceYear == serviceYear) {
+          final slot = r.month >= 9 ? (r.month - 8) : (r.month + 4);
+          if (slot > maxReportedSlot) maxReportedSlot = slot;
+        }
+      }
+      for (final m in monthlyTotals) {
+        if (m.serviceYear == serviceYear &&
+            (m.totalReportedCount > 0 || m.totalHours > 0)) {
+          final mm = _monthNumberOfKey(m.month);
+          if (mm != null) {
+            final slot = mm >= 9 ? (mm - 8) : (mm + 4);
+            if (slot > maxReportedSlot) maxReportedSlot = slot;
+          }
+        }
+      }
+      final calendarElapsed = refM >= 9 ? (refM - 8) : (refM + 4);
+      monthsElapsedInSy = maxReportedSlot > 0
+          ? maxReportedSlot.clamp(1, 12)
+          : calendarElapsed;
     }
 
     final pioneers = publishers
@@ -3252,6 +3386,14 @@ class HourglassWorkspace {
         byId[gid] = HourglassFsGroup(id: gid, name: 'Grupo $gid');
       }
     }
+    final hasGroupOne = byId.values.any(
+      (g) => g.id == 1 || g.name.trim().toLowerCase() == 'grupo 1',
+    );
+    final hasOtherGroups = byId.isNotEmpty;
+    final hasUnlinkedPublishers = publishers.any((p) => p.groupId == null);
+    if (!hasGroupOne && hasOtherGroups && hasUnlinkedPublishers) {
+      byId[1] = const HourglassFsGroup(id: 1, name: 'Grupo 1');
+    }
     final list = byId.values.toList()
       ..sort((a, b) {
         final na = a.name.trim().isNotEmpty ? a.name : 'Grupo ${a.id}';
@@ -3262,15 +3404,27 @@ class HourglassWorkspace {
     return list;
   }
 
-  /// Membros de um grupo de trabalho (considerando `p.groupId == g.id` ou `g.memberIds`).
+  /// Membros de um grupo de trabalho (considerando `p.groupId == g.id`, `g.memberIds` e,
+  /// para o Grupo 1, os publicadores restantes sem grupo definido quando existem outros grupos).
   List<HourglassPublisher> membersOfGroup(HourglassFsGroup group) {
+    final allGroups = resolvedFsGroups;
+    final isGroupOne =
+        group.id == 1 || group.name.trim().toLowerCase() == 'grupo 1';
+    final assignedElsewhereIds = <int>{
+      for (final other in allGroups)
+        if (other.id != group.id) ...other.memberIds,
+    };
     final memberSet = group.memberIds.toSet();
     final matched =
         publishers
             .where(
               (p) =>
                   p.groupId == group.id ||
-                  (p.groupId == null && memberSet.contains(p.id)),
+                  memberSet.contains(p.id) ||
+                  (isGroupOne &&
+                      p.groupId == null &&
+                      !assignedElsewhereIds.contains(p.id) &&
+                      allGroups.length > 1),
             )
             .toList()
           ..sort((a, b) => a.fullName.compareTo(b.fullName));
@@ -3312,6 +3466,7 @@ class HourglassWorkspace {
       var specCount = 0;
       var specMin = 0;
       var specStudies = 0;
+      var indRegCount = 0;
       var overrideDeductCount = 0;
       var overrideDeductMin = 0;
       var overrideDeductStudies = 0;
@@ -3330,51 +3485,65 @@ class HourglassWorkspace {
             overrideDeductMin += r.minutes;
             overrideDeductStudies += r.studies ?? 0;
           }
+        } else {
+          final pLower = (r.pioneer ?? '').toLowerCase();
+          final pObj = pubMap[r.userId];
+          if (pLower.contains('regular') ||
+              (pLower.isEmpty && pObj?.isRegularPioneer == true)) {
+            indRegCount++;
+          }
         }
       }
 
       if (existing != null) {
-        // Se `spec` já veio preenchido e sem override local, mantém intacto; senão popula `spec`.
+        // Reconcilia `monthlyTotals.reg`: no Hourglass o bucket `reg` e `pub.active` costumam incluir os PE.
+        // Quando confirmado pelos relatórios individuais S-21 (ou override local), separamos horas/estudos dos PE
+        // da Congregação S-1 mantendo o total de publicadores (Betel inclui PE no total de publicadores, não nas horas/estudos).
         if (existing.spec.count == 0 &&
             existing.spec.hours == 0 &&
             specCount > 0) {
+          final regTotalMin = existing.reg.minutes > 0
+              ? existing.reg.minutes
+              : (existing.reg.hours * 60).round();
+          final regTotalHours = existing.reg.hours > 0
+              ? existing.reg.hours
+              : regTotalMin / 60.0;
+          final reconciledFullSpec =
+              existing.reg.count >= specCount &&
+              regTotalMin + 30 >= specMin &&
+              existing.reg.studies >= specStudies &&
+              (indRegCount == 0 || existing.reg.count > indRegCount);
+          final deductCount = reconciledFullSpec
+              ? specCount
+              : overrideDeductCount;
+          final deductMin = reconciledFullSpec ? specMin : overrideDeductMin;
+          final deductStudies = reconciledFullSpec
+              ? specStudies
+              : overrideDeductStudies;
+
           var nextReg = existing.reg;
-          if (overrideDeductCount > 0 && existing.reg.count > 0) {
+          if (deductCount > 0 && existing.reg.count > 0) {
             nextReg = HourglassMonthlyTierStat(
-              active: math.max(0, existing.reg.active - overrideDeductCount),
-              count: math.max(0, existing.reg.count - overrideDeductCount),
-              hours: math.max(
-                0.0,
-                existing.reg.hours - overrideDeductMin / 60.0,
-              ),
-              minutes: math.max(0, existing.reg.minutes - overrideDeductMin),
+              active: math.max(0, existing.reg.active - deductCount),
+              count: math.max(0, existing.reg.count - deductCount),
+              hours: math.max(0.0, regTotalHours - deductMin / 60.0),
+              minutes: math.max(0, regTotalMin - deductMin),
               lateReports: existing.reg.lateReports,
-              studies: math.max(
-                0,
-                existing.reg.studies - overrideDeductStudies,
-              ),
+              studies: math.max(0, existing.reg.studies - deductStudies),
               raw: existing.reg.raw,
             );
           }
-          var nextPub = existing.pub;
-          if (overrideDeductCount > 0 &&
-              existing.pub.active > currentCongActive) {
-            nextPub = HourglassMonthlyTierStat(
-              active: math.max(
-                currentCongActive,
-                existing.pub.active - overrideDeductCount,
-              ),
-              count: existing.pub.count,
-              hours: existing.pub.hours,
-              minutes: existing.pub.minutes,
-              lateReports: existing.pub.lateReports,
-              studies: existing.pub.studies,
-              raw: existing.pub.raw,
-            );
-          }
+          final origReportedTotal =
+              existing.pub.count + existing.aux.count + existing.reg.count;
+          final specInActive =
+              reconciledFullSpec ||
+              (deductCount > 0 &&
+                  existing.pub.active >= origReportedTotal &&
+                  existing.pub.active >= currentCongActive + specCount);
+
           map[mk] = HourglassMonthlyTotal(
             month: existing.month,
-            pub: nextPub,
+            pub: existing.pub,
             aux: existing.aux,
             reg: nextReg,
             spec: HourglassMonthlyTierStat(
@@ -3384,6 +3553,7 @@ class HourglassWorkspace {
               hours: specMin / 60.0,
               studies: specStudies,
             ),
+            rosterIncludesSpec: specInActive,
             raw: existing.raw,
           );
         }
@@ -3518,10 +3688,10 @@ class HourglassWorkspace {
       prevTotals.map((m) => m.congregationReportedCount.toDouble()),
     );
     final avgRosterCur = avg(
-      curTotals.map((m) => m.rosterActiveCount.toDouble()),
+      curTotals.map((m) => m.congregationActiveCount.toDouble()),
     );
     final avgRosterPrev = avg(
-      prevTotals.map((m) => m.rosterActiveCount.toDouble()),
+      prevTotals.map((m) => m.congregationActiveCount.toDouble()),
     );
     final avgGrandCur = avg(
       curTotals.map((m) => m.grandRosterActiveCount.toDouble()),
@@ -3544,7 +3714,7 @@ class HourglassWorkspace {
             activeByMonth[a.month] ??
             fallbackBase.round());
         if (base > 0) {
-          ratios.add(v / base);
+          ratios.add((v / base) * 100.0);
         }
       }
       return avg(ratios);

@@ -765,6 +765,49 @@ class HourglassRepository {
     },
   );
 
+  /// Atualiza ou cria um Grupo de Serviço de Campo (ex: Grupo 1, Dirigente, Ajudante e membros)
+  /// preservando o payload compatível com o Hourglass no slice de metadados.
+  Future<HourglassFsGroup> upsertFsGroup(HourglassFsGroup group) async {
+    final ws = await loadWorkspace();
+    final list = List<HourglassFsGroup>.from(ws.fsGroups);
+    var target = group;
+    if (target.id <= 0) {
+      final maxId = list.fold<int>(0, (prev, g) => g.id > prev ? g.id : prev);
+      target = HourglassFsGroup(
+        id: maxId + 1,
+        name: target.name.trim().isNotEmpty
+            ? target.name.trim()
+            : 'Grupo ${maxId + 1}',
+        overseerId: target.overseerId,
+        assistantId: target.assistantId,
+        notes: target.notes,
+        memberIds: target.memberIds,
+        raw: target.raw,
+      );
+    }
+    final idx = list.indexWhere((g) => g.id == target.id);
+    if (idx >= 0) {
+      list[idx] = target;
+    } else {
+      list.add(target);
+    }
+    await _upsertSlice(
+      id: sliceMetaId,
+      category: categoryMeta,
+      title: 'Hourglass Meta',
+      payload: {
+        'congregation': ws.congregation.toJson(),
+        'addresses': ws.addresses,
+        'fsGroups': list.map((g) => g.toJson()).toList(),
+        'privileges': ws.privileges,
+        'userPrivileges': ws.userPrivileges,
+        'lastImportedAt': ws.lastImportedAt?.toUtc().toIso8601String(),
+        'lastExportedAt': ws.lastExportedAt?.toUtc().toIso8601String(),
+      },
+    );
+    return target;
+  }
+
   Future<void> _saveStatsSlice(HourglassWorkspace ws) => _upsertSlice(
     id: sliceStatsId,
     category: categoryStats,

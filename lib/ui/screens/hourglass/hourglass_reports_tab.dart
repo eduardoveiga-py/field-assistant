@@ -2,8 +2,10 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_models.dart';
+import '../../providers.dart';
 import 'hourglass_publisher_dossier_dialog.dart';
 import 'hourglass_report_attendance_dialogs.dart';
 
@@ -493,7 +495,7 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                   : '—';
               final assistant = g.assistantId != null
                   ? ws.resolvePersonName(g.assistantId!)
-                  : '—';
+                  : 'Sem ajudante';
               final ratePct = summary != null
                   ? (summary.latestReportingRate * 100).round()
                   : null;
@@ -502,9 +504,21 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                 child: ExpansionTile(
                   initiallyExpanded: true,
                   leading: const CircleAvatar(child: Icon(Icons.groups)),
-                  title: Text(
-                    g.name.isNotEmpty ? g.name : 'Grupo ${g.id}',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  title: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          g.name.isNotEmpty ? g.name : 'Grupo ${g.id}',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Editar dirigente / ajudante / grupo',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        onPressed: () => _showEditGroupDialog(ws, g),
+                      ),
+                    ],
                   ),
                   subtitle: Text(
                     [
@@ -665,6 +679,133 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
       ),
       trailing: const Icon(Icons.chevron_right),
     );
+  }
+
+  Future<void> _showEditGroupDialog(
+    HourglassWorkspace ws,
+    HourglassFsGroup group,
+  ) async {
+    final nameCtrl = TextEditingController(
+      text: group.name.isNotEmpty ? group.name : 'Grupo ${group.id}',
+    );
+    final sortedPubs = List<HourglassPublisher>.from(ws.publishers)
+      ..sort((a, b) => a.fullName.compareTo(b.fullName));
+    final pubIds = {for (final p in sortedPubs) p.id};
+    int? overseerId =
+        (group.overseerId != null && pubIds.contains(group.overseerId))
+        ? group.overseerId
+        : null;
+    int? assistantId =
+        (group.assistantId != null && pubIds.contains(group.assistantId))
+        ? group.assistantId
+        : null;
+
+    try {
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) => AlertDialog(
+            title: Text(
+              'Editar ${group.name.isNotEmpty ? group.name : 'Grupo ${group.id}'}',
+            ),
+            content: SizedBox(
+              width: 400,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Nome do Grupo',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int?>(
+                    initialValue: overseerId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Superintendente / Dirigente do Grupo',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('Sem dirigente definido'),
+                      ),
+                      for (final p in sortedPubs)
+                        DropdownMenuItem<int?>(
+                          value: p.id,
+                          child: Text(p.fullName),
+                        ),
+                    ],
+                    onChanged: (v) => setDState(() => overseerId = v),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int?>(
+                    initialValue: assistantId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Ajudante do Grupo',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('Sem ajudante'),
+                      ),
+                      for (final p in sortedPubs)
+                        DropdownMenuItem<int?>(
+                          value: p.id,
+                          child: Text(p.fullName),
+                        ),
+                    ],
+                    onChanged: (v) => setDState(() => assistantId = v),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dCtx, true),
+                child: const Text('Salvar Grupo'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (saved != true) return;
+      final nextName = nameCtrl.text.trim().isNotEmpty
+          ? nameCtrl.text.trim()
+          : group.name;
+      await ref
+          .read(hourglassRepositoryProvider)
+          .upsertFsGroup(
+            group.copyWith(
+              name: nextName,
+              overseerId: overseerId,
+              clearOverseerId: overseerId == null,
+              assistantId: assistantId,
+              clearAssistantId: assistantId == null,
+            ),
+          );
+    } catch (e, st) {
+      AppLogger.warning('Falha ao atualizar grupo Hourglass', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao salvar grupo: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      nameCtrl.dispose();
+    }
   }
 }
 

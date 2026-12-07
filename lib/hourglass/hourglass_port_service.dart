@@ -309,6 +309,31 @@ class HourglassPortService {
       return map.values.toList();
     }
 
+    List<HourglassFsGroup> mergeFsGroups(
+      List<HourglassFsGroup> baseList,
+      List<HourglassFsGroup> incList,
+    ) {
+      final map = <int, HourglassFsGroup>{for (final g in baseList) g.id: g};
+      for (final inc in incList) {
+        final prev = map[inc.id];
+        if (prev != null && prev.raw['fa_group_override'] == true) {
+          map[inc.id] = inc.copyWith(
+            name: prev.name,
+            overseerId: prev.overseerId,
+            clearOverseerId: prev.overseerId == null,
+            assistantId: prev.assistantId,
+            clearAssistantId: prev.assistantId == null,
+            memberIds: prev.memberIds.isNotEmpty
+                ? prev.memberIds
+                : inc.memberIds,
+          );
+        } else {
+          map[inc.id] = inc;
+        }
+      }
+      return map.values.toList();
+    }
+
     List<HourglassReport> mergeReports(
       List<HourglassReport> baseList,
       List<HourglassReport> incList,
@@ -363,7 +388,7 @@ class HourglassPortService {
         incoming.addresses,
         (e) => (e['id'] as num?)?.toInt() ?? e.hashCode,
       ),
-      fsGroups: mergeById(current.fsGroups, incoming.fsGroups, (e) => e.id),
+      fsGroups: mergeFsGroups(current.fsGroups, incoming.fsGroups),
       attendance: mergeAttendance(current.attendance, incoming.attendance),
       attendanceGroups: incoming.attendanceGroups.isNotEmpty
           ? incoming.attendanceGroups

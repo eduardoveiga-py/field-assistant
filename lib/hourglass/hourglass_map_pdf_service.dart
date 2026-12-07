@@ -195,8 +195,8 @@ class HourglassMapPdfService {
           viewportHeight: mapH,
           preferStreetDetail: preferStreetDetail,
           minTileZoom: 11,
-          maxTileZoom: 18,
-          maxTileCount: 56,
+          maxTileZoom: 19,
+          maxTileCount: 96,
         );
         chosenTileZoom = tileZoom;
         tileDrawSize =
@@ -223,20 +223,31 @@ class HourglassMapPdfService {
             }
           }
 
-          if (tileCoords.length <= 56) {
-            final results = await Future.wait([
-              for (final (tx, ty) in tileCoords)
-                fetcher(tileZoom, tx, ty, tileStyle).catchError((
-                  Object e,
-                  StackTrace st,
-                ) {
-                  AppLogger.debug(
-                    'Tile $tileZoom/$tx/$ty ausente ao gerar PDF: $e',
-                    st,
-                  );
-                  return null;
-                }),
-            ]);
+          if (tileCoords.length <= 96) {
+            // Baixa em pequenos lotes de 4 para não saturar a fila HTTP/cache (evita timeout de 12s e mantém máxima nitidez Z18/Z19).
+            final results = List<Uint8List?>.filled(tileCoords.length, null);
+            const batchSize = 4;
+            for (var start = 0; start < tileCoords.length; start += batchSize) {
+              final end = math.min(start + batchSize, tileCoords.length);
+              final batch = await Future.wait([
+                for (var idx = start; idx < end; idx++)
+                  fetcher(
+                    tileZoom,
+                    tileCoords[idx].$1,
+                    tileCoords[idx].$2,
+                    tileStyle,
+                  ).catchError((Object e, StackTrace st) {
+                    AppLogger.debug(
+                      'Tile $tileZoom/${tileCoords[idx].$1}/${tileCoords[idx].$2} ausente ao gerar PDF: $e',
+                      st,
+                    );
+                    return null;
+                  }),
+              ]);
+              for (var b = 0; b < batch.length; b++) {
+                results[start + b] = batch[b];
+              }
+            }
 
             final missing = <(int, int)>[];
             for (var i = 0; i < tileCoords.length; i++) {
@@ -256,7 +267,7 @@ class HourglassMapPdfService {
               }
             }
 
-            // Fallback offline limpo: recorta tile ancestral (Z16/Z15 .mbtiles) se Z17/Z18 não estiver em cache
+            // Fallback limpo: recorta tile ancestral (Z18/Z17/Z16 .mbtiles) se Z19/Z18 não existir na região
             if (missing.isNotEmpty) {
               final parentFutures = <String, Future<pw.MemoryImage?>>{};
               Future<pw.MemoryImage?> fetchParent(int pz, int px, int py) {
@@ -271,7 +282,7 @@ class HourglassMapPdfService {
               }
 
               for (final (tx, ty) in missing) {
-                for (var lvl = 1; lvl <= 2 && tileZoom - lvl >= 1; lvl++) {
+                for (var lvl = 1; lvl <= 3 && tileZoom - lvl >= 1; lvl++) {
                   final pz = tileZoom - lvl;
                   final px = tx >> lvl;
                   final py = ty >> lvl;
@@ -513,10 +524,66 @@ class HourglassMapPdfService {
                 ],
               ),
             ),
+            if (annotations.isNotEmpty) ...[
+              pw.SizedBox(height: 6),
+              pw.Wrap(
+                spacing: 5,
+                runSpacing: 4,
+                crossAxisAlignment: pw.WrapCrossAlignment.center,
+                children: [
+                  pw.Text(
+                    'Pontos de Referência:',
+                    style: pw.TextStyle(
+                      fontSize: 7.8,
+                      fontWeight: pw.FontWeight.bold,
+                      color: navy,
+                    ),
+                  ),
+                  for (final ann in annotations)
+                    () {
+                      final cat = ann.category;
+                      final col = PdfColor.fromInt(cat.argbColor);
+                      return pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: pw.BoxDecoration(
+                          color: lightBg,
+                          border: pw.Border.all(color: col, width: 0.7),
+                          borderRadius: pw.BorderRadius.circular(10),
+                        ),
+                        child: pw.Row(
+                          mainAxisSize: pw.MainAxisSize.min,
+                          children: [
+                            pw.Container(
+                              width: 6,
+                              height: 6,
+                              decoration: pw.BoxDecoration(
+                                color: col,
+                                shape: pw.BoxShape.circle,
+                              ),
+                            ),
+                            pw.SizedBox(width: 4),
+                            pw.Text(
+                              '${ann.label.isNotEmpty ? ann.label : cat.label} (${cat.label})',
+                              style: pw.TextStyle(
+                                fontSize: 7.2,
+                                fontWeight: pw.FontWeight.bold,
+                                color: col,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }(),
+                ],
+              ),
+            ],
             if (addrs.isNotEmpty) ...[
-              pw.SizedBox(height: 10),
+              pw.SizedBox(height: 8),
               pw.Text(
-                'RELAÇÃO DE ENDEREÇOS & NÃO BATER (DNC) — NUMERADOS NO MAPA',
+                'RELAÇÃO DE ENDEREÇOS & NÃO BATER (DNC) — NUMERADOS NO MAPA (${addrs.length})',
                 style: pw.TextStyle(
                   fontSize: 9,
                   fontWeight: pw.FontWeight.bold,
@@ -528,10 +595,10 @@ class HourglassMapPdfService {
                 border: pw.TableBorder.all(color: border, width: 0.5),
                 columnWidths: const {
                   0: pw.FixedColumnWidth(24),
-                  1: pw.FlexColumnWidth(2.2),
-                  2: pw.FlexColumnWidth(1.4),
-                  3: pw.FlexColumnWidth(2.1),
-                  4: pw.FlexColumnWidth(1.0),
+                  1: pw.FlexColumnWidth(2.15),
+                  2: pw.FlexColumnWidth(1.55),
+                  3: pw.FlexColumnWidth(1.85),
+                  4: pw.FlexColumnWidth(0.95),
                 },
                 children: [
                   pw.TableRow(
@@ -544,7 +611,7 @@ class HourglassMapPdfService {
                         color: PdfColors.white,
                       ),
                       _cell(
-                        'Morador / Fone',
+                        'Tags / Etiquetas',
                         bold: true,
                         color: PdfColors.white,
                       ),
@@ -562,20 +629,11 @@ class HourglassMapPdfService {
                       children: [
                         _cell('${i + 1}', bold: true),
                         _cell(addrs[i].displayTitle, bold: true),
-                        _cell(
-                          [
-                            if (addrs[i].name.trim().isNotEmpty)
-                              addrs[i].name.trim(),
-                            if (addrs[i].phone.trim().isNotEmpty)
-                              addrs[i].phone.trim(),
-                          ].join(' · '),
-                        ),
+                        _buildTagBadgesCell(addrs[i].tagObjects, slate),
                         _cell(
                           [
                             if (addrs[i].lang.trim().isNotEmpty)
                               'Idioma: ${addrs[i].lang.trim()}',
-                            if (addrs[i].tags.isNotEmpty)
-                              '[${addrs[i].tags.join(', ')}]',
                             if (addrs[i].notes.trim().isNotEmpty)
                               addrs[i].notes.trim(),
                           ].join(' · '),
@@ -583,11 +641,19 @@ class HourglassMapPdfService {
                         _cell(
                           addrs[i].dnc
                               ? 'NÃO BATER'
-                              : (addrs[i].lastWorked?.split('T').first ??
-                                    'Ativo'),
+                              : ((addrs[i].latitude == null ||
+                                        addrs[i].longitude == null ||
+                                        (addrs[i].latitude == 0 &&
+                                            addrs[i].longitude == 0))
+                                    ? 'Sem GPS'
+                                    : (addrs[i].lastWorked?.split('T').first ??
+                                          'Ativo')),
                           bold: addrs[i].dnc,
                           color: addrs[i].dnc
                               ? PdfColor.fromInt(0xFFB91C1C)
+                              : (addrs[i].latitude == null ||
+                                    addrs[i].longitude == null)
+                              ? slate
                               : PdfColor.fromInt(0xFF15803D),
                         ),
                       ],
@@ -705,6 +771,12 @@ class HourglassMapPdfService {
         );
       }
     }
+
+    final streetLabels = _computeStreetLabelOverlays(
+      placedPins,
+      mapW: mapW,
+      mapH: mapH,
+    );
 
     return pw.Container(
       width: mapW,
@@ -844,33 +916,84 @@ class HourglassMapPdfService {
                 },
               ),
 
-              // Camada 3: Anotações GeoJSON (01, 02...)
+              // Camada 2B: Ícones vetoriais coloridos por categoria para Pontos de Referência
+              if (annotations.isNotEmpty)
+                pw.CustomPaint(
+                  size: PdfPoint(mapW, mapH),
+                  painter: (canvas, size) {
+                    for (final ann in annotations) {
+                      final pos = projectScreen(
+                        ann.point.latitude,
+                        ann.point.longitude,
+                      );
+                      final cx = pos.x.clamp(8.0, mapW - 8.0);
+                      final cy = size.y - pos.y.clamp(8.0, mapH - 8.0);
+                      _paintPdfAnnotationGlyph(canvas, cx, cy, ann.category);
+                    }
+                  },
+                ),
+
+              // Camada 2C: Rótulos vetoriais de logradouros extraídos dos endereços (garante nomes mesmo se o tile OSM omitir ruas locais)
+              for (final sl in streetLabels)
+                pw.Positioned(
+                  left: sl.left,
+                  top: sl.top,
+                  child: pw.Container(
+                    padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 1.2,
+                    ),
+                    decoration: pw.BoxDecoration(
+                      color: PdfColor.fromInt(0xECFFFFFF),
+                      border: pw.Border.all(
+                        color: PdfColor.fromInt(0xFF94A3B8),
+                        width: 0.45,
+                      ),
+                      borderRadius: pw.BorderRadius.circular(3),
+                    ),
+                    child: pw.Text(
+                      sl.label,
+                      style: pw.TextStyle(
+                        fontSize: 6.1,
+                        fontWeight: pw.FontWeight.bold,
+                        color: PdfColor.fromInt(0xFF0F172A),
+                      ),
+                    ),
+                  ),
+                ),
+
+              // Camada 3: Anotações GeoJSON / Pontos de Referência com cores por categoria
               for (final ann in annotations)
                 () {
                   final pos = projectScreen(
                     ann.point.latitude,
                     ann.point.longitude,
                   );
-                  final left = (pos.x - 10).clamp(4.0, mapW - 30.0);
-                  final top = (pos.y - 8).clamp(4.0, mapH - 20.0);
+                  final cat = ann.category;
+                  final left = (pos.x + 8).clamp(4.0, mapW - 76.0);
+                  final top = (pos.y - 7).clamp(4.0, mapH - 18.0);
+                  final col = PdfColor.fromInt(cat.argbColor);
                   return pw.Positioned(
                     left: left,
                     top: top,
                     child: pw.Container(
                       padding: const pw.EdgeInsets.symmetric(
-                        horizontal: 4,
+                        horizontal: 4.5,
                         vertical: 1.5,
                       ),
                       decoration: pw.BoxDecoration(
-                        color: PdfColor.fromInt(0xFF1E3A8A),
-                        border: pw.Border.all(color: PdfColors.white, width: 1),
+                        color: col,
+                        border: pw.Border.all(
+                          color: PdfColors.white,
+                          width: 0.9,
+                        ),
                         borderRadius: pw.BorderRadius.circular(4),
                       ),
                       child: pw.Text(
-                        ann.label.isNotEmpty ? ann.label : '•',
+                        ann.label.isNotEmpty ? ann.label : cat.label,
                         style: pw.TextStyle(
                           color: PdfColors.white,
-                          fontSize: 7.5,
+                          fontSize: 7.0,
                           fontWeight: pw.FontWeight.bold,
                         ),
                       ),
@@ -1088,10 +1211,10 @@ class HourglassMapPdfService {
                   ),
                   child: pw.Text(
                     anyTileLoaded
-                        ? 'Azul: Divisa · Verde: Endereço · Vermelho: DNC · ${attributionForStyle(tileStyle)}'
-                        : 'Azul: Divisa · Verde: Endereço · Vermelho: DNC · Base offline Vetorial',
+                        ? 'Azul: Divisa · Verde: Endereço · Vermelho: DNC · Colorido: Referência · ${attributionForStyle(tileStyle)}'
+                        : 'Azul: Divisa · Verde: Endereço · Vermelho: DNC · Colorido: Referência · Vetorial',
                     style: pw.TextStyle(
-                      fontSize: 6.8,
+                      fontSize: 6.5,
                       color: PdfColor.fromInt(0xFF334155),
                     ),
                   ),
@@ -1424,5 +1547,304 @@ class HourglassMapPdfService {
         ),
       ),
     );
+  }
+
+  static ({PdfColor bg, PdfColor border, PdfColor text}) _tagThemeColors(
+    HourglassTerritoryTag tag,
+  ) {
+    final nameLower = tag.displayName.toLowerCase();
+    final colLower = tag.color.toLowerCase().trim();
+    if (nameLower.contains('ticuna') || nameLower.contains('nativ')) {
+      return (
+        bg: PdfColor.fromInt(0xFFFEF3C7),
+        border: PdfColor.fromInt(0xFFF59E0B),
+        text: PdfColor.fromInt(0xFF92400E),
+      );
+    }
+    if (nameLower.contains('comérc') ||
+        nameLower.contains('comerc') ||
+        nameLower.contains('loja')) {
+      return (
+        bg: PdfColor.fromInt(0xFFDBEAFE),
+        border: PdfColor.fromInt(0xFF3B82F6),
+        text: PdfColor.fromInt(0xFF1E40AF),
+      );
+    }
+    if (nameLower.contains('interess') ||
+        nameLower.contains('estudo') ||
+        nameLower.contains('revisita') ||
+        colLower == 'success') {
+      return (
+        bg: PdfColor.fromInt(0xFFDCFCE7),
+        border: PdfColor.fromInt(0xFF22C55E),
+        text: PdfColor.fromInt(0xFF166534),
+      );
+    }
+    if (nameLower.contains('espanhol') || nameLower.contains('estrangeir')) {
+      return (
+        bg: PdfColor.fromInt(0xFFEDE9FE),
+        border: PdfColor.fromInt(0xFF8B5CF6),
+        text: PdfColor.fromInt(0xFF5B21B6),
+      );
+    }
+    if (nameLower.contains('surdo') || nameLower.contains('libras')) {
+      return (
+        bg: PdfColor.fromInt(0xFFE0E7FF),
+        border: PdfColor.fromInt(0xFF6366F1),
+        text: PdfColor.fromInt(0xFF3730A3),
+      );
+    }
+    if (nameLower.contains('cachorro') ||
+        nameLower.contains('portão') ||
+        nameLower.contains('portao') ||
+        nameLower.contains('cuidado') ||
+        nameLower.contains('dnc') ||
+        colLower == 'danger') {
+      return (
+        bg: PdfColor.fromInt(0xFFFEE2E2),
+        border: PdfColor.fromInt(0xFFEF4444),
+        text: PdfColor.fromInt(0xFF991B1B),
+      );
+    }
+    if (nameLower.contains('fechada') ||
+        nameLower.contains('ausente') ||
+        colLower == 'secondary' ||
+        colLower == 'light') {
+      return (
+        bg: PdfColor.fromInt(0xFFF1F5F9),
+        border: PdfColor.fromInt(0xFF64748B),
+        text: PdfColor.fromInt(0xFF334155),
+      );
+    }
+    if (nameLower.contains('apart') ||
+        nameLower.contains('rio') ||
+        nameLower.contains('fluvial') ||
+        colLower == 'info') {
+      return (
+        bg: PdfColor.fromInt(0xFFCCFBF1),
+        border: PdfColor.fromInt(0xFF14B8A6),
+        text: PdfColor.fromInt(0xFF115E59),
+      );
+    }
+    if (colLower == 'warning') {
+      return (
+        bg: PdfColor.fromInt(0xFFFFEDD5),
+        border: PdfColor.fromInt(0xFFF97316),
+        text: PdfColor.fromInt(0xFF9A3412),
+      );
+    }
+    const palette = [
+      (0xFFE0F2FE, 0xFF0284C7, 0xFF075985),
+      (0xFFFCE7F3, 0xFFEC4899, 0xFF9D174D),
+      (0xFFFEF9C3, 0xFFEAB308, 0xFF854D0E),
+      (0xFFECFCCB, 0xFF84CC16, 0xFF3F6212),
+      (0xFFF3E8FF, 0xFFA855F7, 0xFF6B21A8),
+      (0xFFFFE4E6, 0xFFF43F5E, 0xFF9F1239),
+    ];
+    final p = palette[nameLower.hashCode.abs() % palette.length];
+    return (
+      bg: PdfColor.fromInt(p.$1),
+      border: PdfColor.fromInt(p.$2),
+      text: PdfColor.fromInt(p.$3),
+    );
+  }
+
+  static pw.Widget _buildTagBadgesCell(
+    List<HourglassTerritoryTag> tags,
+    PdfColor slate,
+  ) {
+    if (tags.isEmpty) {
+      return pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+        child: pw.Text('—', style: pw.TextStyle(fontSize: 7.5, color: slate)),
+      );
+    }
+    return pw.Padding(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3.5),
+      child: pw.Wrap(
+        spacing: 3,
+        runSpacing: 2.5,
+        children: [
+          for (final t in tags)
+            if (t.displayName.trim().isNotEmpty)
+              () {
+                final c = _tagThemeColors(t);
+                return pw.Container(
+                  padding: const pw.EdgeInsets.symmetric(
+                    horizontal: 4.5,
+                    vertical: 1.5,
+                  ),
+                  decoration: pw.BoxDecoration(
+                    color: c.bg,
+                    border: pw.Border.all(color: c.border, width: 0.55),
+                    borderRadius: pw.BorderRadius.circular(8),
+                  ),
+                  child: pw.Text(
+                    t.displayName.trim(),
+                    style: pw.TextStyle(
+                      fontSize: 6.9,
+                      fontWeight: pw.FontWeight.bold,
+                      color: c.text,
+                    ),
+                  ),
+                );
+              }(),
+        ],
+      ),
+    );
+  }
+
+  static List<({String label, double left, double top})>
+  _computeStreetLabelOverlays(
+    List<
+      ({
+        HourglassTerritoryAddress address,
+        int displayNumber,
+        double x,
+        double y,
+        double pinX,
+        double pinY,
+        bool isDisplaced,
+      })
+    >
+    pins, {
+    required double mapW,
+    required double mapH,
+  }) {
+    final buckets =
+        <String, ({String display, List<({double x, double y})> pts})>{};
+    for (final p in pins) {
+      final rawTitle = p.address.displayTitle.trim();
+      if (rawTitle.isEmpty) continue;
+      // Ignora códigos numéricos puros como "D001"
+      if (RegExp(r'^[A-Za-z]?\d{1,5}$').hasMatch(rawTitle)) continue;
+      var street = rawTitle.split(',').first.trim();
+      street = street
+          .replaceFirst(RegExp(r'\s+n?[°º]?\s*\d+[A-Za-z]?$'), '')
+          .trim();
+      if (street.length < 4) continue;
+      final key = street.toLowerCase();
+      buckets.putIfAbsent(key, () => (display: street, pts: []));
+      buckets[key]!.pts.add((x: p.pinX, y: p.pinY));
+    }
+
+    final placed = <({String label, double left, double top})>[];
+    final sortedEntries = buckets.values.toList()
+      ..sort((a, b) => b.pts.length.compareTo(a.pts.length));
+    for (final b in sortedEntries) {
+      if (placed.length >= 7) break;
+      final avgX = b.pts.fold<double>(0, (s, p) => s + p.x) / b.pts.length;
+      final avgY = b.pts.fold<double>(0, (s, p) => s + p.y) / b.pts.length;
+      final estW = math.min(110.0, math.max(38.0, b.display.length * 3.4 + 10));
+      final left = (avgX - estW / 2.0)
+          .clamp(6.0, math.max(6.0, mapW - estW - 8.0))
+          .toDouble();
+      final top = (avgY - 21.0)
+          .clamp(54.0, math.max(54.0, mapH - 26.0))
+          .toDouble();
+      final collidesLabel = placed.any(
+        (o) => (o.left - left).abs() < 64 && (o.top - top).abs() < 15,
+      );
+      if (collidesLabel) continue;
+      final collidesPin = pins.any(
+        (p) =>
+            (p.pinX - (left + estW / 2.0)).abs() < 24 &&
+            (p.pinY - (top + 6)).abs() < 12,
+      );
+      if (collidesPin) continue;
+      placed.add((label: b.display, left: left, top: top));
+    }
+    return placed;
+  }
+
+  static void _paintPdfAnnotationGlyph(
+    PdfGraphics canvas,
+    double cx,
+    double cy,
+    HourglassMapAnnotationCategory cat,
+  ) {
+    final fill = PdfColor.fromInt(cat.argbColor);
+    const white = PdfColors.white;
+    switch (cat) {
+      case HourglassMapAnnotationCategory.caution:
+        // Triângulo de alerta vermelho com ponto de exclamação branco
+        canvas.setFillColor(fill);
+        canvas.setStrokeColor(white);
+        canvas.setLineWidth(1.0);
+        canvas.moveTo(cx, cy + 7.5);
+        canvas.lineTo(cx - 7.0, cy - 5.5);
+        canvas.lineTo(cx + 7.0, cy - 5.5);
+        canvas.closePath();
+        canvas.fillAndStrokePath();
+        canvas.setStrokeColor(white);
+        canvas.setLineWidth(1.3);
+        canvas.drawLine(cx, cy + 3.0, cx, cy - 1.5);
+        canvas.strokePath();
+        canvas.setFillColor(white);
+        canvas.drawEllipse(cx, cy - 3.3, 0.9, 0.9);
+        canvas.fillPath();
+      case HourglassMapAnnotationCategory.waterAccess:
+        // Triângulo náutico teal
+        canvas.setFillColor(fill);
+        canvas.setStrokeColor(white);
+        canvas.setLineWidth(1.0);
+        canvas.moveTo(cx, cy + 7.5);
+        canvas.lineTo(cx - 6.5, cy - 5.0);
+        canvas.lineTo(cx + 6.5, cy - 5.0);
+        canvas.closePath();
+        canvas.fillAndStrokePath();
+        canvas.setStrokeColor(white);
+        canvas.setLineWidth(1.1);
+        canvas.drawLine(cx - 3.0, cy - 1.8, cx + 3.0, cy - 1.8);
+        canvas.strokePath();
+      case HourglassMapAnnotationCategory.commerce:
+        // Quadrado âmbar com linha de toldo
+        canvas.setFillColor(fill);
+        canvas.setStrokeColor(white);
+        canvas.setLineWidth(1.0);
+        canvas.drawRect(cx - 5.5, cy - 5.5, 11.0, 11.0);
+        canvas.fillAndStrokePath();
+        canvas.setStrokeColor(white);
+        canvas.setLineWidth(1.2);
+        canvas.drawLine(cx - 3.5, cy + 2.0, cx + 3.5, cy + 2.0);
+        canvas.strokePath();
+      case HourglassMapAnnotationCategory.landmark:
+        // Estrela / losango cruz roxo (Escola / Igreja / Marco)
+        canvas.setFillColor(fill);
+        canvas.setStrokeColor(white);
+        canvas.setLineWidth(1.0);
+        canvas.drawEllipse(cx, cy, 6.5, 6.5);
+        canvas.fillAndStrokePath();
+        canvas.setStrokeColor(white);
+        canvas.setLineWidth(1.3);
+        canvas.drawLine(cx - 3.2, cy, cx + 3.2, cy);
+        canvas.strokePath();
+        canvas.drawLine(cx, cy - 3.2, cx, cy + 3.2);
+        canvas.strokePath();
+      case HourglassMapAnnotationCategory.hall:
+        // Círculo duplo verde (Salão / Base)
+        canvas.setFillColor(fill);
+        canvas.setStrokeColor(white);
+        canvas.setLineWidth(1.1);
+        canvas.drawEllipse(cx, cy, 6.8, 6.8);
+        canvas.fillAndStrokePath();
+        canvas.setFillColor(white);
+        canvas.drawEllipse(cx, cy, 2.5, 2.5);
+        canvas.fillPath();
+      case HourglassMapAnnotationCategory.meetingPoint:
+        // Diamante azul (Ponto de Saída)
+        canvas.setFillColor(fill);
+        canvas.setStrokeColor(white);
+        canvas.setLineWidth(1.0);
+        canvas.moveTo(cx, cy + 7.2);
+        canvas.lineTo(cx + 6.8, cy);
+        canvas.lineTo(cx, cy - 7.2);
+        canvas.lineTo(cx - 6.8, cy);
+        canvas.closePath();
+        canvas.fillAndStrokePath();
+        canvas.setFillColor(white);
+        canvas.drawEllipse(cx, cy, 2.0, 2.0);
+        canvas.fillPath();
+    }
   }
 }

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/app_logger.dart';
 import '../../../hourglass/hourglass_map_pdf_service.dart';
+import '../../../hourglass/hourglass_map_projection.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../reports/binary_file_saver.dart';
 import '../../../territory/geocoding/offline_geocoding_service.dart';
@@ -1383,35 +1384,101 @@ class _HourglassGeoJsonMapDialogState
   }) async {
     final annotations = territory.extractAnnotations();
     final labelCtrl = TextEditingController(text: existing?.label ?? '');
+    var selectedCat =
+        existing?.category ?? HourglassMapAnnotationCategory.meetingPoint;
     try {
       final action = await showDialog<String>(
         context: context,
-        builder: (dCtx) => AlertDialog(
-          title: Text(
-            existing == null ? 'Nova Marcação no Mapa' : 'Editar Marcação',
-          ),
-          content: TextField(
-            controller: labelCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Rótulo (ex: 01, Ponto de Saída, Escola)',
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) => AlertDialog(
+            title: Text(
+              existing == null
+                  ? 'Novo Ponto de Referência / Marcação'
+                  : 'Editar Ponto de Referência',
             ),
-          ),
-          actions: [
-            if (existing != null)
-              TextButton(
-                style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
-                onPressed: () => Navigator.pop(dCtx, 'delete'),
-                child: const Text('Excluir'),
+            content: SizedBox(
+              width: 390,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: labelCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Rótulo (ex: Ponto de Saída, Escola, Porto)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Ícone e Cor no Mapa e PDF:',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final cat in HourglassMapAnnotationCategory.values)
+                        ChoiceChip(
+                          avatar: Icon(
+                            switch (cat) {
+                              HourglassMapAnnotationCategory.commerce =>
+                                Icons.storefront_rounded,
+                              HourglassMapAnnotationCategory.landmark =>
+                                Icons.school_rounded,
+                              HourglassMapAnnotationCategory.waterAccess =>
+                                Icons.directions_boat_filled_rounded,
+                              HourglassMapAnnotationCategory.caution =>
+                                Icons.warning_amber_rounded,
+                              HourglassMapAnnotationCategory.hall =>
+                                Icons.account_balance_rounded,
+                              HourglassMapAnnotationCategory.meetingPoint =>
+                                Icons.flag_rounded,
+                            },
+                            size: 16,
+                            color: selectedCat == cat
+                                ? Colors.white
+                                : Color(cat.argbColor),
+                          ),
+                          label: Text(
+                            cat.label,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: selectedCat == cat ? Colors.white : null,
+                            ),
+                          ),
+                          selected: selectedCat == cat,
+                          selectedColor: Color(cat.argbColor),
+                          onSelected: (_) => setDState(() => selectedCat = cat),
+                        ),
+                    ],
+                  ),
+                ],
               ),
-            TextButton(
-              onPressed: () => Navigator.pop(dCtx, 'cancel'),
-              child: const Text('Cancelar'),
             ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dCtx, 'save'),
-              child: const Text('Salvar'),
-            ),
-          ],
+            actions: [
+              if (existing != null)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.redAccent,
+                  ),
+                  onPressed: () => Navigator.pop(dCtx, 'delete'),
+                  child: const Text('Excluir'),
+                ),
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx, 'cancel'),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dCtx, 'save'),
+                child: const Text('Salvar'),
+              ),
+            ],
+          ),
         ),
       );
 
@@ -1435,7 +1502,7 @@ class _HourglassGeoJsonMapDialogState
           final replacement = HourglassMapAnnotation(
             label: lbl,
             point: existing.point,
-            hgType: existing.hgType,
+            hgType: selectedCat.code,
             raw: existing.raw,
           );
           if (idx >= 0) {
@@ -1444,7 +1511,13 @@ class _HourglassGeoJsonMapDialogState
             updated.add(replacement);
           }
         } else if (pickedCoord != null) {
-          updated.add(HourglassMapAnnotation(label: lbl, point: pickedCoord));
+          updated.add(
+            HourglassMapAnnotation(
+              label: lbl,
+              point: pickedCoord,
+              hgType: selectedCat.code,
+            ),
+          );
         }
       } else {
         return;
@@ -1496,6 +1569,77 @@ class _HourglassGeoJsonMapDialogState
     } finally {
       if (mounted) setState(() => _busyPdf = false);
     }
+  }
+
+  Widget _buildHeaderActions(
+    HourglassWorkspace ws,
+    HourglassTerritory territory,
+    GeoPointLatLng? centroid,
+  ) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: DropdownButton<int?>(
+            value: _distanceMeters,
+            dropdownColor: const Color(0xFF1E3A8A),
+            iconEnabledColor: Colors.white,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+            isDense: true,
+            underline: const SizedBox.shrink(),
+            items: [
+              const DropdownMenuItem<int?>(
+                value: null,
+                child: Text('Zoom PDF: Auto'),
+              ),
+              for (final m in HourglassMapProjection.scaleDistancePresets)
+                DropdownMenuItem<int?>(value: m, child: Text('Zoom PDF: $m m')),
+            ],
+            onChanged: (v) => setState(() => _distanceMeters = v),
+          ),
+        ),
+        FilledButton.tonalIcon(
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.white.withValues(alpha: 0.16),
+            foregroundColor: Colors.white,
+          ),
+          icon: _busyPdf
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.picture_as_pdf_outlined, size: 16),
+          label: const Text('PDF Mapa'),
+          onPressed: _busyPdf ? null : () => _exportTerritoryPdf(ws, territory),
+        ),
+        if (centroid != null)
+          IconButton(
+            tooltip: 'Abrir em Apps Externos (Organic Maps / Maps)',
+            icon: const Icon(Icons.directions, color: Colors.white),
+            onPressed: () => ExternalNavigationLauncher.showNavigationSheet(
+              context,
+              lat: centroid.latitude,
+              lng: centroid.longitude,
+              label: 'Território ${territory.number}',
+            ),
+          ),
+      ],
+    );
   }
 
   @override
@@ -1575,74 +1719,59 @@ class _HourglassGeoJsonMapDialogState
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               color: const Color(0xFF1B365D),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.map_rounded, color: Colors.white),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${territory.number} · $tagsBadge',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15.5,
-                          ),
-                        ),
-                        Text(
-                          '${territory.extractPolygons().length} polígono(s) · ${annotations.length} marcação(ões) · ${addresses.length} endereço(s) (${addresses.where((a) => a.dnc).length} DNC)',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Color(0xFFBFDBFE),
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.white.withValues(alpha: 0.16),
-                      foregroundColor: Colors.white,
-                    ),
-                    icon: _busyPdf
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
+                  Row(
+                    children: [
+                      const Icon(Icons.map_rounded, color: Colors.white),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${territory.number} · $tagsBadge',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15.5,
+                              ),
                             ),
-                          )
-                        : const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                    label: const Text('PDF Mapa'),
-                    onPressed: _busyPdf
-                        ? null
-                        : () => _exportTerritoryPdf(ws, territory),
+                            Text(
+                              '${territory.extractPolygons().length} polígono(s) · ${annotations.length} marcação(ões) · ${addresses.length} endereço(s) (${addresses.where((a) => a.dnc).length} DNC)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFFBFDBFE),
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (isWide) ...[
+                        _buildHeaderActions(ws, territory, centroid),
+                        const SizedBox(width: 4),
+                      ],
+                      IconButton(
+                        icon: const Icon(Icons.close, color: Colors.white),
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                    ],
                   ),
-                  if (centroid != null) ...[
-                    const SizedBox(width: 6),
-                    IconButton(
-                      tooltip: 'Abrir em Apps Externos (Organic Maps / Maps)',
-                      icon: const Icon(Icons.directions, color: Colors.white),
-                      onPressed: () =>
-                          ExternalNavigationLauncher.showNavigationSheet(
-                            context,
-                            lat: centroid.latitude,
-                            lng: centroid.longitude,
-                            label: 'Território ${territory.number}',
-                          ),
+                  if (!isWide) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [_buildHeaderActions(ws, territory, centroid)],
                     ),
                   ],
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => Navigator.pop(context),
-                  ),
                 ],
               ),
             ),

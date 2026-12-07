@@ -104,7 +104,7 @@ class HourglassMapProjection {
   }
 
   /// Seleciona o nível de tile inteiro ideal para garantir detalhes e nomes de ruas
-  /// (`Z17`/`Z18` em escala urbana) respeitando um teto máximo de tiles por quadro.
+  /// (`Z18`/`Z19` em escala urbana) respeitando um teto máximo de tiles por quadro.
   static int chooseDetailTileZoom({
     required double effectiveZoom,
     required double originPx,
@@ -113,12 +113,18 @@ class HourglassMapProjection {
     required double viewportHeight,
     bool preferStreetDetail = true,
     int minTileZoom = 11,
-    int maxTileZoom = 18,
-    int maxTileCount = 49,
+    int maxTileZoom = 19,
+    int maxTileCount = 84,
   }) {
     var desired = effectiveZoom.ceil();
     if (preferStreetDetail && effectiveZoom >= 14.8) {
-      desired = math.max(desired, effectiveZoom >= 17.15 ? 18 : 17);
+      if (effectiveZoom >= 17.2) {
+        desired = math.max(desired, 19);
+      } else if (effectiveZoom >= 15.5) {
+        desired = math.max(desired, 18);
+      } else {
+        desired = math.max(desired, 17);
+      }
     }
     desired = desired.clamp(minTileZoom, maxTileZoom);
 
