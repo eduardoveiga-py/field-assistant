@@ -15,6 +15,7 @@ import '../providers.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 import 'hourglass/hourglass_attendance_tab.dart';
 import 'hourglass/hourglass_dashboard_tab.dart';
+import 'hourglass/hourglass_report_attendance_dialogs.dart';
 import 'hourglass/hourglass_reports_tab.dart';
 import 'hourglass/hourglass_territories_tab.dart';
 
@@ -320,6 +321,8 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
     int monthsWindow = 6,
     String? startMonthKey,
     String? endMonthKey,
+    DateTime? startDate,
+    DateTime? endDate,
   }) async {
     setState(() => _busy = true);
     try {
@@ -329,11 +332,17 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
             monthsWindow: monthsWindow,
             startMonthKey: startMonthKey,
             endMonthKey: endMonthKey,
+            startDate: startDate,
+            endDate: endDate,
           );
       final now = DateTime.now();
-      final spanTag = (startMonthKey != null && endMonthKey != null)
-          ? '${startMonthKey}_a_$endMonthKey'
-          : '${monthsWindow}m_${now.year}${now.month.toString().padLeft(2, '0')}';
+      String fmtTag(DateTime d) =>
+          '${d.year}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
+      final spanTag = (startDate != null && endDate != null)
+          ? '${fmtTag(startDate)}_a_${fmtTag(endDate)}'
+          : ((startMonthKey != null && endMonthKey != null)
+                ? '${startMonthKey}_a_$endMonthKey'
+                : '${monthsWindow}m_${now.year}${now.month.toString().padLeft(2, '0')}');
       final name = 'visita_superintendente_$spanTag.pdf';
       await BinaryFileSaver.saveBytes(
         fileName: name,
@@ -356,6 +365,24 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _pickAndExportCircuitOverseerPdf(HourglassWorkspace ws) async {
+    final sel = await showHourglassScVisitPeriodDialog(
+      context,
+      workspace: ws,
+      initialMonthsWindow: 6,
+      confirmLabel: 'Gerar PDF Visita SC',
+    );
+    if (sel == null || !mounted) return;
+    await _exportCircuitOverseerPdf(
+      ws,
+      monthsWindow: sel.monthsWindow,
+      startMonthKey: sel.startMonthKey,
+      endMonthKey: sel.endMonthKey,
+      startDate: sel.startDate,
+      endDate: sel.endDate,
+    );
   }
 
   Future<void> _exportFullS13Pdf(HourglassWorkspace ws) async {
@@ -423,6 +450,8 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
               enabled: !_busy,
               onSelected: (value) {
                 switch (value) {
+                  case 'sc_custom':
+                    _pickAndExportCircuitOverseerPdf(ws);
                   case 'sc_6':
                     _exportCircuitOverseerPdf(ws, monthsWindow: 6);
                   case 'sc_12':
@@ -434,6 +463,15 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                 }
               },
               itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'sc_custom',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.date_range_outlined),
+                    title: Text('PDF Visita SC (Escolher Datas...)'),
+                  ),
+                ),
                 PopupMenuItem(
                   value: 'sc_6',
                   child: ListTile(
@@ -499,13 +537,16 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                     setState(() => _jumpRegionFilter = region);
                     _tabController.animateTo(3);
                   },
-                  onExportCircuitOverseerPdf: (m, startKey, endKey) =>
-                      _exportCircuitOverseerPdf(
-                        ws,
-                        monthsWindow: m,
-                        startMonthKey: startKey,
-                        endMonthKey: endKey,
-                      ),
+                  onExportCircuitOverseerPdf:
+                      (m, startKey, endKey, {startDate, endDate}) =>
+                          _exportCircuitOverseerPdf(
+                            ws,
+                            monthsWindow: m,
+                            startMonthKey: startKey,
+                            endMonthKey: endKey,
+                            startDate: startDate,
+                            endDate: endDate,
+                          ),
                 ),
                 HourglassAttendanceTab(workspace: ws),
                 HourglassReportsTab(workspace: ws),
@@ -663,12 +704,11 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                       onPressed: _busy ? null : () => _exportExecutivePdf(ws),
                     ),
                     FilledButton.icon(
-                      icon: const Icon(Icons.summarize_outlined),
-                      label: const Text('PDF Visita do Superintendente (SC)'),
+                      icon: const Icon(Icons.date_range_outlined),
+                      label: const Text('PDF Visita SC (Escolher Datas...)'),
                       onPressed: _busy
                           ? null
-                          : () =>
-                                _exportCircuitOverseerPdf(ws, monthsWindow: 6),
+                          : () => _pickAndExportCircuitOverseerPdf(ws),
                     ),
                   ],
                 ),

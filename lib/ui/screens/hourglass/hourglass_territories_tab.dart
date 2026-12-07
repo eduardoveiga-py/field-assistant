@@ -1191,6 +1191,7 @@ class _HourglassTerritoriesTabState
       ascending: _sortAscending,
     );
     final tagObjects = ws.availableTerritoryTagObjects;
+    final cityCensus = ws.buildCityAddressCensusStats();
     final addressTagOptions = ws.availableAddressTags;
     final addrsByTid = <int, List<HourglassTerritoryAddress>>{};
     for (final a in ws.territoryAddresses) {
@@ -1350,6 +1351,14 @@ class _HourglassTerritoriesTabState
                 avatar: const Icon(Icons.label_outline, size: 15),
                 label: const Text('Etiquetas'),
                 onPressed: () => _showTagManagerDialog(ws),
+              ),
+              const SizedBox(width: 6),
+              ActionChip(
+                avatar: const Icon(Icons.location_city_outlined, size: 15),
+                label: Text(
+                  'Censo Cidade: ${cityCensus.cityTotalAddresses} (+${cityCensus.cityNewCurrentMonthCount}/mês)',
+                ),
+                onPressed: () => _showCityCensusProgressDialog(ws, cityCensus),
               ),
             ],
           ),
@@ -2274,6 +2283,100 @@ class _HourglassTerritoriesTabState
             ),
           ),
       ],
+    );
+  }
+
+  Future<void> _showCityCensusProgressDialog(
+    HourglassWorkspace ws,
+    HourglassCityCensusStats stats,
+  ) {
+    return showDialog<void>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Censo & Busca — Endereços da Cidade'),
+        content: SizedBox(
+          width: 490,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Total na Cidade: ${stats.cityTotalAddresses} endereços em ${stats.cityCardsCount} cartões (${stats.cityActiveAddresses} ativos · ${stats.cityDncAddresses} DNC · ${stats.cityGeoAddresses} geolocalizados).',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Mês atual (${stats.currentMonthKey}): +${stats.cityNewCurrentMonthCount} novo(s) na Cidade · Base prévia sem data: ${stats.cityBaselineUnDatedCount} · Outras regiões: ${stats.otherRegionsTotalAddresses}.',
+                  style: const TextStyle(fontSize: 12.5, color: Colors.grey),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Contabilidade Mensal de Novos Endereços:',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+                const SizedBox(height: 6),
+                if (stats.monthlyRows.isEmpty)
+                  const Text(
+                    'Nenhum novo endereço registrado com data ainda. Ao cadastrar um novo endereço dentro de qualquer cartão, o mês é contabilizado automaticamente aqui e no Relatório SC.',
+                    style: TextStyle(fontSize: 12.5, color: Colors.grey),
+                  )
+                else
+                  for (final r in stats.monthlyRows.take(12))
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        '${r.month} — Cidade: +${r.cityNewCount} · Outras: +${r.otherNewCount}',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      trailing: Text(
+                        'Acum.: ${r.cityCumulativeTotal}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF0D9488),
+                        ),
+                      ),
+                    ),
+                if (stats.topCityCards.isNotEmpty) ...[
+                  const Divider(height: 20),
+                  const Text(
+                    'Cartões da Cidade (toque para abrir e cadastrar):',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final c in stats.topCityCards.take(18))
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            '${c.territory.number}: ${c.totalAddresses}${c.newInPeriodCount > 0 ? ' (+${c.newInPeriodCount})' : ''}',
+                          ),
+                          onPressed: () {
+                            Navigator.pop(dCtx);
+                            HourglassGeoJsonMapDialog.show(
+                              context,
+                              c.territory.id,
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(dCtx),
+            child: const Text('Fechar'),
+          ),
+        ],
+      ),
     );
   }
 }

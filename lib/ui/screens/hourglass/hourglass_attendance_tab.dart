@@ -25,9 +25,19 @@ class _HourglassAttendanceTabState
   int _windowMonths = 12;
   String _channelTab = 's88'; // 's88', 'nativos', 'zoom', 'whatsapp'
 
+  String _fmtAvg(double? v) {
+    if (v == null) return '—';
+    return (v - v.roundToDouble()).abs() < 0.05
+        ? v.round().toString()
+        : v.toStringAsFixed(1);
+  }
+
   @override
   Widget build(BuildContext context) {
     final ws = widget.workspace;
+    final nativeRosterCount = ws.publishers
+        .where((p) => !p.isInactive && p.isNativeTicuna)
+        .length;
     final sorted =
         ws.primaryAttendanceRows
             .where((a) => a.mwAvg > 0 || a.weAvg > 0 || a.channels.hasAnyData)
@@ -284,6 +294,90 @@ class _HourglassAttendanceTabState
               );
             },
           ),
+          if (visible.any((a) => a.channels.hasAnyData)) ...[
+            const SizedBox(height: 10),
+            () {
+              double? avgD(Iterable<double?> vals) {
+                final xs = vals.whereType<double>().toList();
+                return xs.isEmpty
+                    ? null
+                    : xs.reduce((a, b) => a + b) / xs.length;
+              }
+
+              final natWe = avgD(visible.map((a) => a.channels.weNativosAvg));
+              final natPct = (natWe != null && nativeRosterCount > 0)
+                  ? '${((natWe / nativeRosterCount) * 100).round()}% de $nativeRosterCount nat.'
+                  : null;
+              final zWeTot = avgD(
+                visible.map((a) => a.channels.weZoomTotalAvg),
+              );
+              final zWeNat = avgD(
+                visible.map((a) => a.channels.weZoomNativosAvg),
+              );
+              final wWeTot = avgD(
+                visible.map((a) => a.channels.weWhatsappTotalAvg),
+              );
+              final wWeNat = avgD(
+                visible.map((a) => a.channels.weWhatsappNativosAvg),
+              );
+              final remWe = avgD(
+                visible.map((a) => a.channels.weRemoteTotalAvg),
+              );
+              final remShare = (remWe != null && avgWeAll > 0)
+                  ? '${((remWe / avgWeAll) * 100).round()}% do S-88'
+                  : null;
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  child: Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Text(
+                        'Métricas Extras (Nativos & Canais Remotos):',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      if (natWe != null)
+                        Chip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            'Nativos FS: ${_fmtAvg(natWe)}${natPct != null ? ' ($natPct)' : ''}',
+                          ),
+                        ),
+                      if (zWeTot != null)
+                        Chip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            'Zoom FS: ${_fmtAvg(zWeTot)} (${_fmtAvg(zWeNat)} nat.)',
+                          ),
+                        ),
+                      if (wWeTot != null)
+                        Chip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            'WhatsApp FS: ${_fmtAvg(wWeTot)} (${_fmtAvg(wWeNat)} nat.)',
+                          ),
+                        ),
+                      if (remWe != null)
+                        Chip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            'Remoto (Zoom+WA): ${_fmtAvg(remWe)}${remShare != null ? ' · $remShare' : ''}',
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            }(),
+          ],
           if (visible.isNotEmpty) ...[
             const SizedBox(height: 12),
             Card(
@@ -493,13 +587,14 @@ class _HourglassAttendanceTabState
                         : null;
                     final ch = a.channels;
                     final channelBadges = [
-                      if (ch.mwNativos != null || ch.weNativos != null)
-                        'Nativos ${ch.mwNativos ?? 0}/${ch.weNativos ?? 0}',
-                      if (ch.mwZoomTotal != null || ch.weZoomTotal != null)
-                        'Zoom ${ch.mwZoomTotal ?? 0}/${ch.weZoomTotal ?? 0}',
-                      if (ch.mwWhatsappTotal != null ||
-                          ch.weWhatsappTotal != null)
-                        'WhatsApp ${ch.mwWhatsappTotal ?? 0}/${ch.weWhatsappTotal ?? 0}',
+                      if (ch.mwNativosAvg != null || ch.weNativosAvg != null)
+                        'Nativos ${_fmtAvg(ch.mwNativosAvg)}/${_fmtAvg(ch.weNativosAvg)}',
+                      if (ch.mwZoomTotalAvg != null ||
+                          ch.weZoomTotalAvg != null)
+                        'Zoom ${_fmtAvg(ch.mwZoomTotalAvg)}/${_fmtAvg(ch.weZoomTotalAvg)}',
+                      if (ch.mwWhatsappTotalAvg != null ||
+                          ch.weWhatsappTotalAvg != null)
+                        'WhatsApp ${_fmtAvg(ch.mwWhatsappTotalAvg)}/${_fmtAvg(ch.weWhatsappTotalAvg)}',
                     ].join(' · ');
                     return ListTile(
                       dense: true,
@@ -576,45 +671,60 @@ class _HourglassAttendanceTabState
       subtitle = 'Acompanha o total atendido via WhatsApp e quantos destes são nativos (Ticunas).';
     }
 
-    double? avgVals(List<int?> vals) {
-      final nonNull = vals.whereType<int>().toList();
+    double? avgVals(List<double?> vals) {
+      final nonNull = vals.whereType<double>().toList();
       if (nonNull.isEmpty) return null;
-      return nonNull.fold<int>(0, (s, v) => s + v) / nonNull.length;
+      return nonNull.fold<double>(0.0, (s, v) => s + v) / nonNull.length;
     }
 
+    final nativeRosterCount = ws.publishers
+        .where((p) => !p.isInactive && p.isNativeTicuna)
+        .length;
     final visChannels = [for (final a in visibleAttendance) a.channels];
     final avgPrimary = _channelTab == 'nativos'
-        ? avgVals([for (final c in visChannels) c.weNativos])
+        ? avgVals([for (final c in visChannels) c.weNativosAvg])
         : _channelTab == 'zoom'
-        ? avgVals([for (final c in visChannels) c.weZoomTotal])
-        : avgVals([for (final c in visChannels) c.weWhatsappTotal]);
+        ? avgVals([for (final c in visChannels) c.weZoomTotalAvg])
+        : avgVals([for (final c in visChannels) c.weWhatsappTotalAvg]);
     final avgSecondary = _channelTab == 'nativos'
-        ? avgVals([for (final c in visChannels) c.mwNativos])
+        ? avgVals([for (final c in visChannels) c.mwNativosAvg])
         : _channelTab == 'zoom'
-        ? avgVals([for (final c in visChannels) c.weZoomNativos])
-        : avgVals([for (final c in visChannels) c.weWhatsappNativos]);
+        ? avgVals([for (final c in visChannels) c.mwZoomTotalAvg])
+        : avgVals([for (final c in visChannels) c.mwWhatsappTotalAvg]);
+    final avgSubNativesWe = _channelTab == 'zoom'
+        ? avgVals([for (final c in visChannels) c.weZoomNativosAvg])
+        : _channelTab == 'whatsapp'
+        ? avgVals([for (final c in visChannels) c.weWhatsappNativosAvg])
+        : null;
+    final avgSubNativesMw = _channelTab == 'zoom'
+        ? avgVals([for (final c in visChannels) c.mwZoomNativosAvg])
+        : _channelTab == 'whatsapp'
+        ? avgVals([for (final c in visChannels) c.mwWhatsappNativosAvg])
+        : null;
     final configuredCount = allMonths.where((m) {
       final c = rowByMonth[m]?.channels;
       if (c == null) return false;
-      if (_channelTab == 'nativos') {
-        return c.mwNativos != null || c.weNativos != null;
-      }
-      if (_channelTab == 'zoom') {
-        return c.mwZoomTotal != null ||
-            c.weZoomTotal != null ||
-            c.mwZoomNativos != null ||
-            c.weZoomNativos != null;
-      }
-      return c.mwWhatsappTotal != null ||
-          c.weWhatsappTotal != null ||
-          c.mwWhatsappNativos != null ||
-          c.weWhatsappNativos != null;
+      if (_channelTab == 'nativos') return c.hasNativosData;
+      if (_channelTab == 'zoom') return c.hasZoomData;
+      return c.hasWhatsappData;
     }).length;
+    final natRegisteredPct =
+        (_channelTab == 'nativos' &&
+            avgPrimary != null &&
+            nativeRosterCount > 0)
+        ? '${((avgPrimary / nativeRosterCount) * 100).round()}% de $nativeRosterCount cadastrados'
+        : null;
+    final natMwPct =
+        (_channelTab == 'nativos' &&
+            avgSecondary != null &&
+            nativeRosterCount > 0)
+        ? '${((avgSecondary / nativeRosterCount) * 100).round()}% de $nativeRosterCount cadastrados'
+        : null;
 
     return [
       LayoutBuilder(
         builder: (ctx, c) {
-          final cols = c.maxWidth >= 700 ? 3 : 2;
+          final cols = c.maxWidth >= 820 ? 4 : (c.maxWidth >= 560 ? 3 : 2);
           final w = (c.maxWidth - (cols - 1) * 10) / cols;
           return Wrap(
             spacing: 10,
@@ -625,10 +735,13 @@ class _HourglassAttendanceTabState
                 _channelTab == 'nativos'
                     ? 'Fim de Semana · Nativos (Média)'
                     : _channelTab == 'zoom'
-                    ? 'Zoom · Total Fim de Semana (Média)'
-                    : 'WhatsApp · Total Fim de Semana (Média)',
-                avgPrimary != null ? avgPrimary.toStringAsFixed(0) : '—',
-                'Janela visível (${visibleAttendance.length}m)',
+                    ? 'Zoom · Fim de Semana (Média)'
+                    : 'WhatsApp · Fim de Semana (Média)',
+                _fmtAvg(avgPrimary),
+                _channelTab == 'nativos'
+                    ? (natRegisteredPct ??
+                          'Janela visível (${visibleAttendance.length}m)')
+                    : 'Nativos FS: ${_fmtAvg(avgSubNativesWe)} (${visibleAttendance.length}m)',
                 const Color(0xFF0D9488),
               ),
               _statBox(
@@ -636,17 +749,19 @@ class _HourglassAttendanceTabState
                 _channelTab == 'nativos'
                     ? 'Meio de Semana · Nativos (Média)'
                     : _channelTab == 'zoom'
-                    ? 'Zoom · Nativos Fim de Semana (Média)'
-                    : 'WhatsApp · Nativos Fim de Semana (Média)',
-                avgSecondary != null ? avgSecondary.toStringAsFixed(0) : '—',
-                'Enviado automaticamente ao Relatório SC',
+                    ? 'Zoom · Meio de Semana (Média)'
+                    : 'WhatsApp · Meio de Semana (Média)',
+                _fmtAvg(avgSecondary),
+                _channelTab == 'nativos'
+                    ? (natMwPct ?? 'Enviado automaticamente ao Relatório SC')
+                    : 'Nativos MS: ${_fmtAvg(avgSubNativesMw)} · vai ao Relatório SC',
                 const Color(0xFFD97706),
               ),
               _statBox(
                 w,
                 'Meses Preenchidos',
                 '$configuredCount / ${allMonths.length}',
-                'Toque em qualquer mês abaixo (inclusive anteriores)',
+                'Toque em um mês para lançar S1..S5',
                 AppTheme.primaryBlue,
               ),
             ],
@@ -687,42 +802,60 @@ class _HourglassAttendanceTabState
                 String detailLine;
                 bool hasValue;
                 if (_channelTab == 'nativos') {
-                  hasValue = ch.mwNativos != null || ch.weNativos != null;
-                  final mwN = ch.mwNativos?.toString() ?? '—';
-                  final weN = ch.weNativos?.toString() ?? '—';
-                  final pct = (ch.weNativos != null && s88We > 0)
-                      ? ' (${((ch.weNativos! / s88We) * 100).round()}% do S-88)'
+                  hasValue = ch.hasNativosData;
+                  final mwN = _fmtAvg(ch.mwNativosAvg);
+                  final weN = _fmtAvg(ch.weNativosAvg);
+                  final pctNat =
+                      (ch.weNativosAvg != null && nativeRosterCount > 0)
+                      ? ' (${((ch.weNativosAvg! / nativeRosterCount) * 100).round()}% de $nativeRosterCount nat.)'
+                      : ((ch.weNativosAvg != null && s88We > 0)
+                            ? ' (${((ch.weNativosAvg! / s88We) * 100).round()}% do S-88)'
+                            : '');
+                  summaryLine = '$m — Nativos: Meio $mwN · Fim $weN$pctNat';
+                  final wMw = ch.mwNativosWeeks.whereType<int>().toList();
+                  final wWe = ch.weNativosWeeks.whereType<int>().toList();
+                  final wkStr = (wMw.isNotEmpty || wWe.isNotEmpty)
+                      ? 'MS [${wMw.join('·')}] | FS [${wWe.join('·')}] · '
                       : '';
-                  summaryLine = '$m — Nativos: Meio $mwN · Fim $weN$pct';
                   detailLine = s88Mw > 0 || s88We > 0
-                      ? 'Total S-88 preservado: Meio $s88Mw · Fim $s88We${base > 0 ? ' (base $base)' : ''}'
-                      : 'Sem média S-88 cadastrada · Toque para preencher';
-                } else if (_channelTab == 'zoom') {
-                  hasValue =
-                      ch.mwZoomTotal != null ||
-                      ch.weZoomTotal != null ||
-                      ch.mwZoomNativos != null ||
-                      ch.weZoomNativos != null;
-                  final tM = ch.mwZoomTotal?.toString() ?? '—';
-                  final tW = ch.weZoomTotal?.toString() ?? '—';
-                  final nM = ch.mwZoomNativos?.toString() ?? '—';
-                  final nW = ch.weZoomNativos?.toString() ?? '—';
-                  summaryLine = '$m — Zoom Total: Meio $tM · Fim $tW';
-                  detailLine =
-                      'Apenas Nativos no Zoom: Meio $nM · Fim $nW${s88We > 0 ? ' · S-88 Fim: $s88We' : ''}';
+                      ? '${wkStr}S-88 preservado: MS $s88Mw · FS $s88We${base > 0 ? ' (base $base)' : ''}'
+                      : '${wkStr}Sem média S-88 · Toque para preencher S1..S5';
                 } else {
-                  hasValue =
-                      ch.mwWhatsappTotal != null ||
-                      ch.weWhatsappTotal != null ||
-                      ch.mwWhatsappNativos != null ||
-                      ch.weWhatsappNativos != null;
-                  final tM = ch.mwWhatsappTotal?.toString() ?? '—';
-                  final tW = ch.weWhatsappTotal?.toString() ?? '—';
-                  final nM = ch.mwWhatsappNativos?.toString() ?? '—';
-                  final nW = ch.weWhatsappNativos?.toString() ?? '—';
-                  summaryLine = '$m — WhatsApp Total: Meio $tM · Fim $tW';
+                  final isZoom = _channelTab == 'zoom';
+                  final label = isZoom ? 'Zoom' : 'WhatsApp';
+                  hasValue = isZoom ? ch.hasZoomData : ch.hasWhatsappData;
+                  final tMwAvg = isZoom
+                      ? ch.mwZoomTotalAvg
+                      : ch.mwWhatsappTotalAvg;
+                  final tWeAvg = isZoom
+                      ? ch.weZoomTotalAvg
+                      : ch.weWhatsappTotalAvg;
+                  final nMwAvg = isZoom
+                      ? ch.mwZoomNativosAvg
+                      : ch.mwWhatsappNativosAvg;
+                  final nWeAvg = isZoom
+                      ? ch.weZoomNativosAvg
+                      : ch.weWhatsappNativosAvg;
+                  final s88Share = (tWeAvg != null && s88We > 0)
+                      ? ' (${((tWeAvg / s88We) * 100).round()}% S-88 FS)'
+                      : '';
+                  summaryLine =
+                      '$m — $label Total: Meio ${_fmtAvg(tMwAvg)} · Fim ${_fmtAvg(tWeAvg)}$s88Share';
+                  final wTotWe =
+                      (isZoom ? ch.weZoomTotalWeeks : ch.weWhatsappTotalWeeks)
+                          .whereType<int>()
+                          .toList();
+                  final wNatWe =
+                      (isZoom
+                              ? ch.weZoomNativosWeeks
+                              : ch.weWhatsappNativosWeeks)
+                          .whereType<int>()
+                          .toList();
+                  final wkLine = (wTotWe.isNotEmpty || wNatWe.isNotEmpty)
+                      ? ' · Semanas FS Tot [${wTotWe.join('·')}] / Nat [${wNatWe.join('·')}]'
+                      : '';
                   detailLine =
-                      'Apenas Nativos no WhatsApp: Meio $nM · Fim $nW${s88We > 0 ? ' · S-88 Fim: $s88We' : ''}';
+                      'Apenas Nativos no $label: Meio ${_fmtAvg(nMwAvg)} · Fim ${_fmtAvg(nWeAvg)}$wkLine';
                 }
 
                 return ListTile(

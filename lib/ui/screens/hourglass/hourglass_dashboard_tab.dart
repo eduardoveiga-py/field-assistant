@@ -5,6 +5,7 @@ import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_models.dart';
 import 'hourglass_geojson_map_dialog.dart';
 import 'hourglass_publisher_dossier_dialog.dart';
+import 'hourglass_report_attendance_dialogs.dart';
 
 /// Aba 1 — Painel Executivo de Campo, Pioneiros, Comparativo Anual & Alertas Práticos.
 class HourglassDashboardTab extends StatefulWidget {
@@ -15,8 +16,10 @@ class HourglassDashboardTab extends StatefulWidget {
   final void Function(
     int monthsWindow,
     String? startMonthKey,
-    String? endMonthKey,
-  )?
+    String? endMonthKey, {
+    DateTime? startDate,
+    DateTime? endDate,
+  })?
   onExportCircuitOverseerPdf;
 
   const HourglassDashboardTab({
@@ -41,6 +44,8 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
   int _scWindowMonths = 6;
   String? _scStartMonthKey;
   String? _scEndMonthKey;
+  DateTime? _scStartDate;
+  DateTime? _scEndDate;
 
   // Estado individual de recolhimento para evitar poluição visual
   bool _showKpis = true;
@@ -188,6 +193,8 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
       monthsWindow: _scWindowMonths,
       startMonthKey: _scStartMonthKey,
       endMonthKey: _scEndMonthKey,
+      startDate: _scStartDate,
+      endDate: _scEndDate,
     );
     final alerts = ws.buildFieldPastoralAlerts();
 
@@ -615,6 +622,8 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                 _scWindowMonths,
                 _scStartMonthKey,
                 _scEndMonthKey,
+                startDate: _scStartDate,
+                endDate: _scEndDate,
               ),
             )
           : null,
@@ -635,11 +644,15 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                 selected:
                     _scStartMonthKey == null &&
                     _scEndMonthKey == null &&
+                    _scStartDate == null &&
+                    _scEndDate == null &&
                     _scWindowMonths == 6,
                 onSelected: (_) => setState(() {
                   _scWindowMonths = 6;
                   _scStartMonthKey = null;
                   _scEndMonthKey = null;
+                  _scStartDate = null;
+                  _scEndDate = null;
                 }),
               ),
               ChoiceChip(
@@ -647,11 +660,15 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                 selected:
                     _scStartMonthKey == null &&
                     _scEndMonthKey == null &&
+                    _scStartDate == null &&
+                    _scEndDate == null &&
                     _scWindowMonths == 12,
                 onSelected: (_) => setState(() {
                   _scWindowMonths = 12;
                   _scStartMonthKey = null;
                   _scEndMonthKey = null;
+                  _scStartDate = null;
+                  _scEndDate = null;
                 }),
               ),
               if (availMonths.isNotEmpty) ...[
@@ -664,7 +681,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                       DropdownMenuItem(
                         value: m,
                         child: Text(
-                          'De: $m',
+                          'De: ${m.split('-').reversed.join('/')}',
                           style: const TextStyle(fontSize: 12),
                         ),
                       ),
@@ -673,6 +690,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                     if (v == null) return;
                     setState(() {
                       _scStartMonthKey = v;
+                      _scStartDate = null;
                       if (_scEndMonthKey != null &&
                           v.compareTo(_scEndMonthKey!) > 0) {
                         _scEndMonthKey = v;
@@ -689,7 +707,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                       DropdownMenuItem(
                         value: m,
                         child: Text(
-                          'Até: $m',
+                          'Até: ${m.split('-').reversed.join('/')}',
                           style: const TextStyle(fontSize: 12),
                         ),
                       ),
@@ -698,6 +716,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                     if (v == null) return;
                     setState(() {
                       _scEndMonthKey = v;
+                      _scEndDate = null;
                       if (_scStartMonthKey != null &&
                           v.compareTo(_scStartMonthKey!) < 0) {
                         _scStartMonthKey = v;
@@ -706,6 +725,34 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                   },
                 ),
               ],
+              OutlinedButton.icon(
+                icon: const Icon(Icons.date_range_outlined, size: 16),
+                label: Text(
+                  (_scStartDate != null && _scEndDate != null)
+                      ? 'Datas (${_scStartDate!.day.toString().padLeft(2, '0')}/${_scStartDate!.month.toString().padLeft(2, '0')}–${_scEndDate!.day.toString().padLeft(2, '0')}/${_scEndDate!.month.toString().padLeft(2, '0')})'
+                      : 'Escolher Datas...',
+                ),
+                onPressed: () async {
+                  final sel = await showHourglassScVisitPeriodDialog(
+                    context,
+                    workspace: ws,
+                    initialMonthsWindow: _scWindowMonths,
+                    initialStartMonthKey: _scStartMonthKey,
+                    initialEndMonthKey: _scEndMonthKey,
+                    initialStartDate: _scStartDate,
+                    initialEndDate: _scEndDate,
+                    confirmLabel: 'Aplicar Período',
+                  );
+                  if (sel == null) return;
+                  setState(() {
+                    _scWindowMonths = sel.monthsWindow;
+                    _scStartMonthKey = sel.startMonthKey;
+                    _scEndMonthKey = sel.endMonthKey;
+                    _scStartDate = sel.startDate;
+                    _scEndDate = sel.endDate;
+                  });
+                },
+              ),
               if (widget.onExportCircuitOverseerPdf != null)
                 FilledButton.tonalIcon(
                   icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
@@ -714,6 +761,8 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                     _scWindowMonths,
                     _scStartMonthKey,
                     _scEndMonthKey,
+                    startDate: _scStartDate,
+                    endDate: _scEndDate,
                   ),
                 ),
             ],
@@ -749,6 +798,20 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                   'Dirigem estudos bíblicos (${sc.latestMonthKey ?? '-'}): ${(sc.pctPublishersWithStudyLatest * 100).round()}% dos relat.',
                 ),
               ),
+              if (sc.avgNativeWeekendAttendance != null)
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    'Nativos na Reunião FS: ${sc.avgNativeWeekendAttendance!.toStringAsFixed(1)}${sc.nativeWeekendPctOfRegistered != null ? ' (${sc.nativeWeekendPctOfRegistered!.round()}% nat.)' : ''}',
+                  ),
+                ),
+              if (sc.avgRemoteWeekendTotal != null)
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    'Zoom+WA FS: ${sc.avgRemoteWeekendTotal!.toStringAsFixed(1)}${sc.remoteWeekendSharePctOfS88 != null ? ' (${sc.remoteWeekendSharePctOfS88!.round()}% S-88)' : ''}',
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 8),
@@ -791,6 +854,17 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                   'Ciclo médio entre saídas: ${ts.avgCheckoutIntervalWeeks != null ? '${ts.avgCheckoutIntervalWeeks!.toStringAsFixed(1)} sem.' : '—'} · Participação S-13 (12m): ${(ts.publisherTerritoryParticipationRatio * 100).round()}% dos ativos',
                   style: const TextStyle(fontSize: 11.5, color: Colors.grey),
                 ),
+                if (sc.cityAddressStats != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Endereços da Cidade (Censo & Busca): ${sc.cityAddressStats!.cityTotalAddresses} em ${sc.cityAddressStats!.cityCardsCount} cartões '
+                    '(${sc.cityAddressStats!.cityActiveAddresses} ativos · ${sc.cityAddressStats!.cityDncAddresses} DNC · +${sc.cityAddressStats!.cityNewInPeriodCount} novos no período · +${sc.cityAddressStats!.cityNewCurrentMonthCount} neste mês)',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1319,7 +1393,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          '${p.totalHours.toStringAsFixed(0)}/${p.annualQuota.toStringAsFixed(0)}h · meta ${p.requiredMonthlyHoursRemaining.toStringAsFixed(0)}h/m',
+                          '${p.totalHours.toStringAsFixed(0)}/${p.annualQuota.toStringAsFixed(0)}h · Est. ${p.totalStudies}/${p.avgStudiesPerMonth.toStringAsFixed(1)} · meta ${p.requiredMonthlyHoursRemaining.toStringAsFixed(0)}h/m',
                           style: const TextStyle(fontSize: 11.5),
                         ),
                       ],

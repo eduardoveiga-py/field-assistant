@@ -1964,5 +1964,385 @@ void main() {
           );
       expect(String.fromCharCodes(scPdf.take(4)), '%PDF');
     });
+
+    test('Zoom/WhatsApp semanais S1..S5 (zero explícito), % nativos cadastrados, creditHours isolado do S-1, média de estudos 73/24.3, censo Cidade por mês e datas SC', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = HourglassRepository(db: db);
+
+      final ws = HourglassWorkspace(
+        congregation: const HourglassCongregation(
+          id: 1,
+          number: 1001,
+          name: 'Congregação Teste Canais',
+        ),
+        publishers: const [
+          HourglassPublisher(
+            id: 1,
+            firstname: 'Especial',
+            lastname: 'PE',
+            status: 'Special',
+            tags: ['Nativo'],
+          ),
+          HourglassPublisher(
+            id: 2,
+            firstname: 'Regular',
+            lastname: 'PR',
+            status: 'Regular Pioneer',
+            tags: ['Nativo'],
+          ),
+          HourglassPublisher(
+            id: 3,
+            firstname: 'Publicador',
+            lastname: 'Comum',
+            status: 'Baptized Publisher',
+          ),
+          HourglassPublisher(
+            id: 4,
+            firstname: 'Ticuna',
+            lastname: 'Quatro',
+            status: 'Baptized Publisher',
+            tags: ['Ticuna'],
+          ),
+        ],
+        reports: const [
+          // Especial com 73 estudos em 3 meses -> 73/24.3
+          HourglassReport(
+            id: 1,
+            userId: 1,
+            year: 2026,
+            month: 9,
+            minutes: 100 * 60,
+            studies: 24,
+            pioneer: 'Special',
+          ),
+          HourglassReport(
+            id: 2,
+            userId: 1,
+            year: 2026,
+            month: 10,
+            minutes: 100 * 60,
+            studies: 24,
+            pioneer: 'Special',
+          ),
+          HourglassReport(
+            id: 3,
+            userId: 1,
+            year: 2026,
+            month: 11,
+            minutes: 100 * 60,
+            creditHours: 10,
+            studies: 25,
+            pioneer: 'Special',
+          ),
+          // Pioneiro Regular com 40h campo + 15h crédito em 11/2026
+          HourglassReport(
+            id: 4,
+            userId: 2,
+            year: 2026,
+            month: 11,
+            minutes: 40 * 60,
+            creditHours: 15,
+            studies: 4,
+            pioneer: 'Regular',
+          ),
+          HourglassReport(
+            id: 5,
+            userId: 3,
+            year: 2026,
+            month: 11,
+            minutes: 0,
+            studies: 1,
+          ),
+        ],
+        attendance: [
+          HourglassAttendanceRow.fromWeeklyCounts(
+            month: '2026-11',
+            midweekWeeks: [20, 22, null, null, null],
+            weekendWeeks: [26, 28, null, null, null],
+            channels: HourglassAttendanceChannels.fromWeekly(
+              mwNativosWeeks: [2, 3, null, null, null],
+              weNativosWeeks: [3, 3, null, null, null],
+              mwZoomTotalWeeks: [4, 6, null, null, null],
+              mwZoomNativosWeeks: [0, 2, null, null, null],
+              weZoomTotalWeeks: [8, 10, null, null, null],
+              weZoomNativosWeeks: [0, 2, null, null, null],
+              mwWhatsappTotalWeeks: [2, 4, null, null, null],
+              mwWhatsappNativosWeeks: [1, 3, null, null, null],
+              weWhatsappTotalWeeks: [4, 4, null, null, null],
+              weWhatsappNativosWeeks: [2, 2, null, null, null],
+            ),
+          ),
+        ],
+        territories: [
+          HourglassTerritory(
+            id: 1,
+            number: 'IND-01',
+            locality: 'Cidade',
+            tags: ['Cidade'],
+          ),
+          HourglassTerritory(
+            id: 2,
+            number: 'COM-01',
+            locality: 'Comunidade',
+            tags: ['Comunidades'],
+          ),
+        ],
+        territoryRecords: const [
+          HourglassTerritoryRecord(
+            id: 1,
+            territoryId: 1,
+            userId: 1,
+            start: '2026-11-10',
+            end: '2026-11-15',
+          ),
+          HourglassTerritoryRecord(
+            id: 2,
+            territoryId: 2,
+            userId: 2,
+            start: '2026-09-01',
+            end: '2026-09-05',
+          ),
+        ],
+        territoryAddresses: [
+          // 2 endereços baseline da Cidade (sem data)
+          HourglassTerritoryAddress(
+            id: 1,
+            territoryId: 1,
+            line1: 'Rua 7 de Setembro, 10',
+          ),
+          HourglassTerritoryAddress(
+            id: 2,
+            territoryId: 1,
+            line1: 'Rua 7 de Setembro, 20',
+            dnc: true,
+          ),
+          // 1 endereço novo em 2026-10 na Cidade
+          HourglassTerritoryAddress(
+            id: 3,
+            territoryId: 1,
+            line1: 'Rua Nova, 30',
+            raw: HourglassTerritoryAddress.stampAddedRaw(
+              const {},
+              DateTime(2026, 10, 12),
+            ),
+          ),
+          // 1 endereço novo em 2026-11 na Cidade + 1 em Comunidades em 2026-11
+          HourglassTerritoryAddress(
+            id: 4,
+            territoryId: 1,
+            line1: 'Beco Novo, 40',
+            raw: HourglassTerritoryAddress.stampAddedRaw(
+              const {},
+              DateTime(2026, 11, 18),
+            ),
+          ),
+          HourglassTerritoryAddress(
+            id: 5,
+            territoryId: 2,
+            line1: 'Porto da Comunidade',
+            raw: HourglassTerritoryAddress.stampAddedRaw(
+              const {},
+              DateTime(2026, 11, 20),
+            ),
+          ),
+        ],
+      );
+
+      // 0. Repositório carimba mês/data automaticamente ao cadastrar novo endereço (id == 0) no cartão
+      await repo.saveWorkspace(ws);
+      final inserted = await repo.upsertTerritoryAddress(
+        HourglassTerritoryAddress(
+          id: 0,
+          territoryId: 1,
+          line1: 'Casa Recém-Encontrada Censo',
+        ),
+      );
+      expect(inserted.addedAt, isNotNull);
+      expect(inserted.addedMonthKey, isNotNull);
+
+      // 1. Roundtrip preserva semanas S1..S5 com 0 explícito distinto de null
+      final roundtripRow = HourglassAttendanceRow.fromJson(
+        ws.attendance.single.toJson(),
+      );
+      expect(roundtripRow.channels.weZoomTotalAvg, closeTo(9.0, 0.01));
+      expect(roundtripRow.channels.weZoomNativosAvg, closeTo(1.0, 0.01));
+      expect(roundtripRow.channels.mwNativosAvg, closeTo(2.5, 0.01));
+      expect(roundtripRow.channels.weNativosAvg, closeTo(3.0, 0.01));
+      expect(roundtripRow.channels.weRemoteTotalAvg, closeTo(13.0, 0.01));
+
+      // 2. creditHours NÃO entra nos totais gerais S-1 (40h PR + 0h pub = 40h cong, 100h PE = 140h geral),
+      // mas entra no ritmo anual dos pioneiros (40+15 = 55h PR, 300+10 = 310h PE)
+      final nov = ws.effectiveMonthlyTotals.firstWhere(
+        (m) => m.month == '2026-11',
+      );
+      expect(nov.reg.hours, closeTo(40.0, 0.01));
+      expect(nov.congregationHours, closeTo(40.0, 0.01));
+      expect(nov.specialHours, closeTo(100.0, 0.01));
+      expect(nov.grandTotalHours, closeTo(140.0, 0.01));
+
+      final pacing = ws.buildPioneerPacing(
+        2027,
+        currentYear: 2026,
+        currentMonth: 12,
+      );
+      final pe = pacing.firstWhere((p) => p.publisher.id == 1);
+      final pr = pacing.firstWhere((p) => p.publisher.id == 2);
+      expect(pe.loggedHours, closeTo(300.0, 0.01));
+      expect(pe.creditHours, closeTo(10.0, 0.01));
+      expect(pe.totalHours, closeTo(310.0, 0.01));
+      expect(pe.totalStudies, equals(73));
+      expect(pe.avgStudiesPerMonth, closeTo(73 / 3.0, 0.05));
+      expect(pr.totalHours, closeTo(55.0, 0.01));
+
+      // 3. Summary com datas exatas (10/11/2026 a 30/11/2026) calcula S-13, % nativos e Censo Cidade mensal
+      final sc = ws.buildCircuitOverseerSummary(
+        startDate: DateTime(2026, 11, 10),
+        endDate: DateTime(2026, 11, 30),
+        now: DateTime(2026, 12, 6),
+      );
+      expect(sc.nativeTotalCount, equals(3));
+      expect(sc.avgNativeWeekendAttendance, closeTo(3.0, 0.01));
+      expect(sc.nativeWeekendPctOfRegistered, closeTo(100.0, 0.1));
+      expect(sc.avgZoomWeekendTotal, closeTo(9.0, 0.01));
+      expect(sc.avgZoomWeekendNativos, closeTo(1.0, 0.01));
+      expect(sc.avgWhatsappWeekendTotal, closeTo(4.0, 0.01));
+      expect(sc.avgWhatsappWeekendNativos, closeTo(2.0, 0.01));
+      expect(sc.remoteWeekendSharePctOfS88, closeTo((13.0 / 27.0) * 100, 0.2));
+      expect(
+        sc.unworkedTerritoriesInPeriodCount,
+        equals(1),
+      ); // só COM-01 fora de 10..30/11
+      expect(sc.periodLabel, contains('10/11/2026 a 30/11/2026'));
+
+      final cs = sc.cityAddressStats!;
+      expect(cs.cityTotalAddresses, equals(4));
+      expect(cs.cityActiveAddresses, equals(3));
+      expect(cs.cityDncAddresses, equals(1));
+      expect(cs.cityBaselineUnDatedCount, equals(2));
+      expect(cs.cityNewInPeriodCount, equals(1));
+      expect(cs.otherRegionsTotalAddresses, equals(1));
+      final novCensus = cs.monthlyRows.firstWhere((r) => r.month == '2026-11');
+      expect(novCensus.cityNewCount, equals(1));
+      expect(novCensus.otherNewCount, equals(1));
+      expect(novCensus.cityCumulativeTotal, equals(4));
+
+      final pdf =
+          await HourglassPdfService.generateCircuitOverseerVisitPdfBytes(
+            ws,
+            startDate: DateTime(2026, 11, 10),
+            endDate: DateTime(2026, 11, 30),
+            referenceNow: DateTime(2026, 12, 6),
+          );
+      expect(String.fromCharCodes(pdf.take(4)), '%PDF');
+    });
+
+    testWidgets(
+      'Diálogo semanal Zoom/WhatsApp (S1..S5), Seletor de Datas SC e Censo Cidade operam sem overflow em Mobile (390x844)',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = HourglassRepository(db: db);
+        await repo.importBackupJson(_syntheticHourglassJson());
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [databaseProvider.overrideWithValue(db)],
+            child: const MaterialApp(
+              localizationsDelegates: [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: [Locale('pt', 'BR'), Locale('en', 'US')],
+              home: HourglassHubScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Botão Escolher Datas no Painel SC abre diálogo de seleção de período/datas
+        final verticalScroll = find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.text('Escolher Datas...'),
+          240,
+          scrollable: verticalScroll,
+        );
+        await tester.ensureVisible(find.text('Escolher Datas...'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Escolher Datas...'));
+        await tester.pumpAndSettle();
+        expect(find.text('Período do Relatório · Visita SC'), findsOneWidget);
+        expect(find.text('Últimos 6 meses'), findsWidgets);
+        await tester.tap(find.text('Aplicar Período'));
+        await tester.pumpAndSettle();
+
+        // 2. Navega para Assistência -> Zoom -> Lançar mês exibe S1..S5 para Zoom Total & Nativos
+        await tester.ensureVisible(find.text('Assistência'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Assistência'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Zoom'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Zoom'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Lançar mês'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Lançar mês'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Meio de Semana · Total no Zoom (S1..S5)'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Fim de Semana · Total no Zoom (S1..S5)'),
+          findsOneWidget,
+        );
+        // Campo 0 = monthCtrl; 1..5 = Total no Zoom (MS) S1..S5
+        final zoomFields = find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        );
+        expect(zoomFields.evaluate().length, greaterThan(10));
+        await tester.enterText(zoomFields.at(1), '5');
+        await tester.enterText(zoomFields.at(2), '7');
+        await tester.pumpAndSettle();
+        expect(find.text('Média: 6 (2r)'), findsOneWidget);
+        await tester.tap(find.text('Salvar Assistência'));
+        await tester.pumpAndSettle();
+
+        // 3. Aba Territórios & S-13 abre modal de Censo Cidade
+        await tester.ensureVisible(find.text('Territórios & S-13'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Territórios & S-13'));
+        await tester.pumpAndSettle();
+        final censoChip = find.textContaining('Censo Cidade:');
+        await tester.ensureVisible(censoChip);
+        await tester.pumpAndSettle();
+        expect(censoChip, findsOneWidget);
+        await tester.tap(censoChip);
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Censo & Busca — Endereços da Cidade'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Fechar'));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 10));
+      },
+    );
   });
 }

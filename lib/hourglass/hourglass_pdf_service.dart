@@ -379,6 +379,8 @@ class HourglassPdfService {
     int monthsWindow = 6,
     String? startMonthKey,
     String? endMonthKey,
+    DateTime? startDate,
+    DateTime? endDate,
     DateTime? referenceNow,
   }) async {
     final sans = await OfficialDocFonts.loadPdfBundle('lato');
@@ -387,6 +389,8 @@ class HourglassPdfService {
       monthsWindow: monthsWindow,
       startMonthKey: startMonthKey,
       endMonthKey: endMonthKey,
+      startDate: startDate,
+      endDate: endDate,
       now: referenceNow,
     );
 
@@ -436,9 +440,26 @@ class HourglassPdfService {
                   100)
               .round()
         : 0;
-    final anyAttChannels = sc.recentAttendance.any(
-      (a) => a.channels.hasAnyData,
-    );
+
+    String fmtAttNum(double? v) {
+      if (v == null) return '—';
+      return (v - v.roundToDouble()).abs() < 0.05
+          ? v.round().toString()
+          : v.toStringAsFixed(1);
+    }
+
+    String fmtNativeCell(double? avg, int nativeBase) {
+      if (avg == null) return '—';
+      if (nativeBase > 0) {
+        return '${fmtAttNum(avg)} (${((avg / nativeBase) * 100).round()}%)';
+      }
+      return fmtAttNum(avg);
+    }
+
+    String fmtRemotePair(double? tot, double? nat) {
+      if (tot == null && nat == null) return '—';
+      return '${fmtAttNum(tot)} / ${fmtAttNum(nat)}';
+    }
 
     final s1Count = sc.recentTotals.length;
     String fmtAvgMod(double sumHours, int sumCount, int sumStudies) {
@@ -1196,148 +1217,82 @@ class HourglassPdfService {
             pw.SizedBox(height: 10),
           ],
 
-          // Bloco 4: Assistência S-88 + Nativos, Zoom e WhatsApp
+          // Bloco 4: Assistência S-88 + Nativos (% cadastrados) + Canais Zoom e WhatsApp
           if (sc.recentAttendance.isNotEmpty) ...[
             pw.Text(
-              '4. ASSISTÊNCIA ÀS REUNIÕES (S-88 E DETALHAMENTO NATIVOS / ZOOM / WHATSAPP)',
+              '4. ASSISTÊNCIA ÀS REUNIÕES (S-88 TOTAL · APENAS NATIVOS · ZOOM E WHATSAPP)',
               style: pw.TextStyle(
                 fontSize: 9.5,
                 fontWeight: pw.FontWeight.bold,
                 color: navy,
               ),
             ),
-            pw.SizedBox(height: 4),
-            pw.Table(
-              border: pw.TableBorder.all(color: border, width: 0.6),
-              columnWidths: const {
-                0: pw.FixedColumnWidth(48),
-                1: pw.FlexColumnWidth(0.65),
-                2: pw.FlexColumnWidth(1.0),
-                3: pw.FlexColumnWidth(1.0),
-                4: pw.FlexColumnWidth(0.95),
-              },
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: navy),
-                  children: [
-                    _cell(
-                      'Mês',
-                      bold: true,
-                      color: PdfColors.white,
-                      fontSize: 7.6,
-                      padding: tblPad,
-                    ),
-                    _cell(
-                      'Base Ativa',
-                      bold: true,
-                      color: PdfColors.white,
-                      fontSize: 7.6,
-                      padding: tblPad,
-                    ),
-                    _cell(
-                      'Meio de Semana (% Base)',
-                      bold: true,
-                      color: PdfColors.white,
-                      fontSize: 7.6,
-                      padding: tblPad,
-                    ),
-                    _cell(
-                      'Fim de Semana (% Base)',
-                      bold: true,
-                      color: PdfColors.white,
-                      fontSize: 7.6,
-                      padding: tblPad,
-                    ),
-                    _cell(
-                      'Pico no Mês (Reunião)',
-                      bold: true,
-                      color: PdfColors.white,
-                      fontSize: 7.6,
-                      padding: tblPad,
-                    ),
-                  ],
-                ),
-                for (var i = 0; i < sc.recentAttendance.length; i++)
-                  () {
-                    final a = sc.recentAttendance[i];
-                    final base =
-                        attByMonth[a.month] ?? sc.activePublishersCount;
-                    final mwPct = base > 0
-                        ? ((a.mwAvg / base) * 100).round()
-                        : 0;
-                    final wePct = base > 0
-                        ? ((a.weAvg / base) * 100).round()
-                        : 0;
-                    var monthPeak = 0;
-                    var monthPeakWhere = '';
-                    for (final v in a.mwWeeks) {
-                      if (v != null && v > monthPeak) {
-                        monthPeak = v;
-                        monthPeakWhere = 'Meio';
-                      }
-                    }
-                    for (final v in a.weWeeks) {
-                      if (v != null && v > monthPeak) {
-                        monthPeak = v;
-                        monthPeakWhere = 'Fim';
-                      }
-                    }
-                    if (monthPeak == 0) {
-                      monthPeak = math.max(a.weAvg.round(), a.mwAvg.round());
-                      monthPeakWhere = a.weAvg >= a.mwAvg
-                          ? 'Média FS'
-                          : 'Média MS';
-                    }
-                    return pw.TableRow(
-                      decoration: pw.BoxDecoration(
-                        color: i.isOdd ? lightBg : PdfColors.white,
-                      ),
-                      children: [
-                        _cell(
-                          a.month,
-                          bold: true,
-                          fontSize: 7.6,
-                          padding: tblPad,
-                        ),
-                        _cell(
-                          base > 0 ? '$base pub.' : '—',
-                          fontSize: 7.6,
-                          padding: tblPad,
-                        ),
-                        _cell(
-                          '${a.mwAvg.round()} (${a.mwCount}r)${base > 0 ? ' · $mwPct%' : ''}',
-                          fontSize: 7.6,
-                          padding: tblPad,
-                        ),
-                        _cell(
-                          '${a.weAvg.round()} (${a.weCount}r)${base > 0 ? ' · $wePct%' : ''}',
-                          bold: true,
-                          fontSize: 7.6,
-                          padding: tblPad,
-                        ),
-                        _cell(
-                          monthPeak > 0 ? '$monthPeak ($monthPeakWhere)' : '—',
-                          fontSize: 7.6,
-                          padding: tblPad,
-                        ),
-                      ],
-                    );
-                  }(),
-              ],
+            pw.SizedBox(height: 2),
+            pw.Text(
+              'Obs.: Total (% sobre Base Ativa mensal) · Apenas Nativos (% sobre ${sc.nativeTotalCount} nativos Ticunas cadastrados). '
+              'Retenção MS÷FS: ${sc.midweekToWeekendRetentionPct != null ? '${sc.midweekToWeekendRetentionPct!.round()}%' : '—'} · '
+              'Visitantes/Estudantes est. FS (acima da base): ${sc.estimatedNonPublisherWeekendVisitors != null ? '${sc.estimatedNonPublisherWeekendVisitors! >= 0 ? '+' : ''}${sc.estimatedNonPublisherWeekendVisitors!.round()}' : '—'}.',
+              style: pw.TextStyle(fontSize: 7.5, color: slate),
             ),
-            if (anyAttChannels) ...[
-              pw.SizedBox(height: 5),
-              pw.Table(
+            pw.SizedBox(height: 4),
+            () {
+              final mwBases = [
+                for (final a in sc.recentAttendance)
+                  if ((attByMonth[a.month] ?? sc.activePublishersCount) > 0 &&
+                      a.mwAvg > 0)
+                    (a.mwAvg /
+                            (attByMonth[a.month] ?? sc.activePublishersCount)) *
+                        100.0,
+              ];
+              final weBases = [
+                for (final a in sc.recentAttendance)
+                  if ((attByMonth[a.month] ?? sc.activePublishersCount) > 0 &&
+                      a.weAvg > 0)
+                    (a.weAvg /
+                            (attByMonth[a.month] ?? sc.activePublishersCount)) *
+                        100.0,
+              ];
+              final avgMwBasePct = mwBases.isNotEmpty
+                  ? (mwBases.reduce((a, b) => a + b) / mwBases.length).round()
+                  : null;
+              final avgWeBasePct = weBases.isNotEmpty
+                  ? (weBases.reduce((a, b) => a + b) / weBases.length).round()
+                  : null;
+              var periodPeak = 0;
+              var periodPeakLabel = '—';
+              for (final a in sc.recentAttendance) {
+                for (final v in a.mwWeeks) {
+                  if (v != null && v > periodPeak) {
+                    periodPeak = v;
+                    periodPeakLabel = '$v (${a.month})';
+                  }
+                }
+                for (final v in a.weWeeks) {
+                  if (v != null && v > periodPeak) {
+                    periodPeak = v;
+                    periodPeakLabel = '$v (${a.month})';
+                  }
+                }
+                final fallbackPeak = math.max(a.mwAvg.round(), a.weAvg.round());
+                if (fallbackPeak > periodPeak) {
+                  periodPeak = fallbackPeak;
+                  periodPeakLabel = '$fallbackPeak (${a.month})';
+                }
+              }
+              return pw.Table(
                 border: pw.TableBorder.all(color: border, width: 0.6),
                 columnWidths: const {
-                  0: pw.FixedColumnWidth(48),
-                  1: pw.FlexColumnWidth(1.0),
-                  2: pw.FlexColumnWidth(1.2),
-                  3: pw.FlexColumnWidth(1.2),
+                  0: pw.FixedColumnWidth(43),
+                  1: pw.FlexColumnWidth(0.70),
+                  2: pw.FlexColumnWidth(1.0),
+                  3: pw.FlexColumnWidth(1.0),
+                  4: pw.FlexColumnWidth(0.95),
+                  5: pw.FlexColumnWidth(0.95),
+                  6: pw.FlexColumnWidth(0.75),
                 },
                 children: [
                   pw.TableRow(
-                    decoration: pw.BoxDecoration(color: slate),
+                    decoration: pw.BoxDecoration(color: navy),
                     children: [
                       _cell(
                         'Mês',
@@ -1347,65 +1302,360 @@ class HourglassPdfService {
                         padding: tblPad,
                       ),
                       _cell(
-                        'Apenas Nativos (Meio / Fim)',
+                        'Base (Tot/Nat)',
                         bold: true,
                         color: PdfColors.white,
-                        fontSize: 7.4,
+                        fontSize: 7.3,
                         padding: tblPad,
                       ),
                       _cell(
-                        'Zoom: Total / Nativos (Meio · Fim)',
+                        'Total MS (% Base)',
                         bold: true,
                         color: PdfColors.white,
-                        fontSize: 7.4,
+                        fontSize: 7.3,
                         padding: tblPad,
                       ),
                       _cell(
-                        'WhatsApp: Total / Nativos (Meio · Fim)',
+                        'Total FS (% Base)',
                         bold: true,
                         color: PdfColors.white,
-                        fontSize: 7.4,
+                        fontSize: 7.3,
+                        padding: tblPad,
+                      ),
+                      _cell(
+                        'Nativos MS (% Nat.)',
+                        bold: true,
+                        color: PdfColors.white,
+                        fontSize: 7.3,
+                        padding: tblPad,
+                      ),
+                      _cell(
+                        'Nativos FS (% Nat.)',
+                        bold: true,
+                        color: PdfColors.white,
+                        fontSize: 7.3,
+                        padding: tblPad,
+                      ),
+                      _cell(
+                        'Pico',
+                        bold: true,
+                        color: PdfColors.white,
+                        fontSize: 7.3,
                         padding: tblPad,
                       ),
                     ],
                   ),
                   for (var i = 0; i < sc.recentAttendance.length; i++)
-                    if (sc.recentAttendance[i].channels.hasAnyData)
-                      () {
-                        final a = sc.recentAttendance[i];
-                        final ch = a.channels;
-                        return pw.TableRow(
-                          decoration: pw.BoxDecoration(
-                            color: i.isOdd ? lightBg : PdfColors.white,
+                    () {
+                      final a = sc.recentAttendance[i];
+                      final ch = a.channels;
+                      final base =
+                          attByMonth[a.month] ?? sc.activePublishersCount;
+                      final mwPct = base > 0
+                          ? ((a.mwAvg / base) * 100).round()
+                          : 0;
+                      final wePct = base > 0
+                          ? ((a.weAvg / base) * 100).round()
+                          : 0;
+                      var monthPeak = 0;
+                      var monthPeakWhere = '';
+                      for (final v in a.mwWeeks) {
+                        if (v != null && v > monthPeak) {
+                          monthPeak = v;
+                          monthPeakWhere = 'MS';
+                        }
+                      }
+                      for (final v in a.weWeeks) {
+                        if (v != null && v > monthPeak) {
+                          monthPeak = v;
+                          monthPeakWhere = 'FS';
+                        }
+                      }
+                      if (monthPeak == 0) {
+                        monthPeak = math.max(a.weAvg.round(), a.mwAvg.round());
+                        monthPeakWhere = a.weAvg >= a.mwAvg ? 'FS' : 'MS';
+                      }
+                      return pw.TableRow(
+                        decoration: pw.BoxDecoration(
+                          color: i.isOdd ? lightBg : PdfColors.white,
+                        ),
+                        children: [
+                          _cell(
+                            a.month,
+                            bold: true,
+                            fontSize: 7.4,
+                            padding: tblPad,
                           ),
-                          children: [
-                            _cell(
-                              a.month,
-                              bold: true,
-                              fontSize: 7.4,
-                              padding: tblPad,
-                            ),
-                            _cell(
-                              'Meio ${ch.mwNativos ?? '-'} / Fim ${ch.weNativos ?? '-'}',
-                              fontSize: 7.4,
-                              padding: tblPad,
-                            ),
-                            _cell(
-                              'M: ${ch.mwZoomTotal ?? '-'}/${ch.mwZoomNativos ?? '-'} · F: ${ch.weZoomTotal ?? '-'}/${ch.weZoomNativos ?? '-'}',
-                              fontSize: 7.4,
-                              padding: tblPad,
-                            ),
-                            _cell(
-                              'M: ${ch.mwWhatsappTotal ?? '-'}/${ch.mwWhatsappNativos ?? '-'} · F: ${ch.weWhatsappTotal ?? '-'}/${ch.weWhatsappNativos ?? '-'}',
-                              fontSize: 7.4,
-                              padding: tblPad,
-                            ),
-                          ],
-                        );
-                      }(),
+                          _cell(
+                            base > 0 ? '$base / ${sc.nativeTotalCount}' : '—',
+                            fontSize: 7.3,
+                            padding: tblPad,
+                          ),
+                          _cell(
+                            '${a.mwAvg.round()} (${a.mwCount}r)${base > 0 ? ' · $mwPct%' : ''}',
+                            fontSize: 7.3,
+                            padding: tblPad,
+                          ),
+                          _cell(
+                            '${a.weAvg.round()} (${a.weCount}r)${base > 0 ? ' · $wePct%' : ''}',
+                            bold: true,
+                            fontSize: 7.3,
+                            padding: tblPad,
+                          ),
+                          _cell(
+                            fmtNativeCell(ch.mwNativosAvg, sc.nativeTotalCount),
+                            fontSize: 7.3,
+                            padding: tblPad,
+                          ),
+                          _cell(
+                            fmtNativeCell(ch.weNativosAvg, sc.nativeTotalCount),
+                            bold: ch.weNativosAvg != null,
+                            fontSize: 7.3,
+                            padding: tblPad,
+                          ),
+                          _cell(
+                            monthPeak > 0
+                                ? '$monthPeak ($monthPeakWhere)'
+                                : '—',
+                            fontSize: 7.3,
+                            padding: tblPad,
+                          ),
+                        ],
+                      );
+                    }(),
+                  pw.TableRow(
+                    decoration: pw.BoxDecoration(
+                      color: PdfColor.fromInt(0xFFE2E8F0),
+                    ),
+                    children: [
+                      _cell(
+                        'MÉDIA',
+                        bold: true,
+                        fontSize: 7.3,
+                        padding: tblPad,
+                      ),
+                      _cell(
+                        '${sc.activePublishersCount} / ${sc.nativeTotalCount}',
+                        bold: true,
+                        fontSize: 7.2,
+                        padding: tblPad,
+                      ),
+                      _cell(
+                        '${fmtAttNum(sc.avgMidweekAttendance)}${avgMwBasePct != null ? ' · $avgMwBasePct%' : ''}',
+                        bold: true,
+                        fontSize: 7.2,
+                        padding: tblPad,
+                      ),
+                      _cell(
+                        '${fmtAttNum(sc.avgWeekendAttendance)}${avgWeBasePct != null ? ' · $avgWeBasePct%' : ''}',
+                        bold: true,
+                        fontSize: 7.2,
+                        padding: tblPad,
+                      ),
+                      _cell(
+                        fmtNativeCell(
+                          sc.avgNativeMidweekAttendance,
+                          sc.nativeTotalCount,
+                        ),
+                        bold: true,
+                        fontSize: 7.2,
+                        padding: tblPad,
+                      ),
+                      _cell(
+                        fmtNativeCell(
+                          sc.avgNativeWeekendAttendance,
+                          sc.nativeTotalCount,
+                        ),
+                        bold: true,
+                        fontSize: 7.2,
+                        padding: tblPad,
+                      ),
+                      _cell(
+                        periodPeakLabel,
+                        bold: true,
+                        fontSize: 7.1,
+                        padding: tblPad,
+                      ),
+                    ],
+                  ),
                 ],
+              );
+            }(),
+            pw.SizedBox(height: 6),
+            pw.Text(
+              '4B. Canais Remotos Extras — Zoom & WhatsApp (Médias Mensais: Total / Apenas Nativos)',
+              style: pw.TextStyle(
+                fontSize: 8.2,
+                fontWeight: pw.FontWeight.bold,
+                color: slate,
               ),
-            ],
+            ),
+            pw.SizedBox(height: 3),
+            pw.Table(
+              border: pw.TableBorder.all(color: border, width: 0.6),
+              columnWidths: const {
+                0: pw.FixedColumnWidth(43),
+                1: pw.FlexColumnWidth(1.0),
+                2: pw.FlexColumnWidth(1.0),
+                3: pw.FlexColumnWidth(1.0),
+                4: pw.FlexColumnWidth(1.0),
+                5: pw.FlexColumnWidth(1.15),
+              },
+              children: [
+                pw.TableRow(
+                  decoration: pw.BoxDecoration(color: slate),
+                  children: [
+                    _cell(
+                      'Mês',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.3,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      'Zoom MS (Tot/Nat)',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.3,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      'Zoom FS (Tot/Nat)',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.3,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      'WhatsApp MS (Tot/Nat)',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.3,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      'WhatsApp FS (Tot/Nat)',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.3,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      'Remoto FS (% S-88)',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.3,
+                      padding: tblPad,
+                    ),
+                  ],
+                ),
+                for (var i = 0; i < sc.recentAttendance.length; i++)
+                  () {
+                    final a = sc.recentAttendance[i];
+                    final ch = a.channels;
+                    final remTot = ch.weRemoteTotalAvg;
+                    final remNat = ch.weRemoteNativosAvg;
+                    final remShare = (remTot != null && a.weAvg > 0)
+                        ? '${((remTot / a.weAvg) * 100).round()}%'
+                        : null;
+                    final remCell = remTot != null
+                        ? '${fmtAttNum(remTot)} (${fmtAttNum(remNat)} Nat.)${remShare != null ? ' · $remShare' : ''}'
+                        : '—';
+                    return pw.TableRow(
+                      decoration: pw.BoxDecoration(
+                        color: i.isOdd ? lightBg : PdfColors.white,
+                      ),
+                      children: [
+                        _cell(
+                          a.month,
+                          bold: true,
+                          fontSize: 7.3,
+                          padding: tblPad,
+                        ),
+                        _cell(
+                          fmtRemotePair(ch.mwZoomTotalAvg, ch.mwZoomNativosAvg),
+                          fontSize: 7.3,
+                          padding: tblPad,
+                        ),
+                        _cell(
+                          fmtRemotePair(ch.weZoomTotalAvg, ch.weZoomNativosAvg),
+                          fontSize: 7.3,
+                          padding: tblPad,
+                        ),
+                        _cell(
+                          fmtRemotePair(
+                            ch.mwWhatsappTotalAvg,
+                            ch.mwWhatsappNativosAvg,
+                          ),
+                          fontSize: 7.3,
+                          padding: tblPad,
+                        ),
+                        _cell(
+                          fmtRemotePair(
+                            ch.weWhatsappTotalAvg,
+                            ch.weWhatsappNativosAvg,
+                          ),
+                          fontSize: 7.3,
+                          padding: tblPad,
+                        ),
+                        _cell(remCell, fontSize: 7.2, padding: tblPad),
+                      ],
+                    );
+                  }(),
+                pw.TableRow(
+                  decoration: pw.BoxDecoration(
+                    color: PdfColor.fromInt(0xFFE2E8F0),
+                  ),
+                  children: [
+                    _cell('MÉDIA', bold: true, fontSize: 7.2, padding: tblPad),
+                    _cell(
+                      fmtRemotePair(
+                        sc.avgZoomMidweekTotal,
+                        sc.avgZoomMidweekNativos,
+                      ),
+                      bold: true,
+                      fontSize: 7.2,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      fmtRemotePair(
+                        sc.avgZoomWeekendTotal,
+                        sc.avgZoomWeekendNativos,
+                      ),
+                      bold: true,
+                      fontSize: 7.2,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      fmtRemotePair(
+                        sc.avgWhatsappMidweekTotal,
+                        sc.avgWhatsappMidweekNativos,
+                      ),
+                      bold: true,
+                      fontSize: 7.2,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      fmtRemotePair(
+                        sc.avgWhatsappWeekendTotal,
+                        sc.avgWhatsappWeekendNativos,
+                      ),
+                      bold: true,
+                      fontSize: 7.2,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      sc.avgRemoteWeekendTotal != null
+                          ? '${fmtAttNum(sc.avgRemoteWeekendTotal)} (${fmtAttNum(sc.avgRemoteWeekendNativos)} Nat.)${sc.remoteWeekendSharePctOfS88 != null ? ' · ${sc.remoteWeekendSharePctOfS88!.round()}%' : ''}'
+                          : '—',
+                      bold: true,
+                      fontSize: 7.1,
+                      padding: tblPad,
+                    ),
+                  ],
+                ),
+              ],
+            ),
             pw.SizedBox(height: 10),
           ],
 
@@ -1419,30 +1669,86 @@ class HourglassPdfService {
                 color: navy,
               ),
             ),
+            pw.SizedBox(height: 2),
+            pw.Text(
+              'Obs.: "Horas + Créd." soma abono de horas apenas para avaliar o alvo anual e alertas (>60h/mês); créditos NÃO entram nos totais gerais S-1. '
+              '"Est. (Tot./Méd.)" mostra total de estudos / média mensal no Ano de Serviço (ex.: 73/24.3).',
+              style: pw.TextStyle(fontSize: 7.4, color: slate),
+            ),
             pw.SizedBox(height: 4),
             pw.Table(
               border: pw.TableBorder.all(color: border, width: 0.6),
+              columnWidths: const {
+                0: pw.FlexColumnWidth(1.65),
+                1: pw.FixedColumnWidth(36),
+                2: pw.FlexColumnWidth(1.15),
+                3: pw.FlexColumnWidth(0.78),
+                4: pw.FlexColumnWidth(0.75),
+                5: pw.FlexColumnWidth(0.88),
+                6: pw.FlexColumnWidth(0.98),
+              },
               children: [
                 pw.TableRow(
                   decoration: pw.BoxDecoration(color: navy),
                   children: [
-                    _cell('Pioneiro', bold: true, color: PdfColors.white),
-                    _cell('Meses', bold: true, color: PdfColors.white),
-                    _cell('Horas + Créd.', bold: true, color: PdfColors.white),
-                    _cell('Ritmo Esperado', bold: true, color: PdfColors.white),
-                    _cell('Saldo Ritmo', bold: true, color: PdfColors.white),
                     _cell(
-                      'Falta/mês (Meta)',
+                      'Pioneiro',
                       bold: true,
                       color: PdfColors.white,
+                      fontSize: 7.5,
+                      padding: tblPad,
                     ),
-                    _cell('Estudos', bold: true, color: PdfColors.white),
+                    _cell(
+                      'Meses',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.4,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      'Horas + Créd.',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.4,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      'Ritmo Esp.',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.4,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      'Saldo',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.4,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      'Falta/mês',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.4,
+                      padding: tblPad,
+                    ),
+                    _cell(
+                      'Est. (Tot./Méd.)',
+                      bold: true,
+                      color: PdfColors.white,
+                      fontSize: 7.4,
+                      padding: tblPad,
+                    ),
                   ],
                 ),
                 for (var i = 0; i < sc.pioneerPacing.length; i++)
                   () {
                     final p = sc.pioneerPacing[i];
                     final behind = p.varianceFromPace < -5;
+                    final hrsLabel = p.creditHours > 0
+                        ? '${p.loggedHours.toStringAsFixed(0)}+${p.creditHours.toStringAsFixed(0)}cr/${p.annualQuota.toStringAsFixed(0)}h'
+                        : '${p.totalHours.toStringAsFixed(0)}/${p.annualQuota.toStringAsFixed(0)}h';
                     return pw.TableRow(
                       decoration: pw.BoxDecoration(
                         color: i.isOdd ? lightBg : PdfColors.white,
@@ -1451,23 +1757,40 @@ class HourglassPdfService {
                         _cell(
                           '${p.publisher.fullName}${p.publisher.isSpecialPioneer ? ' (PE)' : ''}',
                           bold: true,
+                          fontSize: 7.5,
+                          padding: tblPad,
                         ),
-                        _cell('${p.monthsReported}'),
                         _cell(
-                          '${p.totalHours.toStringAsFixed(0)}/${p.annualQuota.toStringAsFixed(0)}h',
+                          '${p.monthsReported}',
+                          fontSize: 7.5,
+                          padding: tblPad,
                         ),
-                        _cell('${p.expectedPaceHours.toStringAsFixed(0)}h'),
+                        _cell(hrsLabel, fontSize: 7.4, padding: tblPad),
+                        _cell(
+                          '${p.expectedPaceHours.toStringAsFixed(0)}h',
+                          fontSize: 7.5,
+                          padding: tblPad,
+                        ),
                         _cell(
                           '${p.varianceFromPace >= 0 ? '+' : ''}${p.varianceFromPace.toStringAsFixed(0)}h',
                           bold: true,
                           color: behind ? crimson : teal,
+                          fontSize: 7.5,
+                          padding: tblPad,
                         ),
                         _cell(
                           p.remainingMonthsInSy > 0
                               ? '${p.requiredMonthlyHoursRemaining.toStringAsFixed(0)}h/mês'
                               : '${p.remainingAnnualHours.toStringAsFixed(0)}h',
+                          fontSize: 7.4,
+                          padding: tblPad,
                         ),
-                        _cell('${p.totalStudies}'),
+                        _cell(
+                          '${p.totalStudies}/${p.avgStudiesPerMonth.toStringAsFixed(1)}',
+                          bold: true,
+                          fontSize: 7.5,
+                          padding: tblPad,
+                        ),
                       ],
                     );
                   }(),
@@ -1647,6 +1970,169 @@ class HourglassPdfService {
                   }(),
               ],
             ),
+          ],
+
+          if (sc.cityAddressStats != null) ...[
+            pw.SizedBox(height: 10),
+            pw.Text(
+              '7B. ENDEREÇOS DA CIDADE — CENSO, BUSCA E CONTABILIDADE MENSAL',
+              style: pw.TextStyle(
+                fontSize: 9.5,
+                fontWeight: pw.FontWeight.bold,
+                color: navy,
+              ),
+            ),
+            pw.SizedBox(height: 3),
+            () {
+              final cs = sc.cityAddressStats!;
+              final rows = cs.monthlyRows.take(12).toList();
+              final cardHighlights = cs.topCityCards
+                  .where((c) => c.newInPeriodCount > 0)
+                  .take(6)
+                  .map((c) => '${c.territory.number} (+${c.newInPeriodCount})')
+                  .join(', ');
+              return pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Container(
+                    width: double.infinity,
+                    padding: const pw.EdgeInsets.all(8),
+                    decoration: pw.BoxDecoration(
+                      color: lightBg,
+                      border: pw.Border.all(color: border, width: 0.6),
+                      borderRadius: pw.BorderRadius.circular(4),
+                    ),
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(
+                          'Cidade: ${cs.cityTotalAddresses} endereços em ${cs.cityCardsCount} cartões (${cs.cityActiveAddresses} ativos · ${cs.cityDncAddresses} DNC · ${cs.cityGeoAddresses} com GPS)',
+                          style: pw.TextStyle(
+                            fontSize: 8.5,
+                            fontWeight: pw.FontWeight.bold,
+                            color: navy,
+                          ),
+                        ),
+                        pw.SizedBox(height: 2),
+                        pw.Text(
+                          'Novos cadastrados nos cartões da Cidade — no período: +${cs.cityNewInPeriodCount} · mês atual (${cs.currentMonthKey}): +${cs.cityNewCurrentMonthCount} · base prévia: ${cs.cityBaselineUnDatedCount}.',
+                          style: pw.TextStyle(
+                            fontSize: 8.1,
+                            fontWeight: pw.FontWeight.bold,
+                            color: teal,
+                          ),
+                        ),
+                        pw.SizedBox(height: 2),
+                        pw.Text(
+                          'Outras regiões/Comunidades: ${cs.otherRegionsTotalAddresses} endereços (+${cs.otherRegionsNewInPeriodCount} no período) · Total Congregação: ${cs.congregationTotalAddresses}.',
+                          style: pw.TextStyle(fontSize: 7.8, color: slate),
+                        ),
+                        if (cardHighlights.isNotEmpty) ...[
+                          pw.SizedBox(height: 2),
+                          pw.Text(
+                            'Cartões da Cidade com novos achados no período: $cardHighlights',
+                            style: const pw.TextStyle(fontSize: 7.8),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (rows.isNotEmpty) ...[
+                    pw.SizedBox(height: 5),
+                    pw.Table(
+                      border: pw.TableBorder.all(color: border, width: 0.6),
+                      columnWidths: const {
+                        0: pw.FixedColumnWidth(50),
+                        1: pw.FlexColumnWidth(1.0),
+                        2: pw.FlexColumnWidth(1.0),
+                        3: pw.FlexColumnWidth(1.0),
+                        4: pw.FlexColumnWidth(1.0),
+                      },
+                      children: [
+                        pw.TableRow(
+                          decoration: pw.BoxDecoration(color: slate),
+                          children: [
+                            _cell(
+                              'Mês',
+                              bold: true,
+                              color: PdfColors.white,
+                              fontSize: 7.4,
+                              padding: tblPad,
+                            ),
+                            _cell(
+                              'Novos Cidade',
+                              bold: true,
+                              color: PdfColors.white,
+                              fontSize: 7.4,
+                              padding: tblPad,
+                            ),
+                            _cell(
+                              'Novos Outras Reg.',
+                              bold: true,
+                              color: PdfColors.white,
+                              fontSize: 7.4,
+                              padding: tblPad,
+                            ),
+                            _cell(
+                              'Total Novos Mês',
+                              bold: true,
+                              color: PdfColors.white,
+                              fontSize: 7.4,
+                              padding: tblPad,
+                            ),
+                            _cell(
+                              'Acumulado Cidade',
+                              bold: true,
+                              color: PdfColors.white,
+                              fontSize: 7.4,
+                              padding: tblPad,
+                            ),
+                          ],
+                        ),
+                        for (var i = 0; i < rows.length; i++)
+                          pw.TableRow(
+                            decoration: pw.BoxDecoration(
+                              color: i.isOdd ? lightBg : PdfColors.white,
+                            ),
+                            children: [
+                              _cell(
+                                rows[i].month,
+                                bold: true,
+                                fontSize: 7.4,
+                                padding: tblPad,
+                              ),
+                              _cell(
+                                '+${rows[i].cityNewCount}',
+                                bold: rows[i].cityNewCount > 0,
+                                color: rows[i].cityNewCount > 0 ? teal : slate,
+                                fontSize: 7.4,
+                                padding: tblPad,
+                              ),
+                              _cell(
+                                '+${rows[i].otherNewCount}',
+                                fontSize: 7.4,
+                                padding: tblPad,
+                              ),
+                              _cell(
+                                '+${rows[i].totalNewCount}',
+                                bold: rows[i].totalNewCount > 0,
+                                fontSize: 7.4,
+                                padding: tblPad,
+                              ),
+                              _cell(
+                                '${rows[i].cityCumulativeTotal}',
+                                bold: true,
+                                fontSize: 7.4,
+                                padding: tblPad,
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              );
+            }(),
           ],
 
           // Bloco 8: Pastoreio & Pendências Imediatas (Apenas PR > 60h/mês + Territórios não trabalhados no período)

@@ -425,6 +425,9 @@ class _HourglassGeoJsonMapDialogState
         text: fallback?.longitude.toStringAsFixed(6) ?? '',
       );
       var isDnc = currentExisting?.dnc ?? false;
+      DateTime? addedDate = currentExisting == null
+          ? DateTime.now()
+          : currentExisting.addedAt;
       final selectedTags = <String>{...currentExisting?.tags ?? const []};
 
       var lookupStarted = false;
@@ -988,6 +991,40 @@ class _HourglassGeoJsonMapDialogState
                           ],
                         ),
                         const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                addedDate != null
+                                    ? 'Cadastro / Censo: ${addedDate!.day.toString().padLeft(2, '0')}/${addedDate!.month.toString().padLeft(2, '0')}/${addedDate!.year}'
+                                    : 'Cadastro / Censo: Base prévia (sem data)',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              icon: const Icon(Icons.event_outlined, size: 16),
+                              label: Text(
+                                addedDate != null
+                                    ? 'Alterar mês'
+                                    : 'Registrar mês',
+                              ),
+                              onPressed: () async {
+                                final picked = await showDatePicker(
+                                  context: dCtx,
+                                  initialDate: addedDate ?? DateTime.now(),
+                                  firstDate: DateTime(2015, 1, 1),
+                                  lastDate: DateTime(2040, 12, 31),
+                                );
+                                if (picked != null) {
+                                  setDState(() => addedDate = picked);
+                                }
+                              },
+                            ),
+                          ],
+                        ),
                         SwitchListTile.adaptive(
                           contentPadding: EdgeInsets.zero,
                           title: const Text('Não Bater (DNC)'),
@@ -1099,6 +1136,12 @@ class _HourglassGeoJsonMapDialogState
             HourglassTerritoryTag(name: t, category: 'addr'),
         ];
 
+        final nextRaw = addedDate != null
+            ? HourglassTerritoryAddress.stampAddedRaw(
+                currentExisting?.raw ?? const {},
+                addedDate!,
+              )
+            : (currentExisting?.raw ?? const <String, dynamic>{});
         final nextAddr = HourglassTerritoryAddress(
           id: currentExisting?.id ?? 0,
           territoryId: territory.id,
@@ -1124,7 +1167,7 @@ class _HourglassGeoJsonMapDialogState
           longitude: parsedLon,
           hideOnMap: currentExisting?.hideOnMap ?? false,
           tagObjects: tagObjs,
-          raw: currentExisting?.raw ?? const {},
+          raw: nextRaw,
         );
         await ref
             .read(hourglassRepositoryProvider)

@@ -541,6 +541,9 @@ class HourglassRepository {
         0,
         (prev, e) => e.id > prev ? e.id : prev,
       );
+      final stampedRaw = target.addedAt == null
+          ? HourglassTerritoryAddress.stampAddedRaw(address.raw, DateTime.now())
+          : address.raw;
       target = HourglassTerritoryAddress(
         id: maxId + 1,
         territoryId: address.territoryId,
@@ -562,7 +565,7 @@ class HourglassRepository {
         latitude: address.latitude,
         hideOnMap: address.hideOnMap,
         tagObjects: address.tagObjects,
-        raw: address.raw,
+        raw: stampedRaw,
       );
     }
     final list = List<HourglassTerritoryAddress>.from(ws.territoryAddresses);
@@ -592,6 +595,9 @@ class HourglassRepository {
     for (final a in addressesToSave) {
       if (a.id <= 0) {
         nextId++;
+        final stampedRaw = a.addedAt == null
+            ? HourglassTerritoryAddress.stampAddedRaw(a.raw, DateTime.now())
+            : a.raw;
         final created = HourglassTerritoryAddress(
           id: nextId,
           territoryId: a.territoryId,
@@ -613,7 +619,7 @@ class HourglassRepository {
           latitude: a.latitude,
           hideOnMap: a.hideOnMap,
           tagObjects: a.tagObjects,
-          raw: a.raw,
+          raw: stampedRaw,
         );
         byId[created.id] = created;
       } else {

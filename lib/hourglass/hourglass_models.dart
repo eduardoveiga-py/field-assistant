@@ -540,8 +540,11 @@ class HourglassFsGroup {
   }
 }
 
-/// Detalhamento de participação na assistência (Nativos, Zoom, WhatsApp) por reunião (MS / FS).
+/// Detalhamento de participação na assistência (Nativos, Zoom, WhatsApp) por reunião (MS / FS),
+/// suportando tanto totais mensais quanto lançamento semanal (`S1..S5`) idêntico ao S-88.
 class HourglassAttendanceChannels {
+  static const List<int?> _emptyWeeks = [null, null, null, null, null];
+
   final int? mwNativos;
   final int? weNativos;
   final int? mwZoomTotal;
@@ -552,6 +555,17 @@ class HourglassAttendanceChannels {
   final int? weWhatsappTotal;
   final int? mwWhatsappNativos;
   final int? weWhatsappNativos;
+
+  final List<int?> mwNativosWeeks;
+  final List<int?> weNativosWeeks;
+  final List<int?> mwZoomTotalWeeks;
+  final List<int?> weZoomTotalWeeks;
+  final List<int?> mwZoomNativosWeeks;
+  final List<int?> weZoomNativosWeeks;
+  final List<int?> mwWhatsappTotalWeeks;
+  final List<int?> weWhatsappTotalWeeks;
+  final List<int?> mwWhatsappNativosWeeks;
+  final List<int?> weWhatsappNativosWeeks;
 
   const HourglassAttendanceChannels({
     this.mwNativos,
@@ -564,48 +578,250 @@ class HourglassAttendanceChannels {
     this.weWhatsappTotal,
     this.mwWhatsappNativos,
     this.weWhatsappNativos,
+    this.mwNativosWeeks = _emptyWeeks,
+    this.weNativosWeeks = _emptyWeeks,
+    this.mwZoomTotalWeeks = _emptyWeeks,
+    this.weZoomTotalWeeks = _emptyWeeks,
+    this.mwZoomNativosWeeks = _emptyWeeks,
+    this.weZoomNativosWeeks = _emptyWeeks,
+    this.mwWhatsappTotalWeeks = _emptyWeeks,
+    this.weWhatsappTotalWeeks = _emptyWeeks,
+    this.mwWhatsappNativosWeeks = _emptyWeeks,
+    this.weWhatsappNativosWeeks = _emptyWeeks,
   });
 
-  bool get hasAnyData =>
-      mwNativos != null ||
-      weNativos != null ||
-      mwZoomTotal != null ||
-      weZoomTotal != null ||
-      mwZoomNativos != null ||
-      weZoomNativos != null ||
-      mwWhatsappTotal != null ||
-      weWhatsappTotal != null ||
-      mwWhatsappNativos != null ||
-      weWhatsappNativos != null;
+  static List<int?> normalizeNonNegWeeks(List<int?>? src) => [
+    for (var i = 0; i < 5; i++)
+      (src != null && i < src.length && src[i] != null && src[i]! >= 0)
+          ? src[i]
+          : null,
+  ];
+
+  static double? _avgFrom(List<int?> weeks, int? scalarFallback) {
+    final vals = weeks.whereType<int>().where((v) => v >= 0).toList();
+    if (vals.isNotEmpty) {
+      return vals.fold<int>(0, (s, v) => s + v) / vals.length;
+    }
+    return scalarFallback?.toDouble();
+  }
+
+  static int? _roundedFrom(List<int?> weeks, int? scalarFallback) {
+    final a = _avgFrom(weeks, scalarFallback);
+    return a?.round();
+  }
+
+  static List<int?> _parseWeeks(dynamic raw) {
+    if (raw is! List) return _emptyWeeks;
+    return [
+      for (var i = 0; i < 5; i++)
+        (i < raw.length)
+            ? () {
+                final v = _hgParseNullableInt(raw[i]);
+                return (v != null && v >= 0) ? v : null;
+              }()
+            : null,
+    ];
+  }
+
+  static double? _sumNullable(double? a, double? b) {
+    if (a == null && b == null) return null;
+    return (a ?? 0.0) + (b ?? 0.0);
+  }
+
+  factory HourglassAttendanceChannels.fromWeekly({
+    List<int?>? mwNativosWeeks,
+    List<int?>? weNativosWeeks,
+    List<int?>? mwZoomTotalWeeks,
+    List<int?>? weZoomTotalWeeks,
+    List<int?>? mwZoomNativosWeeks,
+    List<int?>? weZoomNativosWeeks,
+    List<int?>? mwWhatsappTotalWeeks,
+    List<int?>? weWhatsappTotalWeeks,
+    List<int?>? mwWhatsappNativosWeeks,
+    List<int?>? weWhatsappNativosWeeks,
+    int? mwNativosFallback,
+    int? weNativosFallback,
+    int? mwZoomTotalFallback,
+    int? weZoomTotalFallback,
+    int? mwZoomNativosFallback,
+    int? weZoomNativosFallback,
+    int? mwWhatsappTotalFallback,
+    int? weWhatsappTotalFallback,
+    int? mwWhatsappNativosFallback,
+    int? weWhatsappNativosFallback,
+  }) {
+    final nMwNat = normalizeNonNegWeeks(mwNativosWeeks);
+    final nWeNat = normalizeNonNegWeeks(weNativosWeeks);
+    final nMwZoomTot = normalizeNonNegWeeks(mwZoomTotalWeeks);
+    final nWeZoomTot = normalizeNonNegWeeks(weZoomTotalWeeks);
+    final nMwZoomNat = normalizeNonNegWeeks(mwZoomNativosWeeks);
+    final nWeZoomNat = normalizeNonNegWeeks(weZoomNativosWeeks);
+    final nMwWaTot = normalizeNonNegWeeks(mwWhatsappTotalWeeks);
+    final nWeWaTot = normalizeNonNegWeeks(weWhatsappTotalWeeks);
+    final nMwWaNat = normalizeNonNegWeeks(mwWhatsappNativosWeeks);
+    final nWeWaNat = normalizeNonNegWeeks(weWhatsappNativosWeeks);
+    return HourglassAttendanceChannels(
+      mwNativosWeeks: nMwNat,
+      weNativosWeeks: nWeNat,
+      mwZoomTotalWeeks: nMwZoomTot,
+      weZoomTotalWeeks: nWeZoomTot,
+      mwZoomNativosWeeks: nMwZoomNat,
+      weZoomNativosWeeks: nWeZoomNat,
+      mwWhatsappTotalWeeks: nMwWaTot,
+      weWhatsappTotalWeeks: nWeWaTot,
+      mwWhatsappNativosWeeks: nMwWaNat,
+      weWhatsappNativosWeeks: nWeWaNat,
+      mwNativos: _roundedFrom(nMwNat, mwNativosFallback),
+      weNativos: _roundedFrom(nWeNat, weNativosFallback),
+      mwZoomTotal: _roundedFrom(nMwZoomTot, mwZoomTotalFallback),
+      weZoomTotal: _roundedFrom(nWeZoomTot, weZoomTotalFallback),
+      mwZoomNativos: _roundedFrom(nMwZoomNat, mwZoomNativosFallback),
+      weZoomNativos: _roundedFrom(nWeZoomNat, weZoomNativosFallback),
+      mwWhatsappTotal: _roundedFrom(nMwWaTot, mwWhatsappTotalFallback),
+      weWhatsappTotal: _roundedFrom(nWeWaTot, weWhatsappTotalFallback),
+      mwWhatsappNativos: _roundedFrom(nMwWaNat, mwWhatsappNativosFallback),
+      weWhatsappNativos: _roundedFrom(nWeWaNat, weWhatsappNativosFallback),
+    );
+  }
+
+  double? get mwNativosAvg => _avgFrom(mwNativosWeeks, mwNativos);
+  double? get weNativosAvg => _avgFrom(weNativosWeeks, weNativos);
+  double? get mwZoomTotalAvg => _avgFrom(mwZoomTotalWeeks, mwZoomTotal);
+  double? get weZoomTotalAvg => _avgFrom(weZoomTotalWeeks, weZoomTotal);
+  double? get mwZoomNativosAvg => _avgFrom(mwZoomNativosWeeks, mwZoomNativos);
+  double? get weZoomNativosAvg => _avgFrom(weZoomNativosWeeks, weZoomNativos);
+  double? get mwWhatsappTotalAvg =>
+      _avgFrom(mwWhatsappTotalWeeks, mwWhatsappTotal);
+  double? get weWhatsappTotalAvg =>
+      _avgFrom(weWhatsappTotalWeeks, weWhatsappTotal);
+  double? get mwWhatsappNativosAvg =>
+      _avgFrom(mwWhatsappNativosWeeks, mwWhatsappNativos);
+  double? get weWhatsappNativosAvg =>
+      _avgFrom(weWhatsappNativosWeeks, weWhatsappNativos);
+
+  double? get mwRemoteTotalAvg =>
+      _sumNullable(mwZoomTotalAvg, mwWhatsappTotalAvg);
+  double? get weRemoteTotalAvg =>
+      _sumNullable(weZoomTotalAvg, weWhatsappTotalAvg);
+  double? get mwRemoteNativosAvg =>
+      _sumNullable(mwZoomNativosAvg, mwWhatsappNativosAvg);
+  double? get weRemoteNativosAvg =>
+      _sumNullable(weZoomNativosAvg, weWhatsappNativosAvg);
+
+  bool get hasNativosData => mwNativosAvg != null || weNativosAvg != null;
+  bool get hasZoomData =>
+      mwZoomTotalAvg != null ||
+      weZoomTotalAvg != null ||
+      mwZoomNativosAvg != null ||
+      weZoomNativosAvg != null;
+  bool get hasWhatsappData =>
+      mwWhatsappTotalAvg != null ||
+      weWhatsappTotalAvg != null ||
+      mwWhatsappNativosAvg != null ||
+      weWhatsappNativosAvg != null;
+
+  bool get hasAnyData => hasNativosData || hasZoomData || hasWhatsappData;
 
   factory HourglassAttendanceChannels.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const HourglassAttendanceChannels();
+    final mwNatW = _parseWeeks(json['mwNativosW']);
+    final weNatW = _parseWeeks(json['weNativosW']);
+    final mwZoomTotW = _parseWeeks(json['mwZoomTotalW']);
+    final weZoomTotW = _parseWeeks(json['weZoomTotalW']);
+    final mwZoomNatW = _parseWeeks(json['mwZoomNativosW']);
+    final weZoomNatW = _parseWeeks(json['weZoomNativosW']);
+    final mwWaTotW = _parseWeeks(json['mwWhatsappTotalW']);
+    final weWaTotW = _parseWeeks(json['weWhatsappTotalW']);
+    final mwWaNatW = _parseWeeks(json['mwWhatsappNativosW']);
+    final weWaNatW = _parseWeeks(json['weWhatsappNativosW']);
+
     return HourglassAttendanceChannels(
-      mwNativos: _hgParseNullableInt(json['mwNativos']),
-      weNativos: _hgParseNullableInt(json['weNativos']),
-      mwZoomTotal: _hgParseNullableInt(json['mwZoomTotal']),
-      weZoomTotal: _hgParseNullableInt(json['weZoomTotal']),
-      mwZoomNativos: _hgParseNullableInt(json['mwZoomNativos']),
-      weZoomNativos: _hgParseNullableInt(json['weZoomNativos']),
-      mwWhatsappTotal: _hgParseNullableInt(json['mwWhatsappTotal']),
-      weWhatsappTotal: _hgParseNullableInt(json['weWhatsappTotal']),
-      mwWhatsappNativos: _hgParseNullableInt(json['mwWhatsappNativos']),
-      weWhatsappNativos: _hgParseNullableInt(json['weWhatsappNativos']),
+      mwNativosWeeks: mwNatW,
+      weNativosWeeks: weNatW,
+      mwZoomTotalWeeks: mwZoomTotW,
+      weZoomTotalWeeks: weZoomTotW,
+      mwZoomNativosWeeks: mwZoomNatW,
+      weZoomNativosWeeks: weZoomNatW,
+      mwWhatsappTotalWeeks: mwWaTotW,
+      weWhatsappTotalWeeks: weWaTotW,
+      mwWhatsappNativosWeeks: mwWaNatW,
+      weWhatsappNativosWeeks: weWaNatW,
+      mwNativos: _roundedFrom(mwNatW, _hgParseNullableInt(json['mwNativos'])),
+      weNativos: _roundedFrom(weNatW, _hgParseNullableInt(json['weNativos'])),
+      mwZoomTotal: _roundedFrom(
+        mwZoomTotW,
+        _hgParseNullableInt(json['mwZoomTotal']),
+      ),
+      weZoomTotal: _roundedFrom(
+        weZoomTotW,
+        _hgParseNullableInt(json['weZoomTotal']),
+      ),
+      mwZoomNativos: _roundedFrom(
+        mwZoomNatW,
+        _hgParseNullableInt(json['mwZoomNativos']),
+      ),
+      weZoomNativos: _roundedFrom(
+        weZoomNatW,
+        _hgParseNullableInt(json['weZoomNativos']),
+      ),
+      mwWhatsappTotal: _roundedFrom(
+        mwWaTotW,
+        _hgParseNullableInt(json['mwWhatsappTotal']),
+      ),
+      weWhatsappTotal: _roundedFrom(
+        weWaTotW,
+        _hgParseNullableInt(json['weWhatsappTotal']),
+      ),
+      mwWhatsappNativos: _roundedFrom(
+        mwWaNatW,
+        _hgParseNullableInt(json['mwWhatsappNativos']),
+      ),
+      weWhatsappNativos: _roundedFrom(
+        weWaNatW,
+        _hgParseNullableInt(json['weWhatsappNativos']),
+      ),
     );
   }
 
   Map<String, dynamic> toJson() {
     final out = <String, dynamic>{};
-    if (mwNativos != null) out['mwNativos'] = mwNativos;
-    if (weNativos != null) out['weNativos'] = weNativos;
-    if (mwZoomTotal != null) out['mwZoomTotal'] = mwZoomTotal;
-    if (weZoomTotal != null) out['weZoomTotal'] = weZoomTotal;
-    if (mwZoomNativos != null) out['mwZoomNativos'] = mwZoomNativos;
-    if (weZoomNativos != null) out['weZoomNativos'] = weZoomNativos;
-    if (mwWhatsappTotal != null) out['mwWhatsappTotal'] = mwWhatsappTotal;
-    if (weWhatsappTotal != null) out['weWhatsappTotal'] = weWhatsappTotal;
-    if (mwWhatsappNativos != null) out['mwWhatsappNativos'] = mwWhatsappNativos;
-    if (weWhatsappNativos != null) out['weWhatsappNativos'] = weWhatsappNativos;
+    void put(String scalarKey, String weeksKey, int? scalar, List<int?> weeks) {
+      final hasW = weeks.any((e) => e != null);
+      final resolved = hasW ? _roundedFrom(weeks, scalar) : scalar;
+      if (resolved != null) out[scalarKey] = resolved;
+      if (hasW) out[weeksKey] = weeks;
+    }
+
+    put('mwNativos', 'mwNativosW', mwNativos, mwNativosWeeks);
+    put('weNativos', 'weNativosW', weNativos, weNativosWeeks);
+    put('mwZoomTotal', 'mwZoomTotalW', mwZoomTotal, mwZoomTotalWeeks);
+    put('weZoomTotal', 'weZoomTotalW', weZoomTotal, weZoomTotalWeeks);
+    put('mwZoomNativos', 'mwZoomNativosW', mwZoomNativos, mwZoomNativosWeeks);
+    put('weZoomNativos', 'weZoomNativosW', weZoomNativos, weZoomNativosWeeks);
+    put(
+      'mwWhatsappTotal',
+      'mwWhatsappTotalW',
+      mwWhatsappTotal,
+      mwWhatsappTotalWeeks,
+    );
+    put(
+      'weWhatsappTotal',
+      'weWhatsappTotalW',
+      weWhatsappTotal,
+      weWhatsappTotalWeeks,
+    );
+    put(
+      'mwWhatsappNativos',
+      'mwWhatsappNativosW',
+      mwWhatsappNativos,
+      mwWhatsappNativosWeeks,
+    );
+    put(
+      'weWhatsappNativos',
+      'weWhatsappNativosW',
+      weWhatsappNativos,
+      weWhatsappNativosWeeks,
+    );
     return out;
   }
 }
@@ -2078,6 +2294,51 @@ class HourglassTerritoryAddress {
     if (nm.isNotEmpty) return nm;
     return 'Endereço #$id';
   }
+
+  bool get hasValidCoordinates =>
+      latitude != null &&
+      longitude != null &&
+      (latitude != 0 || longitude != 0) &&
+      latitude!.abs() <= 90 &&
+      longitude!.abs() <= 180;
+
+  /// Data de cadastro/descoberta no censo (quando registrado diretamente no app ou com `createdAt`).
+  DateTime? get addedAt {
+    final cand =
+        raw['fa_added_at'] ??
+        raw['createdAt'] ??
+        raw['created_at'] ??
+        raw['addedAt'];
+    if (cand == null) return null;
+    final parsed = DateTime.tryParse(cand.toString().trim());
+    if (parsed != null) return parsed;
+    final monthOnly = raw['fa_added_month']?.toString().trim() ?? '';
+    final m = RegExp(r'^(\d{4})-(\d{2})$').firstMatch(monthOnly);
+    if (m != null) {
+      return DateTime(int.parse(m.group(1)!), int.parse(m.group(2)!), 1);
+    }
+    return null;
+  }
+
+  /// Mês (`YYYY-MM`) do cadastro do novo endereço no censo/cartão, ou null para base importada prévia.
+  String? get addedMonthKey {
+    final explicit = raw['fa_added_month']?.toString().trim() ?? '';
+    if (RegExp(r'^\d{4}-\d{2}$').hasMatch(explicit)) return explicit;
+    final dt = addedAt;
+    if (dt == null) return null;
+    return '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
+  }
+
+  static Map<String, dynamic> stampAddedRaw(
+    Map<String, dynamic> src,
+    DateTime when,
+  ) {
+    final out = Map<String, dynamic>.from(src);
+    out['fa_added_at'] = when.toIso8601String();
+    out['fa_added_month'] =
+        '${when.year}-${when.month.toString().padLeft(2, '0')}';
+    return out;
+  }
 }
 
 class HourglassTerritoryHealth {
@@ -2155,6 +2416,8 @@ class HourglassPioneerPacing {
       : remainingAnnualHours;
   double get progressRatio =>
       annualQuota <= 0 ? 0.0 : (totalHours / annualQuota).clamp(0.0, 1.5);
+  double get avgStudiesPerMonth =>
+      monthsReported > 0 ? totalStudies / monthsReported : 0.0;
 }
 
 class HourglassRegionClosingSummary {
@@ -2446,11 +2709,83 @@ class HourglassGroupHealthSummary {
   });
 }
 
+class HourglassCityCensusMonthRow {
+  final String month;
+  final int cityNewCount;
+  final int otherNewCount;
+  final int cityCumulativeTotal;
+
+  const HourglassCityCensusMonthRow({
+    required this.month,
+    required this.cityNewCount,
+    required this.otherNewCount,
+    required this.cityCumulativeTotal,
+  });
+
+  int get totalNewCount => cityNewCount + otherNewCount;
+}
+
+class HourglassCityCardCensusSummary {
+  final HourglassTerritory territory;
+  final int totalAddresses;
+  final int activeAddresses;
+  final int dncAddresses;
+  final int newInPeriodCount;
+
+  const HourglassCityCardCensusSummary({
+    required this.territory,
+    required this.totalAddresses,
+    required this.activeAddresses,
+    required this.dncAddresses,
+    required this.newInPeriodCount,
+  });
+}
+
+class HourglassCityCensusStats {
+  final int cityCardsCount;
+  final int cityTotalAddresses;
+  final int cityActiveAddresses;
+  final int cityDncAddresses;
+  final int cityGeoAddresses;
+  final int cityBaselineUnDatedCount;
+  final int cityNewInPeriodCount;
+  final int cityNewCurrentMonthCount;
+  final int otherRegionsTotalAddresses;
+  final int otherRegionsNewInPeriodCount;
+  final int congregationTotalAddresses;
+  final int congregationNewInPeriodCount;
+  final int congregationNewCurrentMonthCount;
+  final String currentMonthKey;
+  final List<HourglassCityCensusMonthRow> monthlyRows;
+  final List<HourglassCityCardCensusSummary> topCityCards;
+
+  const HourglassCityCensusStats({
+    required this.cityCardsCount,
+    required this.cityTotalAddresses,
+    required this.cityActiveAddresses,
+    required this.cityDncAddresses,
+    required this.cityGeoAddresses,
+    required this.cityBaselineUnDatedCount,
+    required this.cityNewInPeriodCount,
+    required this.cityNewCurrentMonthCount,
+    required this.otherRegionsTotalAddresses,
+    required this.otherRegionsNewInPeriodCount,
+    required this.congregationTotalAddresses,
+    required this.congregationNewInPeriodCount,
+    required this.congregationNewCurrentMonthCount,
+    required this.currentMonthKey,
+    this.monthlyRows = const [],
+    this.topCityCards = const [],
+  });
+}
+
 class HourglassCircuitOverseerSummary {
   final int monthsWindow;
   final String periodLabel;
   final String? startMonthKey;
   final String? endMonthKey;
+  final DateTime? startDate;
+  final DateTime? endDate;
   final DateTime generatedAt;
   final int totalRosterCount;
   final int activePublishersCount;
@@ -2479,6 +2814,7 @@ class HourglassCircuitOverseerSummary {
   final List<HourglassPioneerPacing> pioneerPacing;
   final List<HourglassGroupHealthSummary> groupSummaries;
   final HourglassTerritoryPeriodStats territoryStats;
+  final HourglassCityCensusStats? cityAddressStats;
   final List<HourglassRegionClosingSummary> regionClosingSummaries;
   final List<HourglassFieldAlert> alerts;
 
@@ -2487,6 +2823,8 @@ class HourglassCircuitOverseerSummary {
     required this.periodLabel,
     this.startMonthKey,
     this.endMonthKey,
+    this.startDate,
+    this.endDate,
     required this.generatedAt,
     required this.totalRosterCount,
     required this.activePublishersCount,
@@ -2515,9 +2853,88 @@ class HourglassCircuitOverseerSummary {
     this.pioneerPacing = const [],
     this.groupSummaries = const [],
     required this.territoryStats,
+    this.cityAddressStats,
     this.regionClosingSummaries = const [],
     this.alerts = const [],
   });
+
+  static double? _avgNums(Iterable<double?> vals) {
+    final nonNull = vals.whereType<double>().toList();
+    if (nonNull.isEmpty) return null;
+    return nonNull.reduce((a, b) => a + b) / nonNull.length;
+  }
+
+  double? get avgMidweekAttendance => _avgNums([
+    for (final a in recentAttendance)
+      if (a.mwAvg > 0) a.mwAvg,
+  ]);
+
+  double? get avgWeekendAttendance => _avgNums([
+    for (final a in recentAttendance)
+      if (a.weAvg > 0) a.weAvg,
+  ]);
+
+  double? get avgNativeMidweekAttendance =>
+      _avgNums(recentAttendance.map((a) => a.channels.mwNativosAvg));
+
+  double? get avgNativeWeekendAttendance =>
+      _avgNums(recentAttendance.map((a) => a.channels.weNativosAvg));
+
+  double? get nativeMidweekPctOfRegistered =>
+      (avgNativeMidweekAttendance != null && nativeTotalCount > 0)
+      ? (avgNativeMidweekAttendance! / nativeTotalCount) * 100.0
+      : null;
+
+  double? get nativeWeekendPctOfRegistered =>
+      (avgNativeWeekendAttendance != null && nativeTotalCount > 0)
+      ? (avgNativeWeekendAttendance! / nativeTotalCount) * 100.0
+      : null;
+
+  double? get avgZoomMidweekTotal =>
+      _avgNums(recentAttendance.map((a) => a.channels.mwZoomTotalAvg));
+  double? get avgZoomMidweekNativos =>
+      _avgNums(recentAttendance.map((a) => a.channels.mwZoomNativosAvg));
+  double? get avgZoomWeekendTotal =>
+      _avgNums(recentAttendance.map((a) => a.channels.weZoomTotalAvg));
+  double? get avgZoomWeekendNativos =>
+      _avgNums(recentAttendance.map((a) => a.channels.weZoomNativosAvg));
+
+  double? get avgWhatsappMidweekTotal =>
+      _avgNums(recentAttendance.map((a) => a.channels.mwWhatsappTotalAvg));
+  double? get avgWhatsappMidweekNativos =>
+      _avgNums(recentAttendance.map((a) => a.channels.mwWhatsappNativosAvg));
+  double? get avgWhatsappWeekendTotal =>
+      _avgNums(recentAttendance.map((a) => a.channels.weWhatsappTotalAvg));
+  double? get avgWhatsappWeekendNativos =>
+      _avgNums(recentAttendance.map((a) => a.channels.weWhatsappNativosAvg));
+
+  double? get avgRemoteWeekendTotal =>
+      _avgNums(recentAttendance.map((a) => a.channels.weRemoteTotalAvg));
+  double? get avgRemoteWeekendNativos =>
+      _avgNums(recentAttendance.map((a) => a.channels.weRemoteNativosAvg));
+
+  double? get remoteWeekendSharePctOfS88 {
+    final ratios = <double>[
+      for (final a in recentAttendance)
+        if (a.weAvg > 0 && a.channels.weRemoteTotalAvg != null)
+          (a.channels.weRemoteTotalAvg! / a.weAvg) * 100.0,
+    ];
+    return ratios.isEmpty
+        ? null
+        : ratios.reduce((a, b) => a + b) / ratios.length;
+  }
+
+  double? get midweekToWeekendRetentionPct =>
+      (avgMidweekAttendance != null &&
+          avgWeekendAttendance != null &&
+          avgWeekendAttendance! > 0)
+      ? (avgMidweekAttendance! / avgWeekendAttendance!) * 100.0
+      : null;
+
+  double? get estimatedNonPublisherWeekendVisitors =>
+      (avgWeekendAttendance != null && activePublishersCount > 0)
+      ? avgWeekendAttendance! - activePublishersCount
+      : null;
 }
 
 enum HourglassFieldAlertSeverity { urgent, attention, info }
@@ -4329,6 +4746,8 @@ class HourglassWorkspace {
     int monthsWindow = 6,
     String? startMonthKey,
     String? endMonthKey,
+    DateTime? startDate,
+    DateTime? endDate,
     DateTime? now,
   }) {
     final refNow = now ?? DateTime.now();
@@ -4336,13 +4755,31 @@ class HourglassWorkspace {
     final validAtt = primaryAttendanceRows;
     final allMonths = availableMonthKeys;
 
+    String? dateToYm(DateTime? d) =>
+        d == null ? null : '${d.year}-${d.month.toString().padLeft(2, '0')}';
+
+    var normStartDt = startDate != null
+        ? DateTime(startDate.year, startDate.month, startDate.day)
+        : null;
+    var normEndDt = endDate != null
+        ? DateTime(endDate.year, endDate.month, endDate.day)
+        : null;
+    if (normStartDt != null &&
+        normEndDt != null &&
+        normStartDt.isAfter(normEndDt)) {
+      final tmp = normStartDt;
+      normStartDt = normEndDt;
+      normEndDt = tmp;
+    }
+
     String? effEnd = (endMonthKey != null && endMonthKey.trim().isNotEmpty)
         ? endMonthKey.trim()
-        : (allMonths.isNotEmpty ? allMonths.last : null);
+        : (dateToYm(normEndDt) ??
+              (allMonths.isNotEmpty ? allMonths.last : null));
     String? effStart =
         (startMonthKey != null && startMonthKey.trim().isNotEmpty)
         ? startMonthKey.trim()
-        : null;
+        : dateToYm(normStartDt);
 
     if (effStart == null && effEnd != null && allMonths.isNotEmpty) {
       final endAnchor = effEnd;
@@ -4436,15 +4873,21 @@ class HourglassWorkspace {
         ? availSy.first
         : (refNow.month >= 9 ? refNow.year + 1 : refNow.year);
 
-    final startDt = effStart != null
-        ? _parseMonthStart(effStart)
-        : DateTime(refNow.year, refNow.month - monthsWindow + 1, 1);
+    final startDt =
+        normStartDt ??
+        (effStart != null
+            ? _parseMonthStart(effStart)
+            : DateTime(refNow.year, refNow.month - monthsWindow + 1, 1));
     final endStartDt = effEnd != null
         ? _parseMonthStart(effEnd)
-        : DateTime(refNow.year, refNow.month, 1);
-    final endDt = endStartDt != null
-        ? DateTime(endStartDt.year, endStartDt.month + 1, 0)
-        : refNow;
+        : (normEndDt != null
+              ? DateTime(normEndDt.year, normEndDt.month, 1)
+              : DateTime(refNow.year, refNow.month, 1));
+    final endDt =
+        normEndDt ??
+        (endStartDt != null
+            ? DateTime(endStartDt.year, endStartDt.month + 1, 0)
+            : refNow);
 
     final activeTerritories = territories.where((t) => !t.disabled).toList();
     final recsByTid = <int, List<HourglassTerritoryRecord>>{};
@@ -4477,17 +4920,23 @@ class HourglassWorkspace {
                 1,
           )
         : monthsWindow;
-    final periodLabel = (effStart != null && effEnd != null)
-        ? '${effStart.split('-').reversed.join('/')} a ${effEnd.split('-').reversed.join('/')} (${effMonthsCount}m)'
-        : (spanKeys.isEmpty
-              ? 'Últimos $monthsWindow meses'
-              : _formatSpanLabel(spanKeys));
+    String dmy(DateTime d) =>
+        '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+    final periodLabel = (normStartDt != null && normEndDt != null)
+        ? '${dmy(normStartDt)} a ${dmy(normEndDt)} (${effMonthsCount}m)'
+        : ((effStart != null && effEnd != null)
+              ? '${effStart.split('-').reversed.join('/')} a ${effEnd.split('-').reversed.join('/')} (${effMonthsCount}m)'
+              : (spanKeys.isEmpty
+                    ? 'Últimos $monthsWindow meses'
+                    : _formatSpanLabel(spanKeys)));
 
     return HourglassCircuitOverseerSummary(
       monthsWindow: effMonthsCount,
       periodLabel: periodLabel,
       startMonthKey: effStart,
       endMonthKey: effEnd,
+      startDate: normStartDt,
+      endDate: normEndDt,
       generatedAt: refNow,
       totalRosterCount: publishers.length,
       activePublishersCount: activePubs.length,
@@ -4524,8 +4973,187 @@ class HourglassWorkspace {
       ),
       groupSummaries: buildGroupHealthSummaries(),
       territoryStats: buildTerritoryPeriodStats(now: refNow),
+      cityAddressStats: buildCityAddressCensusStats(
+        startMonthKey: effStart,
+        endMonthKey: effEnd,
+        startDate: normStartDt,
+        endDate: normEndDt,
+        now: refNow,
+      ),
       regionClosingSummaries: buildRegionCoverageSummaries(now: refNow),
       alerts: buildFieldPastoralAlerts(now: refNow),
+    );
+  }
+
+  /// Identifica se o território faz parte da região urbana `Cidade`.
+  static bool isCityTerritory(HourglassTerritory t) {
+    if (t.hasTag('Cidade')) return true;
+    final locLower = t.locality.trim().toLowerCase();
+    return t.tags.isEmpty && locLower.contains('cidade');
+  }
+
+  /// Contabilidade e evolução mensal dos endereços da Cidade (censo & busca diretamente nos cartões).
+  HourglassCityCensusStats buildCityAddressCensusStats({
+    String? startMonthKey,
+    String? endMonthKey,
+    DateTime? startDate,
+    DateTime? endDate,
+    DateTime? now,
+  }) {
+    final refNow = now ?? DateTime.now();
+    final curYm = '${refNow.year}-${refNow.month.toString().padLeft(2, '0')}';
+    final normStart = startDate != null
+        ? DateTime(startDate.year, startDate.month, startDate.day)
+        : null;
+    final normEnd = endDate != null
+        ? DateTime(endDate.year, endDate.month, endDate.day)
+        : null;
+
+    final terrById = <int, HourglassTerritory>{
+      for (final t in territories) t.id: t,
+    };
+    final activeCityTerrs = territories
+        .where((t) => !t.disabled && isCityTerritory(t))
+        .toList();
+
+    bool isInSelectedPeriod(HourglassTerritoryAddress a) {
+      final dt = a.addedAt;
+      final ym = a.addedMonthKey;
+      if (ym == null && dt == null) return false;
+      if (normStart != null && normEnd != null && dt != null) {
+        final d = DateTime(dt.year, dt.month, dt.day);
+        return !d.isBefore(normStart) && !d.isAfter(normEnd);
+      }
+      if (ym != null && startMonthKey != null && endMonthKey != null) {
+        return ym.compareTo(startMonthKey) >= 0 &&
+            ym.compareTo(endMonthKey) <= 0;
+      }
+      return false;
+    }
+
+    var cityTot = 0;
+    var cityAct = 0;
+    var cityDnc = 0;
+    var cityGeo = 0;
+    var cityUndated = 0;
+    var cityNewPeriod = 0;
+    var cityNewCur = 0;
+
+    var otherTot = 0;
+    var otherNewPeriod = 0;
+    var congNewPeriod = 0;
+    var congNewCur = 0;
+
+    final cityByMonth = <String, int>{};
+    final otherByMonth = <String, int>{};
+    final cityNewByTid = <int, int>{};
+    final cityTotByTid = <int, int>{};
+    final cityDncByTid = <int, int>{};
+
+    for (final a in territoryAddresses) {
+      final t = terrById[a.territoryId];
+      if (t != null && t.disabled) continue;
+      final inCity = t != null && isCityTerritory(t);
+      final ym = a.addedMonthKey;
+      final inPeriod = isInSelectedPeriod(a);
+      final inCur = ym == curYm;
+
+      if (inPeriod) congNewPeriod++;
+      if (inCur) congNewCur++;
+
+      if (inCity) {
+        cityTot++;
+        if (a.dnc) {
+          cityDnc++;
+        } else {
+          cityAct++;
+        }
+        if (a.hasValidCoordinates) cityGeo++;
+        if (ym == null) {
+          cityUndated++;
+        } else {
+          cityByMonth[ym] = (cityByMonth[ym] ?? 0) + 1;
+        }
+        if (inPeriod) {
+          cityNewPeriod++;
+          cityNewByTid[a.territoryId] = (cityNewByTid[a.territoryId] ?? 0) + 1;
+        }
+        if (inCur) cityNewCur++;
+        cityTotByTid[a.territoryId] = (cityTotByTid[a.territoryId] ?? 0) + 1;
+        if (a.dnc) {
+          cityDncByTid[a.territoryId] = (cityDncByTid[a.territoryId] ?? 0) + 1;
+        }
+      } else {
+        otherTot++;
+        if (ym != null) {
+          otherByMonth[ym] = (otherByMonth[ym] ?? 0) + 1;
+        }
+        if (inPeriod) otherNewPeriod++;
+      }
+    }
+
+    final monthKeys = <String>{
+      ...cityByMonth.keys,
+      ...otherByMonth.keys,
+      if (startMonthKey != null && endMonthKey != null)
+        for (final m in availableMonthKeys)
+          if (m.compareTo(startMonthKey) >= 0 && m.compareTo(endMonthKey) <= 0)
+            m,
+    }.toList()..sort();
+
+    final monthlyRows = <HourglassCityCensusMonthRow>[];
+    var runningCity = cityUndated;
+    for (final m in monthKeys) {
+      final cNew = cityByMonth[m] ?? 0;
+      final oNew = otherByMonth[m] ?? 0;
+      runningCity += cNew;
+      monthlyRows.add(
+        HourglassCityCensusMonthRow(
+          month: m,
+          cityNewCount: cNew,
+          otherNewCount: oNew,
+          cityCumulativeTotal: runningCity,
+        ),
+      );
+    }
+
+    final cardSummaries =
+        [
+          for (final t in activeCityTerrs)
+            HourglassCityCardCensusSummary(
+              territory: t,
+              totalAddresses: cityTotByTid[t.id] ?? 0,
+              activeAddresses:
+                  (cityTotByTid[t.id] ?? 0) - (cityDncByTid[t.id] ?? 0),
+              dncAddresses: cityDncByTid[t.id] ?? 0,
+              newInPeriodCount: cityNewByTid[t.id] ?? 0,
+            ),
+        ]..sort((a, b) {
+          final cmpNew = b.newInPeriodCount.compareTo(a.newInPeriodCount);
+          if (cmpNew != 0) return cmpNew;
+          return compareNaturalTerritoryNumber(
+            a.territory.number,
+            b.territory.number,
+          );
+        });
+
+    return HourglassCityCensusStats(
+      cityCardsCount: activeCityTerrs.length,
+      cityTotalAddresses: cityTot,
+      cityActiveAddresses: cityAct,
+      cityDncAddresses: cityDnc,
+      cityGeoAddresses: cityGeo,
+      cityBaselineUnDatedCount: cityUndated,
+      cityNewInPeriodCount: cityNewPeriod,
+      cityNewCurrentMonthCount: cityNewCur,
+      otherRegionsTotalAddresses: otherTot,
+      otherRegionsNewInPeriodCount: otherNewPeriod,
+      congregationTotalAddresses: cityTot + otherTot,
+      congregationNewInPeriodCount: congNewPeriod,
+      congregationNewCurrentMonthCount: congNewCur,
+      currentMonthKey: curYm,
+      monthlyRows: monthlyRows.reversed.toList(),
+      topCityCards: cardSummaries,
     );
   }
 
