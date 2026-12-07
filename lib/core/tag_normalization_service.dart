@@ -77,6 +77,72 @@ class TagNormalizationService {
         .toList();
   }
 
+  static Future<Set<String>> _listExistingColumns(
+    AppDatabase db,
+    String table,
+  ) async {
+    final cols = await db.customSelect('PRAGMA table_info($table)').get();
+    return cols
+        .map((r) => r.data['name']?.toString() ?? '')
+        .where((s) => s.isNotEmpty)
+        .toSet();
+  }
+
+  /// Lê `(id, value)` de uma tabela via SQL direcionado sem exigir mapeamento
+  /// completo de colunas não relacionadas (protege migrações/bancos legados).
+  static Future<List<({String id, String value, bool isDeleted})>>
+  _readTableColumnRows(
+    AppDatabase db, {
+    required String table,
+    required String valueColumn,
+  }) async {
+    final cols = await _listExistingColumns(db, table);
+    if (!cols.contains('id') || !cols.contains(valueColumn)) {
+      return const [];
+    }
+    final hasDeletedAt = cols.contains('deleted_at');
+    final selectCols = hasDeletedAt
+        ? 'id, $valueColumn AS _val, deleted_at AS _del'
+        : 'id, $valueColumn AS _val';
+    final rows = await db.customSelect('SELECT $selectCols FROM $table').get();
+    final out = <({String id, String value, bool isDeleted})>[];
+    for (final row in rows) {
+      final id = row.data['id']?.toString() ?? '';
+      if (id.isEmpty) continue;
+      final val = row.data['_val']?.toString() ?? '';
+      final isDeleted = hasDeletedAt && row.data['_del'] != null;
+      out.add((id: id, value: val, isDeleted: isDeleted));
+    }
+    return out;
+  }
+
+  static Future<void> _updateSingleTextColumn(
+    AppDatabase db, {
+    required String table,
+    required String column,
+    required String id,
+    required String value,
+  }) async {
+    await db.customUpdate(
+      'UPDATE $table SET $column = ? WHERE id = ?',
+      variables: [
+        drift.Variable.withString(value),
+        drift.Variable.withString(id),
+      ],
+    );
+  }
+
+  static Future<void> _deleteRowById(
+    AppDatabase db, {
+    required String table,
+    required String id,
+  }) async {
+    await db.customUpdate(
+      'DELETE FROM $table WHERE id = ?',
+      variables: [drift.Variable.withString(id)],
+    );
+  }
+
   /// Realiza inspeção completa (somente leitura) de todas as tags salvas no banco.
   static Future<TagAuditReport> inspectAllStoredTags(AppDatabase db) async {
     int records = 0;
@@ -110,59 +176,35 @@ class TagNormalizationService {
 
     final existingTables = await _listExistingTables(db);
 
-    if (existingTables.contains('people')) {
-      for (final r in await db.select(db.people).get()) {
-        checkTags('people', r.id, decodeTagField(r.tags));
+    const tagListTables = <String>[
+      'people',
+      'phone_contacts',
+      'ministry_experiences',
+      'research_articles',
+      'knowledge_notes',
+      'knowledge_documents',
+      'knowledge_resources',
+      'ticuna_words',
+      'ticuna_phrases',
+    ];
+    for (final tbl in tagListTables) {
+      if (!existingTables.contains(tbl)) continue;
+      for (final r in await _readTableColumnRows(
+        db,
+        table: tbl,
+        valueColumn: 'tags',
+      )) {
+        checkTags(tbl, r.id, decodeTagField(r.value));
       }
     }
-    if (existingTables.contains('phone_contacts')) {
-      for (final r in await db.select(db.phoneContacts).get()) {
-        checkTags('phone_contacts', r.id, decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('ministry_experiences')) {
-      for (final r in await db.select(db.ministryExperiences).get()) {
-        checkTags('ministry_experiences', r.id, decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('research_articles')) {
-      for (final r in await db.select(db.researchArticles).get()) {
-        checkTags('research_articles', r.id, decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('research_tags')) {
-      for (final r in await db.select(db.researchTags).get()) {
-        checkTags('research_tags', r.id, [r.name]);
-      }
-    }
-    if (existingTables.contains('knowledge_notes')) {
-      for (final r in await db.select(db.knowledgeNotes).get()) {
-        checkTags('knowledge_notes', r.id, decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('knowledge_documents')) {
-      for (final r in await db.select(db.knowledgeDocuments).get()) {
-        checkTags('knowledge_documents', r.id, decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('knowledge_resources')) {
-      for (final r in await db.select(db.knowledgeResources).get()) {
-        checkTags('knowledge_resources', r.id, decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('ticuna_words')) {
-      for (final r in await db.select(db.ticunaWords).get()) {
-        checkTags('ticuna_words', r.id, decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('ticuna_phrases')) {
-      for (final r in await db.select(db.ticunaPhrases).get()) {
-        checkTags('ticuna_phrases', r.id, decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('ticuna_tags')) {
-      for (final r in await db.select(db.ticunaTags).get()) {
-        checkTags('ticuna_tags', r.id, [r.name]);
+    for (final tagTbl in const ['research_tags', 'ticuna_tags']) {
+      if (!existingTables.contains(tagTbl)) continue;
+      for (final r in await _readTableColumnRows(
+        db,
+        table: tagTbl,
+        valueColumn: 'name',
+      )) {
+        checkTags(tagTbl, r.id, [r.value]);
       }
     }
 
@@ -254,58 +296,33 @@ class TagNormalizationService {
     }
 
     await db.transaction(() async {
-      if (existingTables.contains('people')) {
-        for (final r in await db.select(db.people).get()) {
-          final raw = decodeTagField(r.tags);
+      const jsonTagTables = <String>[
+        'people',
+        'phone_contacts',
+        'ministry_experiences',
+        'research_articles',
+        'knowledge_notes',
+        'knowledge_documents',
+        'knowledge_resources',
+        'ticuna_words',
+        'ticuna_phrases',
+      ];
+      for (final tbl in jsonTagTables) {
+        if (!existingTables.contains(tbl)) continue;
+        for (final r in await _readTableColumnRows(
+          db,
+          table: tbl,
+          valueColumn: 'tags',
+        )) {
+          final raw = decodeTagField(r.value);
           final norm = TagNormalizer.normalizeList(raw);
-          if (listDiffers(raw, norm, r.tags)) {
-            await (db.update(db.people)..where((t) => t.id.equals(r.id))).write(
-              PeopleCompanion(tags: drift.Value(jsonEncode(norm))),
-            );
-            updatedRecords++;
-          }
-        }
-      }
-
-      if (existingTables.contains('phone_contacts')) {
-        for (final r in await db.select(db.phoneContacts).get()) {
-          final raw = decodeTagField(r.tags);
-          final norm = TagNormalizer.normalizeList(raw);
-          if (listDiffers(raw, norm, r.tags)) {
-            await (db.update(
-              db.phoneContacts,
-            )..where((t) => t.id.equals(r.id))).write(
-              PhoneContactsCompanion(tags: drift.Value(jsonEncode(norm))),
-            );
-            updatedRecords++;
-          }
-        }
-      }
-
-      if (existingTables.contains('ministry_experiences')) {
-        for (final r in await db.select(db.ministryExperiences).get()) {
-          final raw = decodeTagField(r.tags);
-          final norm = TagNormalizer.normalizeList(raw);
-          if (listDiffers(raw, norm, r.tags)) {
-            await (db.update(
-              db.ministryExperiences,
-            )..where((t) => t.id.equals(r.id))).write(
-              MinistryExperiencesCompanion(tags: drift.Value(jsonEncode(norm))),
-            );
-            updatedRecords++;
-          }
-        }
-      }
-
-      if (existingTables.contains('research_articles')) {
-        for (final r in await db.select(db.researchArticles).get()) {
-          final raw = decodeTagField(r.tags);
-          final norm = TagNormalizer.normalizeList(raw);
-          if (listDiffers(raw, norm, r.tags)) {
-            await (db.update(
-              db.researchArticles,
-            )..where((t) => t.id.equals(r.id))).write(
-              ResearchArticlesCompanion(tags: drift.Value(jsonEncode(norm))),
+          if (listDiffers(raw, norm, r.value)) {
+            await _updateSingleTextColumn(
+              db,
+              table: tbl,
+              column: 'tags',
+              id: r.id,
+              value: jsonEncode(norm),
             );
             updatedRecords++;
           }
@@ -315,91 +332,23 @@ class TagNormalizationService {
       // Mescla research_tags sem quebrar unicidade de nome normalizado
       if (existingTables.contains('research_tags')) {
         final seenResearchTagNames = <String>{};
-        for (final r in await db.select(db.researchTags).get()) {
-          if (r.deletedAt != null) continue;
-          final norm = TagNormalizer.normalize(r.name);
+        for (final r in await _readTableColumnRows(
+          db,
+          table: 'research_tags',
+          valueColumn: 'name',
+        )) {
+          if (r.isDeleted) continue;
+          final norm = TagNormalizer.normalize(r.value);
           if (norm.isEmpty || !seenResearchTagNames.add(norm)) {
-            await (db.delete(
-              db.researchTags,
-            )..where((t) => t.id.equals(r.id))).go();
+            await _deleteRowById(db, table: 'research_tags', id: r.id);
             updatedRecords++;
-          } else if (norm != r.name) {
-            await (db.update(db.researchTags)..where((t) => t.id.equals(r.id)))
-                .write(ResearchTagsCompanion(name: drift.Value(norm)));
-            updatedRecords++;
-          }
-        }
-      }
-
-      if (existingTables.contains('knowledge_notes')) {
-        for (final r in await db.select(db.knowledgeNotes).get()) {
-          final raw = decodeTagField(r.tags);
-          final norm = TagNormalizer.normalizeList(raw);
-          if (listDiffers(raw, norm, r.tags)) {
-            await (db.update(
-              db.knowledgeNotes,
-            )..where((t) => t.id.equals(r.id))).write(
-              KnowledgeNotesCompanion(tags: drift.Value(jsonEncode(norm))),
-            );
-            updatedRecords++;
-          }
-        }
-      }
-
-      if (existingTables.contains('knowledge_documents')) {
-        for (final r in await db.select(db.knowledgeDocuments).get()) {
-          final raw = decodeTagField(r.tags);
-          final norm = TagNormalizer.normalizeList(raw);
-          if (listDiffers(raw, norm, r.tags)) {
-            await (db.update(
-              db.knowledgeDocuments,
-            )..where((t) => t.id.equals(r.id))).write(
-              KnowledgeDocumentsCompanion(tags: drift.Value(jsonEncode(norm))),
-            );
-            updatedRecords++;
-          }
-        }
-      }
-
-      if (existingTables.contains('knowledge_resources')) {
-        for (final r in await db.select(db.knowledgeResources).get()) {
-          final raw = decodeTagField(r.tags);
-          final norm = TagNormalizer.normalizeList(raw);
-          if (listDiffers(raw, norm, r.tags)) {
-            await (db.update(
-              db.knowledgeResources,
-            )..where((t) => t.id.equals(r.id))).write(
-              KnowledgeResourcesCompanion(tags: drift.Value(jsonEncode(norm))),
-            );
-            updatedRecords++;
-          }
-        }
-      }
-
-      if (existingTables.contains('ticuna_words')) {
-        for (final r in await db.select(db.ticunaWords).get()) {
-          final raw = decodeTagField(r.tags);
-          final norm = TagNormalizer.normalizeList(raw);
-          if (listDiffers(raw, norm, r.tags)) {
-            await (db.update(
-              db.ticunaWords,
-            )..where((t) => t.id.equals(r.id))).write(
-              TicunaWordsCompanion(tags: drift.Value(jsonEncode(norm))),
-            );
-            updatedRecords++;
-          }
-        }
-      }
-
-      if (existingTables.contains('ticuna_phrases')) {
-        for (final r in await db.select(db.ticunaPhrases).get()) {
-          final raw = decodeTagField(r.tags);
-          final norm = TagNormalizer.normalizeList(raw);
-          if (listDiffers(raw, norm, r.tags)) {
-            await (db.update(
-              db.ticunaPhrases,
-            )..where((t) => t.id.equals(r.id))).write(
-              TicunaPhrasesCompanion(tags: drift.Value(jsonEncode(norm))),
+          } else if (norm != r.value) {
+            await _updateSingleTextColumn(
+              db,
+              table: 'research_tags',
+              column: 'name',
+              id: r.id,
+              value: norm,
             );
             updatedRecords++;
           }
@@ -408,16 +357,24 @@ class TagNormalizationService {
 
       if (existingTables.contains('ticuna_tags')) {
         final seenTicunaTagNames = <String>{};
-        for (final r in await db.select(db.ticunaTags).get()) {
-          final norm = TagNormalizer.normalize(r.name);
+        for (final r in await _readTableColumnRows(
+          db,
+          table: 'ticuna_tags',
+          valueColumn: 'name',
+        )) {
+          if (r.isDeleted) continue;
+          final norm = TagNormalizer.normalize(r.value);
           if (norm.isEmpty || !seenTicunaTagNames.add(norm)) {
-            await (db.delete(
-              db.ticunaTags,
-            )..where((t) => t.id.equals(r.id))).go();
+            await _deleteRowById(db, table: 'ticuna_tags', id: r.id);
             updatedRecords++;
-          } else if (norm != r.name) {
-            await (db.update(db.ticunaTags)..where((t) => t.id.equals(r.id)))
-                .write(TicunaTagsCompanion(name: drift.Value(norm)));
+          } else if (norm != r.value) {
+            await _updateSingleTextColumn(
+              db,
+              table: 'ticuna_tags',
+              column: 'name',
+              id: r.id,
+              value: norm,
+            );
             updatedRecords++;
           }
         }
@@ -506,75 +463,37 @@ class TagNormalizationService {
       }
     }
 
-    if (existingTables.contains('people')) {
-      for (final r in await (db.select(
-        db.people,
-      )..where((t) => t.deletedAt.isNull())).get()) {
-        countAll(decodeTagField(r.tags));
+    const tagTables = <String>[
+      'people',
+      'phone_contacts',
+      'ministry_experiences',
+      'research_articles',
+      'knowledge_notes',
+      'knowledge_documents',
+      'knowledge_resources',
+      'ticuna_words',
+      'ticuna_phrases',
+    ];
+    for (final tbl in tagTables) {
+      if (!existingTables.contains(tbl)) continue;
+      for (final r in await _readTableColumnRows(
+        db,
+        table: tbl,
+        valueColumn: 'tags',
+      )) {
+        if (r.isDeleted) continue;
+        countAll(decodeTagField(r.value));
       }
     }
-    if (existingTables.contains('phone_contacts')) {
-      for (final r in await (db.select(
-        db.phoneContacts,
-      )..where((t) => t.deletedAt.isNull())).get()) {
-        countAll(decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('ministry_experiences')) {
-      for (final r in await (db.select(
-        db.ministryExperiences,
-      )..where((t) => t.deletedAt.isNull())).get()) {
-        countAll(decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('research_articles')) {
-      for (final r in await (db.select(
-        db.researchArticles,
-      )..where((t) => t.deletedAt.isNull())).get()) {
-        countAll(decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('research_tags')) {
-      for (final r in await (db.select(
-        db.researchTags,
-      )..where((t) => t.deletedAt.isNull())).get()) {
-        countAll([r.name]);
-      }
-    }
-    if (existingTables.contains('knowledge_notes')) {
-      for (final r in await (db.select(
-        db.knowledgeNotes,
-      )..where((t) => t.deletedAt.isNull())).get()) {
-        countAll(decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('knowledge_documents')) {
-      for (final r in await (db.select(
-        db.knowledgeDocuments,
-      )..where((t) => t.deletedAt.isNull())).get()) {
-        countAll(decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('knowledge_resources')) {
-      for (final r in await (db.select(
-        db.knowledgeResources,
-      )..where((t) => t.deletedAt.isNull())).get()) {
-        countAll(decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('ticuna_words')) {
-      for (final r in await db.select(db.ticunaWords).get()) {
-        countAll(decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('ticuna_phrases')) {
-      for (final r in await db.select(db.ticunaPhrases).get()) {
-        countAll(decodeTagField(r.tags));
-      }
-    }
-    if (existingTables.contains('ticuna_tags')) {
-      for (final r in await db.select(db.ticunaTags).get()) {
-        countAll([r.name]);
+    for (final tagTbl in const ['research_tags', 'ticuna_tags']) {
+      if (!existingTables.contains(tagTbl)) continue;
+      for (final r in await _readTableColumnRows(
+        db,
+        table: tagTbl,
+        valueColumn: 'name',
+      )) {
+        if (r.isDeleted) continue;
+        countAll([r.value]);
       }
     }
 

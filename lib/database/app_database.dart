@@ -158,9 +158,7 @@ class AppDatabase extends _$AppDatabase {
       if (from < 10) {
         // Migração incremental da versão 9 para a versão 10:
         // - Adiciona cover_json em knowledge_areas para herança de capa por Área
-        // - Padroniza não-destrutivamente tags existentes (minúsculo, sem acento, hífen)
         await _ensureKnowledgeAreasCoverJsonColumn();
-        await TagNormalizationService.normalizeAllStoredTags(this, force: true);
       }
       if (from < 11) {
         // Migração incremental da versão 10 para a versão 11:
@@ -169,11 +167,21 @@ class AppDatabase extends _$AppDatabase {
         // - Colunas de soft-delete/revisão em app_languages e ticuna_tags
         await _ensureV11SchemaColumnsAndTables(m);
       }
+      // Garante que colunas legadas e valores NULL em campos NOT NULL sejam corrigidos
+      // ANTES de qualquer select/insert tipado Drift (especialmente em upgrades < 10 -> 11).
+      await _ensureAppKvStoreUpdatedAt();
+      await _migrateTicunaLegacyColumns();
+      await _repairLegacyNullDefaults();
+      if (from < 10) {
+        await TagNormalizationService.normalizeAllStoredTags(this, force: true);
+      }
     },
     beforeOpen: (details) async {
       await _ensureAppKvStoreUpdatedAt();
       await _ensureKnowledgeAreasCoverJsonColumn();
       await _ensureV11SchemaColumnsAndTables(null);
+      await _migrateTicunaLegacyColumns();
+      await _repairLegacyNullDefaults();
       await _ensurePerformanceIndexes();
       await _seedDefaultLanguage();
       if (!details.wasCreated) {
@@ -221,6 +229,58 @@ class AppDatabase extends _$AppDatabase {
       ('deleted_at', 'INTEGER'),
       ('revision', 'INTEGER NOT NULL DEFAULT 1'),
     ]);
+    await ensureCols('ticuna_words', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('is_favorite', 'INTEGER NOT NULL DEFAULT 0'),
+      ('review_level', 'INTEGER NOT NULL DEFAULT 0'),
+      ('review_count', 'INTEGER NOT NULL DEFAULT 0'),
+    ]);
+    await ensureCols('ticuna_phrases', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('is_favorite', 'INTEGER NOT NULL DEFAULT 0'),
+    ]);
+    await ensureCols('research_tags', const [
+      ('updated_at', 'INTEGER'),
+      ('deleted_at', 'INTEGER'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('knowledge_notes', const [
+      ('category', "TEXT NOT NULL DEFAULT 'geral'"),
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('attachments', "TEXT NOT NULL DEFAULT '[]'"),
+      ('sources', "TEXT NOT NULL DEFAULT '[]'"),
+      ('is_pinned', 'INTEGER NOT NULL DEFAULT 0'),
+      ('properties_json', "TEXT NOT NULL DEFAULT '{}'"),
+      ('is_favorite', 'INTEGER NOT NULL DEFAULT 0'),
+      ('review_level', 'INTEGER NOT NULL DEFAULT 0'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('knowledge_documents', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('is_favorite', 'INTEGER NOT NULL DEFAULT 0'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('knowledge_resources', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('is_favorite', 'INTEGER NOT NULL DEFAULT 0'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('people', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('phone_contacts', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('ministry_experiences', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('research_articles', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
 
     if (m != null) {
       await _createTableIfNotExists(m, emailRemoteActions);
@@ -258,6 +318,104 @@ class AppDatabase extends _$AppDatabase {
       await customStatement(
         'ALTER TABLE knowledge_areas ADD COLUMN cover_json TEXT;',
       );
+    }
+  }
+
+  /// Repara valores `NULL` herdados em colunas declaradas `NOT NULL` no Drift,
+  /// evitando falhas `Null check operator used on a null value` em migrações antigas.
+  Future<void> _repairLegacyNullDefaults() async {
+    const repairSpecs = <String, List<(String col, String sqlExpr)>>{
+      'ticuna_tags': [
+        ('id', "lower(hex(randomblob(16)))"),
+        ('name', "''"),
+        ('created_at', "strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        ('revision', '1'),
+      ],
+      'ticuna_words': [
+        ('tags', "'[]'"),
+        ('is_favorite', '0'),
+        ('review_level', '0'),
+        ('review_count', '0'),
+        ('language_id', "'tca'"),
+        ('created_at', "strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        ('updated_at', "strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+      ],
+      'ticuna_phrases': [
+        ('tags', "'[]'"),
+        ('is_favorite', '0'),
+        ('language_id', "'tca'"),
+        ('created_at', "strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        ('updated_at', "strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+      ],
+      'app_languages': [
+        ('diacritics', "'[]'"),
+        ('is_default', '0'),
+        ('revision', '1'),
+      ],
+      'research_tags': [('revision', '1')],
+      'student_manual_order': [('revision', '1')],
+      'people': [
+        ('status', "'interessado'"),
+        ('tags', "'[]'"),
+        ('revision', '1'),
+      ],
+      'phone_contacts': [('tags', "'[]'"), ('revision', '1')],
+      'ministry_experiences': [('tags', "'[]'"), ('revision', '1')],
+      'research_articles': [
+        ('tags', "'[]'"),
+        ('status', "'aberta'"),
+        ('revision', '1'),
+      ],
+      'knowledge_notes': [
+        ('category', "'geral'"),
+        ('tags', "'[]'"),
+        ('attachments', "'[]'"),
+        ('sources', "'[]'"),
+        ('is_pinned', '0'),
+        ('properties_json', "'{}'"),
+        ('is_favorite', '0'),
+        ('review_level', '0'),
+        ('revision', '1'),
+      ],
+      'knowledge_documents': [
+        ('tags', "'[]'"),
+        ('is_favorite', '0'),
+        ('revision', '1'),
+      ],
+      'knowledge_resources': [
+        ('tags', "'[]'"),
+        ('is_favorite', '0'),
+        ('revision', '1'),
+      ],
+      'knowledge_areas': [
+        ('sort_order', '0'),
+        ('is_archived', '0'),
+        ('revision', '1'),
+      ],
+      'appointments': [
+        ('duration_minutes', '30'),
+        ('status', "'planejado'"),
+        ('is_provisional', '0'),
+        ('revision', '1'),
+      ],
+    };
+
+    for (final entry in repairSpecs.entries) {
+      final table = entry.key;
+      final exists = await customSelect(
+        "SELECT count(*) as count FROM sqlite_master WHERE type='table' AND name=?",
+        variables: [Variable.withString(table)],
+      ).getSingle();
+      if (exists.read<int>('count') == 0) continue;
+
+      final cols = await customSelect('PRAGMA table_info($table)').get();
+      final colNames = cols.map((c) => c.read<String>('name')).toSet();
+      for (final (col, expr) in entry.value) {
+        if (!colNames.contains(col)) continue;
+        await customStatement(
+          'UPDATE $table SET $col = $expr WHERE $col IS NULL;',
+        );
+      }
     }
   }
 

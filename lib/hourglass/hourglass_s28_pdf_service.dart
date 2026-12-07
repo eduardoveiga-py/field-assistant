@@ -185,6 +185,12 @@ class HourglassS28PdfService {
     final logoBytes = isValidRasterImage(customLogo)
         ? customLogo
         : await HourglassPublicationCovers.loadDefaultJwHubLogoBytes();
+    final storedDefaultBook = pubState.thumbnailBytesFor(
+      HourglassPublicationCovers.defaultBookIconKey,
+    );
+    final defaultBookBytes = isValidRasterImage(storedDefaultBook)
+        ? storedDefaultBook
+        : await HourglassPublicationCovers.loadDefaultBookIconBytes();
     final s28 = pubState.buildS28Summary(monthKey);
     final now = issuedAt ?? DateTime.now();
     final lang = _detectLanguageLabel(ws, pubState, languageLabel);
@@ -270,13 +276,18 @@ class HourglassS28PdfService {
 
       final hasAnyThumb =
           includeThumbnails &&
-          group.rows.any(
-            (r) => isValidRasterImage(pubState.thumbnailBytesFor(r.item.id)),
-          );
+          (isValidRasterImage(defaultBookBytes) ||
+              group.rows.any(
+                (r) =>
+                    isValidRasterImage(pubState.thumbnailBytesFor(r.item.id)),
+              ));
 
       for (final row in group.rows) {
-        final thumbBytes = includeThumbnails
+        final rawThumb = includeThumbnails
             ? pubState.thumbnailBytesFor(row.item.id)
+            : null;
+        final thumbBytes = includeThumbnails
+            ? (isValidRasterImage(rawThumb) ? rawThumb : defaultBookBytes)
             : null;
         final hasThumb = isValidRasterImage(thumbBytes);
 
@@ -499,6 +510,12 @@ class HourglassS28PdfService {
     final logoBytes = isValidRasterImage(customLogo)
         ? customLogo
         : await HourglassPublicationCovers.loadDefaultJwHubLogoBytes();
+    final storedDefaultBook = pubState.thumbnailBytesFor(
+      HourglassPublicationCovers.defaultBookIconKey,
+    );
+    final defaultBookBytes = isValidRasterImage(storedDefaultBook)
+        ? storedDefaultBook
+        : await HourglassPublicationCovers.loadDefaultBookIconBytes();
     final grouped = pubState.buildInventoryGrouped(monthKey);
     final monthReport = pubState.monthReportFor(monthKey);
     final now = issuedAt ?? DateTime.now();
@@ -651,14 +668,20 @@ class HourglassS28PdfService {
                     () {
                       final hasAnyThumb =
                           includeThumbnails &&
-                          g.rows.any(
-                            (x) => isValidRasterImage(
-                              pubState.thumbnailBytesFor(x.item.id),
-                            ),
-                          );
+                          (isValidRasterImage(defaultBookBytes) ||
+                              g.rows.any(
+                                (x) => isValidRasterImage(
+                                  pubState.thumbnailBytesFor(x.item.id),
+                                ),
+                              ));
                       final r = g.rows[i];
-                      final thumbBytes = includeThumbnails
+                      final rawThumb = includeThumbnails
                           ? pubState.thumbnailBytesFor(r.item.id)
+                          : null;
+                      final thumbBytes = includeThumbnails
+                          ? (isValidRasterImage(rawThumb)
+                                ? rawThumb
+                                : defaultBookBytes)
                           : null;
                       final hasThumb = isValidRasterImage(thumbBytes);
                       return pw.Container(

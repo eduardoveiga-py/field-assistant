@@ -2300,24 +2300,18 @@ void main() {
         await tester.tap(find.text('Lançar mês'));
         await tester.pumpAndSettle();
 
-        expect(
-          find.text('Meio de Semana · Total no Zoom (S1..S5)'),
-          findsOneWidget,
+        expect(find.text('Quinta (Reunião do meio de semana)'), findsOneWidget);
+        expect(find.text('Sábado (Reunião do fim de semana)'), findsOneWidget);
+        await tester.enterText(
+          find.bySemanticsLabel('Quinta S1 Zoom Total'),
+          '5',
         );
-        expect(
-          find.text('Fim de Semana · Total no Zoom (S1..S5)'),
-          findsOneWidget,
+        await tester.enterText(
+          find.bySemanticsLabel('Quinta S2 Zoom Total'),
+          '7',
         );
-        // Campo 0 = monthCtrl; 1..5 = Total no Zoom (MS) S1..S5
-        final zoomFields = find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.byType(TextField),
-        );
-        expect(zoomFields.evaluate().length, greaterThan(10));
-        await tester.enterText(zoomFields.at(1), '5');
-        await tester.enterText(zoomFields.at(2), '7');
         await tester.pumpAndSettle();
-        expect(find.text('Média: 6 (2r)'), findsOneWidget);
+        expect(find.textContaining('T: 12'), findsWidgets);
         await tester.tap(find.text('Salvar Assistência'));
         await tester.pumpAndSettle();
 

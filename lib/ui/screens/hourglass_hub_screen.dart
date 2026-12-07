@@ -11,6 +11,7 @@ import '../../hourglass/hourglass_models.dart';
 import '../../hourglass/hourglass_pdf_service.dart';
 import '../../hourglass/hourglass_port_service.dart';
 import '../../hourglass/hourglass_s28_pdf_service.dart';
+import '../../hourglass/hourglass_s88_pdf_service.dart';
 import '../../reports/binary_file_saver.dart';
 import '../providers.dart';
 import '../widgets/adaptive_app_bar_title.dart';
@@ -450,6 +451,39 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
     }
   }
 
+  Future<void> _exportS88Pdf(HourglassWorkspace ws) async {
+    setState(() => _busy = true);
+    try {
+      final pair = HourglassWorkspace.defaultS88ServiceYearPair();
+      final bytes = await HourglassS88PdfService.generateS88PdfBytes(
+        ws,
+        leftServiceYear: pair.$1,
+        rightServiceYear: pair.$2,
+      );
+      final name = 's88_assistencia_AS${pair.$1}_${pair.$2}.pdf';
+      await BinaryFileSaver.saveBytes(
+        fileName: name,
+        bytes: bytes,
+        mimeType: 'application/pdf',
+        dialogTitle: 'Salvar Formulário Oficial S-88',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'S-88 oficial "$name" gerado (AS ${pair.$1} e AS ${pair.$2})!',
+            ),
+          ),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.warning('Falha ao gerar PDF S-88', e, st);
+      _showError('Falha ao gerar PDF S-88: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -501,6 +535,8 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                     _exportFullS13Pdf(ws);
                   case 's28':
                     _exportLatestS28Pdf(ws);
+                  case 's88':
+                    _exportS88Pdf(ws);
                 }
               },
               itemBuilder: (_) => const [
@@ -547,6 +583,15 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(Icons.assignment_outlined),
                     title: Text('PDF Folha S-13 Completa'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 's88',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.fact_check_outlined),
+                    title: Text('PDF S-88 Oficial (Reuniões)'),
                   ),
                 ),
                 PopupMenuItem(

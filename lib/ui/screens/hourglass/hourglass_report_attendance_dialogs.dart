@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/app_logger.dart';
@@ -378,8 +381,308 @@ class _WeeklyChannelCtrls {
   }
 }
 
-/// Modal compartilhado para lançar ou editar a assistência semanal (S1..S5) do S-88
-/// e dos canais Nativos (Ticunas), Zoom e WhatsApp — mantendo os totais S-88 intactos.
+/// Resumo calculado ao vivo para uma reunião (Quinta ou Sábado) a partir das semanas S1..S5 por local.
+class HourglassUnifiedMeetingSummary {
+  final List<int?> s88WeeklyTotals;
+  final List<int?> s88WeeklyNativos;
+  final int sumTotal;
+  final int? sumNativos;
+  final int launchedCount;
+  final double avgTotal;
+  final double? avgNativos;
+  final int hallSum;
+  final int zoomSum;
+  final int waSum;
+  final int? hallNatSum;
+  final int? zoomNatSum;
+  final int? waNatSum;
+  final int hallCount;
+  final int zoomCount;
+  final int waCount;
+
+  const HourglassUnifiedMeetingSummary({
+    required this.s88WeeklyTotals,
+    required this.s88WeeklyNativos,
+    required this.sumTotal,
+    required this.sumNativos,
+    required this.launchedCount,
+    required this.avgTotal,
+    required this.avgNativos,
+    required this.hallSum,
+    required this.zoomSum,
+    required this.waSum,
+    required this.hallNatSum,
+    required this.zoomNatSum,
+    required this.waNatSum,
+    required this.hallCount,
+    required this.zoomCount,
+    required this.waCount,
+  });
+}
+
+/// Lógica pura e testável da tela unificada de Assistência (`Salão + Zoom + WhatsApp -> Total S-88`).
+class HourglassUnifiedAttendanceMath {
+  HourglassUnifiedAttendanceMath._();
+
+  static List<int?> _pad5(List<int?> src) => [
+    for (var i = 0; i < 5; i++) (i < src.length) ? src[i] : null,
+  ];
+
+  /// Soma os três locais em uma semana. Retorna `null` apenas quando todos os 3 são `null`.
+  static int? weekSum(int? hall, int? zoom, int? wa) {
+    if (hall == null && zoom == null && wa == null) return null;
+    return (hall ?? 0) + (zoom ?? 0) + (wa ?? 0);
+  }
+
+  /// Verifica se em alguma semana/local Nativos supera o Total do mesmo local.
+  static String? findNativesExceedingTotalError({
+    required String meetingLabel,
+    required List<int?> hallTot,
+    required List<int?> hallNat,
+    required List<int?> zoomTot,
+    required List<int?> zoomNat,
+    required List<int?> waTot,
+    required List<int?> waNat,
+  }) {
+    final checks = [
+      ('Salão', hallTot, hallNat),
+      ('Zoom', zoomTot, zoomNat),
+      ('WhatsApp', waTot, waNat),
+    ];
+    for (var w = 0; w < 5; w++) {
+      for (final (locName, totList, natList) in checks) {
+        final tot = w < totList.length ? totList[w] : null;
+        final nat = w < natList.length ? natList[w] : null;
+        if (nat != null && nat > 0 && (tot == null || nat > tot)) {
+          return '$meetingLabel · S${w + 1} ($locName): Nativos ($nat) não pode superar Total (${tot ?? 0}).';
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Calcula soma, nº de reuniões lançadas e médias (`soma ÷ reuniões lançadas`) por reunião e local.
+  static HourglassUnifiedMeetingSummary summarize({
+    required List<int?> hallTot,
+    required List<int?> hallNat,
+    required List<int?> zoomTot,
+    required List<int?> zoomNat,
+    required List<int?> waTot,
+    required List<int?> waNat,
+  }) {
+    final hT = _pad5(hallTot);
+    final hN = _pad5(hallNat);
+    final zT = _pad5(zoomTot);
+    final zN = _pad5(zoomNat);
+    final wT = _pad5(waTot);
+    final wN = _pad5(waNat);
+
+    final s88Totals = <int?>[];
+    final s88Nativos = <int?>[];
+    var sumTot = 0;
+    var sumNat = 0;
+    var launched = 0;
+    var natWeeks = 0;
+    var hSum = 0;
+    var zSum = 0;
+    var waSum = 0;
+    var hNatSum = 0;
+    var zNatSum = 0;
+    var waNatSum = 0;
+    var hNatHas = false;
+    var zNatHas = false;
+    var wNatHas = false;
+    var hCnt = 0;
+    var zCnt = 0;
+    var wCnt = 0;
+
+    for (var i = 0; i < 5; i++) {
+      final t = weekSum(hT[i], zT[i], wT[i]);
+      final n = weekSum(hN[i], zN[i], wN[i]);
+      s88Totals.add(t);
+      s88Nativos.add(n);
+      if (t != null) {
+        sumTot += t;
+        launched++;
+      }
+      if (n != null) {
+        sumNat += n;
+        natWeeks++;
+      }
+      if (hT[i] != null) {
+        hSum += hT[i]!;
+        hCnt++;
+      }
+      if (zT[i] != null) {
+        zSum += zT[i]!;
+        zCnt++;
+      }
+      if (wT[i] != null) {
+        waSum += wT[i]!;
+        wCnt++;
+      }
+      if (hN[i] != null) {
+        hNatSum += hN[i]!;
+        hNatHas = true;
+      }
+      if (zN[i] != null) {
+        zNatSum += zN[i]!;
+        zNatHas = true;
+      }
+      if (wN[i] != null) {
+        waNatSum += wN[i]!;
+        wNatHas = true;
+      }
+    }
+
+    return HourglassUnifiedMeetingSummary(
+      s88WeeklyTotals: s88Totals,
+      s88WeeklyNativos: s88Nativos,
+      sumTotal: sumTot,
+      sumNativos: natWeeks > 0 ? sumNat : null,
+      launchedCount: launched,
+      avgTotal: launched > 0 ? sumTot / launched : 0.0,
+      avgNativos: natWeeks > 0 ? sumNat / natWeeks : null,
+      hallSum: hSum,
+      zoomSum: zSum,
+      waSum: waSum,
+      hallNatSum: hNatHas ? hNatSum : null,
+      zoomNatSum: zNatHas ? zNatSum : null,
+      waNatSum: wNatHas ? waNatSum : null,
+      hallCount: hCnt,
+      zoomCount: zCnt,
+      waCount: wCnt,
+    );
+  }
+
+  /// Retrocompatibilidade: se o mês salvo possui `S-88` (`s88Weeks`) sem detalhamento de `Salão`,
+  /// preenche `Salão = S88 - Zoom - WhatsApp` (e análogo para Nativos) para não perder histórico.
+  static ({List<int?> hallTot, List<int?> hallNat, bool prefilled})
+  prefillSalaoFromLegacyS88({
+    required List<int?> s88Weeks,
+    required List<int?> legacyNativosWeeks,
+    required List<int?> hallTotWeeks,
+    required List<int?> hallNatWeeks,
+    required List<int?> zoomTotWeeks,
+    required List<int?> zoomNatWeeks,
+    required List<int?> waTotWeeks,
+    required List<int?> waNatWeeks,
+  }) {
+    final hT = _pad5(hallTotWeeks);
+    final hN = _pad5(hallNatWeeks);
+    final zT = _pad5(zoomTotWeeks);
+    final zN = _pad5(zoomNatWeeks);
+    final wT = _pad5(waTotWeeks);
+    final wN = _pad5(waNatWeeks);
+    final s88 = _pad5(s88Weeks);
+    final lNat = _pad5(legacyNativosWeeks);
+
+    var prefilled = false;
+    final outTot = <int?>[];
+    final outNat = <int?>[];
+
+    for (var i = 0; i < 5; i++) {
+      if (hT[i] != null) {
+        outTot.add(hT[i]);
+      } else if (s88[i] != null && s88[i]! > 0) {
+        final remainder = math.max(0, s88[i]! - (zT[i] ?? 0) - (wT[i] ?? 0));
+        outTot.add(remainder);
+        prefilled = true;
+      } else {
+        outTot.add(null);
+      }
+
+      if (hN[i] != null) {
+        outNat.add(hN[i]);
+      } else if (lNat[i] != null) {
+        final remNat = math.max(0, lNat[i]! - (zN[i] ?? 0) - (wN[i] ?? 0));
+        outNat.add(remNat);
+        prefilled = true;
+      } else {
+        outNat.add(null);
+      }
+    }
+    return (hallTot: outTot, hallNat: outNat, prefilled: prefilled);
+  }
+
+  /// Constrói o [HourglassAttendanceRow] oficial completo derivando os totais S-88
+  /// e médias a partir das contagens semanais por local (`Salão + Zoom + WhatsApp`).
+  static HourglassAttendanceRow buildRowFromLocations({
+    required String month,
+    int attendanceGroupId = 0,
+    required List<int?> mwHallTot,
+    required List<int?> mwHallNat,
+    required List<int?> mwZoomTot,
+    required List<int?> mwZoomNat,
+    required List<int?> mwWaTot,
+    required List<int?> mwWaNat,
+    required List<int?> weHallTot,
+    required List<int?> weHallNat,
+    required List<int?> weZoomTot,
+    required List<int?> weZoomNat,
+    required List<int?> weWaTot,
+    required List<int?> weWaNat,
+    Map<String, dynamic> baseRaw = const {},
+  }) {
+    final mwSummary = summarize(
+      hallTot: mwHallTot,
+      hallNat: mwHallNat,
+      zoomTot: mwZoomTot,
+      zoomNat: mwZoomNat,
+      waTot: mwWaTot,
+      waNat: mwWaNat,
+    );
+    final weSummary = summarize(
+      hallTot: weHallTot,
+      hallNat: weHallNat,
+      zoomTot: weZoomTot,
+      zoomNat: weZoomNat,
+      waTot: weWaTot,
+      waNat: weWaNat,
+    );
+
+    final nextChannels = HourglassAttendanceChannels.fromWeekly(
+      mwNativosWeeks: mwSummary.s88WeeklyNativos,
+      weNativosWeeks: weSummary.s88WeeklyNativos,
+      mwHallTotalWeeks: mwHallTot,
+      weHallTotalWeeks: weHallTot,
+      mwHallNativosWeeks: mwHallNat,
+      weHallNativosWeeks: weHallNat,
+      mwZoomTotalWeeks: mwZoomTot,
+      weZoomTotalWeeks: weZoomTot,
+      mwZoomNativosWeeks: mwZoomNat,
+      weZoomNativosWeeks: weZoomNat,
+      mwWhatsappTotalWeeks: mwWaTot,
+      weWhatsappTotalWeeks: weWaTot,
+      mwWhatsappNativosWeeks: mwWaNat,
+      weWhatsappNativosWeeks: weWaNat,
+    );
+
+    return HourglassAttendanceRow.fromWeeklyCounts(
+      month: month,
+      attendanceGroupId: attendanceGroupId,
+      midweekWeeks: mwSummary.s88WeeklyTotals
+          .map((v) => (v != null && v > 0) ? v : null)
+          .toList(),
+      weekendWeeks: weSummary.s88WeeklyTotals
+          .map((v) => (v != null && v > 0) ? v : null)
+          .toList(),
+      channels: nextChannels,
+      raw: baseRaw,
+    );
+  }
+
+  static String fmtDecimal(double v) {
+    if ((v - v.roundToDouble()).abs() < 0.05) {
+      return v.round().toString();
+    }
+    return v.toStringAsFixed(1).replaceAll('.', ',');
+  }
+}
+
+/// Modal unificado para lançar ou editar a assistência semanal (S1..S5) de Quinta e Sábado
+/// por local (`Salão`, `Zoom`, `WhatsApp` — Total e Nativos), calculando automaticamente
+/// o `Total S-88`, as somas totais e as médias divididas pelas reuniões já lançadas.
 Future<bool> showHourglassEditAttendanceDialog(
   BuildContext context,
   WidgetRef ref, {
@@ -434,24 +737,26 @@ class _HourglassAttendanceEditDialogState
   late final Map<String, HourglassAttendanceRow> _rowsByMonth;
   late final List<String> _selectableMonths;
   late final TextEditingController _monthCtrl;
-  final _s88Mw = _WeeklyChannelCtrls();
-  final _s88We = _WeeklyChannelCtrls();
-  final _natMw = _WeeklyChannelCtrls();
-  final _natWe = _WeeklyChannelCtrls();
+
+  // Quinta (Meio de Semana)
   final _hallMwTot = _WeeklyChannelCtrls();
   final _hallMwNat = _WeeklyChannelCtrls();
-  final _hallWeTot = _WeeklyChannelCtrls();
-  final _hallWeNat = _WeeklyChannelCtrls();
   final _zoomMwTot = _WeeklyChannelCtrls();
   final _zoomMwNat = _WeeklyChannelCtrls();
-  final _zoomWeTot = _WeeklyChannelCtrls();
-  final _zoomWeNat = _WeeklyChannelCtrls();
   final _waMwTot = _WeeklyChannelCtrls();
   final _waMwNat = _WeeklyChannelCtrls();
+
+  // Sábado (Fim de Semana)
+  final _hallWeTot = _WeeklyChannelCtrls();
+  final _hallWeNat = _WeeklyChannelCtrls();
+  final _zoomWeTot = _WeeklyChannelCtrls();
+  final _zoomWeNat = _WeeklyChannelCtrls();
   final _waWeTot = _WeeklyChannelCtrls();
   final _waWeNat = _WeeklyChannelCtrls();
-  late String _activeTab;
+
   String? _monthError;
+  String? _validationError;
+  bool _prefilledFromLegacy = false;
 
   @override
   void initState() {
@@ -475,16 +780,6 @@ class _HourglassAttendanceEditDialogState
 
     final defaultMonth = ex?.month ?? currentMonthKey;
     _monthCtrl = TextEditingController(text: defaultMonth);
-    _activeTab =
-        const {
-          's88',
-          'nativos',
-          'salao',
-          'zoom',
-          'whatsapp',
-        }.contains(widget.initialChannelTab)
-        ? widget.initialChannelTab
-        : 's88';
     _loadMonth(defaultMonth);
   }
 
@@ -492,160 +787,91 @@ class _HourglassAttendanceEditDialogState
     final ex = widget.existingRow;
     final row = _rowsByMonth[monthKey] ?? (ex?.month == monthKey ? ex : null);
     final ch = row?.channels ?? const HourglassAttendanceChannels();
-    _s88Mw.load(
-      row?.mwWeeks ?? const [null, null, null, null, null],
-      row != null && row.mwAvg > 0 ? row.mwAvg.round() : null,
+
+    final mwPrefill = HourglassUnifiedAttendanceMath.prefillSalaoFromLegacyS88(
+      s88Weeks: row?.mwWeeks ?? const [],
+      legacyNativosWeeks: ch.mwNativosWeeks,
+      hallTotWeeks: ch.mwHallTotalWeeks,
+      hallNatWeeks: ch.mwHallNativosWeeks,
+      zoomTotWeeks: ch.mwZoomTotalWeeks,
+      zoomNatWeeks: ch.mwZoomNativosWeeks,
+      waTotWeeks: ch.mwWhatsappTotalWeeks,
+      waNatWeeks: ch.mwWhatsappNativosWeeks,
     );
-    _s88We.load(
-      row?.weWeeks ?? const [null, null, null, null, null],
-      row != null && row.weAvg > 0 ? row.weAvg.round() : null,
+    final wePrefill = HourglassUnifiedAttendanceMath.prefillSalaoFromLegacyS88(
+      s88Weeks: row?.weWeeks ?? const [],
+      legacyNativosWeeks: ch.weNativosWeeks,
+      hallTotWeeks: ch.weHallTotalWeeks,
+      hallNatWeeks: ch.weHallNativosWeeks,
+      zoomTotWeeks: ch.weZoomTotalWeeks,
+      zoomNatWeeks: ch.weZoomNativosWeeks,
+      waTotWeeks: ch.weWhatsappTotalWeeks,
+      waNatWeeks: ch.weWhatsappNativosWeeks,
     );
-    _natMw.load(ch.mwNativosWeeks, ch.mwNativos);
-    _natWe.load(ch.weNativosWeeks, ch.weNativos);
-    _hallMwTot.load(ch.mwHallTotalWeeks, ch.mwHallTotal);
-    _hallMwNat.load(ch.mwHallNativosWeeks, ch.mwHallNativos);
-    _hallWeTot.load(ch.weHallTotalWeeks, ch.weHallTotal);
-    _hallWeNat.load(ch.weHallNativosWeeks, ch.weHallNativos);
+
+    _hallMwTot.load(mwPrefill.hallTot, null);
+    _hallMwNat.load(mwPrefill.hallNat, null);
     _zoomMwTot.load(ch.mwZoomTotalWeeks, ch.mwZoomTotal);
     _zoomMwNat.load(ch.mwZoomNativosWeeks, ch.mwZoomNativos);
-    _zoomWeTot.load(ch.weZoomTotalWeeks, ch.weZoomTotal);
-    _zoomWeNat.load(ch.weZoomNativosWeeks, ch.weZoomNativos);
     _waMwTot.load(ch.mwWhatsappTotalWeeks, ch.mwWhatsappTotal);
     _waMwNat.load(ch.mwWhatsappNativosWeeks, ch.mwWhatsappNativos);
+
+    _hallWeTot.load(wePrefill.hallTot, null);
+    _hallWeNat.load(wePrefill.hallNat, null);
+    _zoomWeTot.load(ch.weZoomTotalWeeks, ch.weZoomTotal);
+    _zoomWeNat.load(ch.weZoomNativosWeeks, ch.weZoomNativos);
     _waWeTot.load(ch.weWhatsappTotalWeeks, ch.weWhatsappTotal);
     _waWeNat.load(ch.weWhatsappNativosWeeks, ch.weWhatsappNativos);
+
+    _prefilledFromLegacy = mwPrefill.prefilled || wePrefill.prefilled;
     _monthError = null;
+    _validationError = null;
   }
 
   @override
   void dispose() {
     _monthCtrl.dispose();
-    _s88Mw.dispose();
-    _s88We.dispose();
-    _natMw.dispose();
-    _natWe.dispose();
     _hallMwTot.dispose();
     _hallMwNat.dispose();
-    _hallWeTot.dispose();
-    _hallWeNat.dispose();
     _zoomMwTot.dispose();
     _zoomMwNat.dispose();
-    _zoomWeTot.dispose();
-    _zoomWeNat.dispose();
     _waMwTot.dispose();
     _waMwNat.dispose();
+    _hallWeTot.dispose();
+    _hallWeNat.dispose();
+    _zoomWeTot.dispose();
+    _zoomWeNat.dispose();
     _waWeTot.dispose();
     _waWeNat.dispose();
     super.dispose();
   }
 
-  Widget _buildWeeklyRow({
-    required String title,
-    required _WeeklyChannelCtrls ctrls,
-    bool allowZero = true,
-    Color? badgeColor,
-  }) {
-    final effectiveColor = badgeColor ?? Theme.of(context).colorScheme.primary;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 12.5,
-                ),
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: effectiveColor.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                ctrls.liveAvgText(allowZero: allowZero),
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: effectiveColor,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            for (var i = 0; i < 5; i++) ...[
-              Expanded(
-                child: TextField(
-                  controller: ctrls.ctrls[i],
-                  keyboardType: TextInputType.number,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 13),
-                  onChanged: (_) => setState(() => ctrls.edited = true),
-                  decoration: InputDecoration(
-                    labelText: 'S${i + 1}',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 8,
-                    ),
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-              ),
-              if (i < 4) const SizedBox(width: 5),
-            ],
-          ],
-        ),
-      ],
-    );
+  String? _computeValidationError() {
+    return HourglassUnifiedAttendanceMath.findNativesExceedingTotalError(
+          meetingLabel: 'Quinta',
+          hallTot: _hallMwTot.parsedNonNeg(),
+          hallNat: _hallMwNat.parsedNonNeg(),
+          zoomTot: _zoomMwTot.parsedNonNeg(),
+          zoomNat: _zoomMwNat.parsedNonNeg(),
+          waTot: _waMwTot.parsedNonNeg(),
+          waNat: _waMwNat.parsedNonNeg(),
+        ) ??
+        HourglassUnifiedAttendanceMath.findNativesExceedingTotalError(
+          meetingLabel: 'Sábado',
+          hallTot: _hallWeTot.parsedNonNeg(),
+          hallNat: _hallWeNat.parsedNonNeg(),
+          zoomTot: _zoomWeTot.parsedNonNeg(),
+          zoomNat: _zoomWeNat.parsedNonNeg(),
+          waTot: _waWeTot.parsedNonNeg(),
+          waNat: _waWeNat.parsedNonNeg(),
+        );
   }
 
-  List<Widget> _buildRemoteSection({
-    required String channelLabel,
-    required Color primaryColor,
-    required _WeeklyChannelCtrls mwTot,
-    required _WeeklyChannelCtrls mwNat,
-    required _WeeklyChannelCtrls weTot,
-    required _WeeklyChannelCtrls weNat,
-    String attendanceVerb = 'conectado',
-  }) {
-    return [
-      Text(
-        'Registre a cada reunião (S1..S5) o Total $attendanceVerb no $channelLabel e Apenas Nativos no $channelLabel (campo vazio = não lançado; 0 = zero presentes).',
-        style: const TextStyle(fontSize: 12, color: Colors.grey),
-      ),
-      const SizedBox(height: 10),
-      _buildWeeklyRow(
-        title: 'Meio de Semana · Total no $channelLabel (S1..S5)',
-        ctrls: mwTot,
-        badgeColor: primaryColor,
-      ),
-      const SizedBox(height: 8),
-      _buildWeeklyRow(
-        title: 'Meio de Semana · Apenas Nativos no $channelLabel',
-        ctrls: mwNat,
-        badgeColor: const Color(0xFF0D9488),
-      ),
-      const Divider(height: 20),
-      _buildWeeklyRow(
-        title: 'Fim de Semana · Total no $channelLabel (S1..S5)',
-        ctrls: weTot,
-        badgeColor: primaryColor,
-      ),
-      const SizedBox(height: 8),
-      _buildWeeklyRow(
-        title: 'Fim de Semana · Apenas Nativos no $channelLabel',
-        ctrls: weNat,
-        badgeColor: const Color(0xFF0D9488),
-      ),
-    ];
+  void _onFieldChanged(_WeeklyChannelCtrls ctrls) {
+    setState(() {
+      ctrls.edited = true;
+      _validationError = _computeValidationError();
+    });
   }
 
   void _submit() {
@@ -654,71 +880,546 @@ class _HourglassAttendanceEditDialogState
       setState(() => _monthError = 'Use AAAA-MM (ex: 2026-12)');
       return;
     }
+    final valErr = _computeValidationError();
+    if (valErr != null) {
+      setState(() => _validationError = valErr);
+      return;
+    }
 
-    final nextChannels = HourglassAttendanceChannels.fromWeekly(
-      mwNativosWeeks: _natMw.parsedNonNeg(),
-      weNativosWeeks: _natWe.parsedNonNeg(),
-      mwHallTotalWeeks: _hallMwTot.parsedNonNeg(),
-      weHallTotalWeeks: _hallWeTot.parsedNonNeg(),
-      mwHallNativosWeeks: _hallMwNat.parsedNonNeg(),
-      weHallNativosWeeks: _hallWeNat.parsedNonNeg(),
-      mwZoomTotalWeeks: _zoomMwTot.parsedNonNeg(),
-      weZoomTotalWeeks: _zoomWeTot.parsedNonNeg(),
-      mwZoomNativosWeeks: _zoomMwNat.parsedNonNeg(),
-      weZoomNativosWeeks: _zoomWeNat.parsedNonNeg(),
-      mwWhatsappTotalWeeks: _waMwTot.parsedNonNeg(),
-      weWhatsappTotalWeeks: _waWeTot.parsedNonNeg(),
-      mwWhatsappNativosWeeks: _waMwNat.parsedNonNeg(),
-      weWhatsappNativosWeeks: _waWeNat.parsedNonNeg(),
-      mwNativosFallback: _natMw.effectiveFallback(),
-      weNativosFallback: _natWe.effectiveFallback(),
-      mwHallTotalFallback: _hallMwTot.effectiveFallback(),
-      weHallTotalFallback: _hallWeTot.effectiveFallback(),
-      mwHallNativosFallback: _hallMwNat.effectiveFallback(),
-      weHallNativosFallback: _hallWeNat.effectiveFallback(),
-      mwZoomTotalFallback: _zoomMwTot.effectiveFallback(),
-      weZoomTotalFallback: _zoomWeTot.effectiveFallback(),
-      mwZoomNativosFallback: _zoomMwNat.effectiveFallback(),
-      weZoomNativosFallback: _zoomWeNat.effectiveFallback(),
-      mwWhatsappTotalFallback: _waMwTot.effectiveFallback(),
-      weWhatsappTotalFallback: _waWeTot.effectiveFallback(),
-      mwWhatsappNativosFallback: _waMwNat.effectiveFallback(),
-      weWhatsappNativosFallback: _waWeNat.effectiveFallback(),
-    );
-
-    final s88Edited = _s88Mw.edited || _s88We.edited;
     final ex = widget.existingRow;
     final baseRow =
         _rowsByMonth[monthStr] ?? (ex?.month == monthStr ? ex : null);
-    final nextRow = (!s88Edited && baseRow != null)
-        ? baseRow.copyWithChannels(nextChannels)
-        : HourglassAttendanceRow.fromWeeklyCounts(
-            month: monthStr,
-            attendanceGroupId: baseRow?.attendanceGroupId ?? 0,
-            midweekWeeks: _s88Mw.parsedPos(),
-            weekendWeeks: _s88We.parsedPos(),
-            channels: nextChannels,
-            raw: baseRow?.raw ?? const {},
-          );
+
+    final nextRow = HourglassUnifiedAttendanceMath.buildRowFromLocations(
+      month: monthStr,
+      attendanceGroupId: baseRow?.attendanceGroupId ?? 0,
+      mwHallTot: _hallMwTot.parsedNonNeg(),
+      mwHallNat: _hallMwNat.parsedNonNeg(),
+      mwZoomTot: _zoomMwTot.parsedNonNeg(),
+      mwZoomNat: _zoomMwNat.parsedNonNeg(),
+      mwWaTot: _waMwTot.parsedNonNeg(),
+      mwWaNat: _waMwNat.parsedNonNeg(),
+      weHallTot: _hallWeTot.parsedNonNeg(),
+      weHallNat: _hallWeNat.parsedNonNeg(),
+      weZoomTot: _zoomWeTot.parsedNonNeg(),
+      weZoomNat: _zoomWeNat.parsedNonNeg(),
+      weWaTot: _waWeTot.parsedNonNeg(),
+      weWaNat: _waWeNat.parsedNonNeg(),
+      baseRaw: baseRow?.raw ?? const {},
+    );
     Navigator.pop(context, nextRow);
+  }
+
+  Widget _buildNumInput({
+    required _WeeklyChannelCtrls ctrls,
+    required int weekIndex,
+    required String semanticLabel,
+    required bool isError,
+    required bool isDark,
+    Color? fillTint,
+  }) {
+    return Semantics(
+      label: semanticLabel,
+      textField: true,
+      child: SizedBox(
+        width: 46,
+        height: 36,
+        child: TextField(
+          controller: ctrls.ctrls[weekIndex],
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          textAlign: TextAlign.center,
+          textInputAction: TextInputAction.next,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: isError
+                ? Colors.redAccent
+                : (isDark ? Colors.white : Colors.black87),
+          ),
+          onChanged: (_) => _onFieldChanged(ctrls),
+          decoration: InputDecoration(
+            hintText: '—',
+            hintStyle: TextStyle(
+              fontSize: 11.5,
+              color: Colors.grey.withValues(alpha: 0.55),
+            ),
+            filled: true,
+            fillColor: isError
+                ? Colors.redAccent.withValues(alpha: 0.14)
+                : (fillTint ??
+                      (isDark
+                          ? const Color(0xFF1F242D)
+                          : const Color(0xFFF8FAFC))),
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 4,
+              vertical: 8,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(6),
+              borderSide: BorderSide(
+                color: isError
+                    ? Colors.redAccent
+                    : Colors.grey.withValues(alpha: 0.35),
+              ),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(6),
+              borderSide: BorderSide(
+                color: isError
+                    ? Colors.redAccent
+                    : Colors.grey.withValues(alpha: 0.35),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMeetingCard({
+    required String meetingTitle,
+    required String shortDayLabel,
+    required Color accentColor,
+    required _WeeklyChannelCtrls hallTot,
+    required _WeeklyChannelCtrls hallNat,
+    required _WeeklyChannelCtrls zoomTot,
+    required _WeeklyChannelCtrls zoomNat,
+    required _WeeklyChannelCtrls waTot,
+    required _WeeklyChannelCtrls waNat,
+    required bool isDark,
+  }) {
+    final hT = hallTot.parsedNonNeg();
+    final hN = hallNat.parsedNonNeg();
+    final zT = zoomTot.parsedNonNeg();
+    final zN = zoomNat.parsedNonNeg();
+    final wT = waTot.parsedNonNeg();
+    final wN = waNat.parsedNonNeg();
+
+    final summary = HourglassUnifiedAttendanceMath.summarize(
+      hallTot: hT,
+      hallNat: hN,
+      zoomTot: zT,
+      zoomNat: zN,
+      waTot: wT,
+      waNat: wN,
+    );
+
+    final natStrSum = summary.sumNativos != null
+        ? ' / N: ${summary.sumNativos}'
+        : '';
+    final natStrAvg = summary.avgNativos != null
+        ? ' / N: ${HourglassUnifiedAttendanceMath.fmtDecimal(summary.avgNativos!)}'
+        : '';
+
+    String locStat(int sum, int? natSum, int count) {
+      if (count == 0) return '—';
+      final avg = HourglassUnifiedAttendanceMath.fmtDecimal(sum / count);
+      final natPart = natSum != null
+          ? ' (${HourglassUnifiedAttendanceMath.fmtDecimal(natSum / count)} nat.)'
+          : '';
+      return 'Soma $sum · Méd. $avg$natPart';
+    }
+
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: accentColor.withValues(alpha: 0.35),
+          width: 1.2,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Cabeçalho do card + Pílulas ao vivo de Soma Total, Reuniões e Média
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: accentColor.withValues(alpha: isDark ? 0.22 : 0.08),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(9),
+              ),
+            ),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: accentColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        meetingTitle,
+                        softWrap: true,
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13.5,
+                          color: isDark ? Colors.white : accentColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    _summaryPill(
+                      label: 'Reuniões',
+                      value: '${summary.launchedCount}',
+                      color: const Color(0xFF475569),
+                      isDark: isDark,
+                    ),
+                    _summaryPill(
+                      label: 'Soma S-88',
+                      value: 'T: ${summary.sumTotal}$natStrSum',
+                      color: accentColor,
+                      isDark: isDark,
+                    ),
+                    _summaryPill(
+                      label: 'Média (${summary.launchedCount}r)',
+                      value:
+                          'T: ${HourglassUnifiedAttendanceMath.fmtDecimal(summary.avgTotal)}$natStrAvg',
+                      color: const Color(0xFF0F766E),
+                      isDark: isDark,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(10),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Linha de cabeçalho dos grupos de locais
+                  Row(
+                    children: [
+                      const SizedBox(
+                        width: 34,
+                        child: Text(
+                          'Sem.',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.grey,
+                          ),
+                        ),
+                      ),
+                      _locHeader('Salão', const Color(0xFFB45309)),
+                      const SizedBox(width: 8),
+                      _locHeader('Zoom', const Color(0xFF2563EB)),
+                      const SizedBox(width: 8),
+                      _locHeader('WhatsApp', const Color(0xFF16A34A)),
+                      const SizedBox(width: 8),
+                      Container(
+                        width: 96,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              'Total S-88',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.bold,
+                                color: accentColor,
+                              ),
+                            ),
+                            const Text(
+                              'Tot / Nat (Auto)',
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                color: Colors.grey,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  // Semanas S1..S5
+                  for (var w = 0; w < 5; w++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 5),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 34,
+                            child: Text(
+                              'S${w + 1}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                                color: summary.s88WeeklyTotals[w] != null
+                                    ? accentColor
+                                    : Colors.grey,
+                              ),
+                            ),
+                          ),
+                          // Salão Tot & Nat
+                          _buildNumInput(
+                            ctrls: hallTot,
+                            weekIndex: w,
+                            semanticLabel:
+                                '$shortDayLabel S${w + 1} Salão Total',
+                            isError: false,
+                            isDark: isDark,
+                            fillTint: const Color(0xFFB45309)
+                                .withValues(alpha: isDark ? 0.12 : 0.05),
+                          ),
+                          const SizedBox(width: 4),
+                          _buildNumInput(
+                            ctrls: hallNat,
+                            weekIndex: w,
+                            semanticLabel:
+                                '$shortDayLabel S${w + 1} Salão Nativos',
+                            isError:
+                                hN[w] != null &&
+                                hN[w]! > 0 &&
+                                (hT[w] == null || hN[w]! > hT[w]!),
+                            isDark: isDark,
+                            fillTint: const Color(0xFFB45309)
+                                .withValues(alpha: isDark ? 0.12 : 0.05),
+                          ),
+                          const SizedBox(width: 8),
+                          // Zoom Tot & Nat
+                          _buildNumInput(
+                            ctrls: zoomTot,
+                            weekIndex: w,
+                            semanticLabel:
+                                '$shortDayLabel S${w + 1} Zoom Total',
+                            isError: false,
+                            isDark: isDark,
+                            fillTint: const Color(0xFF2563EB)
+                                .withValues(alpha: isDark ? 0.12 : 0.05),
+                          ),
+                          const SizedBox(width: 4),
+                          _buildNumInput(
+                            ctrls: zoomNat,
+                            weekIndex: w,
+                            semanticLabel:
+                                '$shortDayLabel S${w + 1} Zoom Nativos',
+                            isError:
+                                zN[w] != null &&
+                                zN[w]! > 0 &&
+                                (zT[w] == null || zN[w]! > zT[w]!),
+                            isDark: isDark,
+                            fillTint: const Color(0xFF2563EB)
+                                .withValues(alpha: isDark ? 0.12 : 0.05),
+                          ),
+                          const SizedBox(width: 8),
+                          // WhatsApp Tot & Nat
+                          _buildNumInput(
+                            ctrls: waTot,
+                            weekIndex: w,
+                            semanticLabel:
+                                '$shortDayLabel S${w + 1} WhatsApp Total',
+                            isError: false,
+                            isDark: isDark,
+                            fillTint: const Color(0xFF16A34A)
+                                .withValues(alpha: isDark ? 0.12 : 0.05),
+                          ),
+                          const SizedBox(width: 4),
+                          _buildNumInput(
+                            ctrls: waNat,
+                            weekIndex: w,
+                            semanticLabel:
+                                '$shortDayLabel S${w + 1} WhatsApp Nativos',
+                            isError:
+                                wN[w] != null &&
+                                wN[w]! > 0 &&
+                                (wT[w] == null || wN[w]! > wT[w]!),
+                            isDark: isDark,
+                            fillTint: const Color(0xFF16A34A)
+                                .withValues(alpha: isDark ? 0.12 : 0.05),
+                          ),
+                          const SizedBox(width: 8),
+                          // Total S-88 auto-calculado
+                          Container(
+                            width: 96,
+                            height: 36,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: summary.s88WeeklyTotals[w] != null
+                                  ? accentColor.withValues(
+                                      alpha: isDark ? 0.25 : 0.12,
+                                    )
+                                  : (isDark
+                                        ? const Color(0xFF1E222A)
+                                        : const Color(0xFFF1F5F9)),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: summary.s88WeeklyTotals[w] != null
+                                    ? accentColor.withValues(alpha: 0.45)
+                                    : Colors.grey.withValues(alpha: 0.25),
+                              ),
+                            ),
+                            child: Text(
+                              summary.s88WeeklyTotals[w] != null
+                                  ? '${summary.s88WeeklyTotals[w]}${summary.s88WeeklyNativos[w] != null ? ' / ${summary.s88WeeklyNativos[w]}n' : ''}'
+                                  : '—',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.bold,
+                                color: summary.s88WeeklyTotals[w] != null
+                                    ? (isDark ? Colors.white : accentColor)
+                                    : Colors.grey,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 4),
+                  // Resumo por local (Soma Total e Média por local)
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        'Salão: ${locStat(summary.hallSum, summary.hallNatSum, summary.hallCount)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFFB45309),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        'Zoom: ${locStat(summary.zoomSum, summary.zoomNatSum, summary.zoomCount)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFF2563EB),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        'WhatsApp: ${locStat(summary.waSum, summary.waNatSum, summary.waCount)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFF16A34A),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _locHeader(String name, Color color) {
+    return Container(
+      width: 96,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.11),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Column(
+        children: [
+          Text(
+            name,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+              color: color,
+            ),
+          ),
+          const Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              Text('Tot.', style: TextStyle(fontSize: 9.5, color: Colors.grey)),
+              Text('Nat.', style: TextStyle(fontSize: 9.5, color: Colors.grey)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryPill({
+    required String label,
+    required String value,
+    required Color color,
+    required bool isDark,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: isDark ? 0.24 : 0.12),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Text.rich(
+        TextSpan(
+          style: TextStyle(
+            fontSize: 11.5,
+            color: isDark ? Colors.white : Colors.black87,
+          ),
+          children: [
+            TextSpan(
+              text: '$label: ',
+              style: const TextStyle(fontWeight: FontWeight.w500),
+            ),
+            TextSpan(
+              text: value,
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: isDark ? Colors.white : color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final currentText = _monthCtrl.text.trim();
     final dropdownMonth = _selectableMonths.contains(currentText)
         ? currentText
         : null;
-    final existingForCur = _rowsByMonth[currentText];
 
     return AlertDialog(
       title: Text(
         widget.existingRow == null
-            ? 'Registrar / Detalhar Assistência Mensal'
+            ? 'Editar Assistência (Salão · Zoom · WhatsApp)'
             : 'Editar Assistência · ${widget.existingRow!.month}',
       ),
       content: SizedBox(
-        width: 510,
+        width: 580,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -759,7 +1460,7 @@ class _HourglassAttendanceEditDialogState
                       readOnly: widget.existingRow != null,
                       decoration: InputDecoration(
                         labelText: 'Mês (AAAA-MM)',
-                        hintText: 'Ex: 2026-08',
+                        hintText: 'Ex: 2026-12',
                         errorText: _monthError,
                         isDense: true,
                         border: const OutlineInputBorder(),
@@ -776,91 +1477,82 @@ class _HourglassAttendanceEditDialogState
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 's88', label: Text('Total S-88')),
-                    ButtonSegment(value: 'nativos', label: Text('Nativos')),
-                    ButtonSegment(value: 'salao', label: Text('Salão')),
-                    ButtonSegment(value: 'zoom', label: Text('Zoom')),
-                    ButtonSegment(value: 'whatsapp', label: Text('WhatsApp')),
-                  ],
-                  selected: {_activeTab},
-                  onSelectionChanged: (s) =>
-                      setState(() => _activeTab = s.first),
-                ),
+              const SizedBox(height: 8),
+              const Text(
+                'Informe Total e Nativos em cada local (Salão, Zoom e WhatsApp). O Total S-88, a soma total e a média pelas reuniões lançadas são calculados automaticamente.',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
-              const SizedBox(height: 12),
-              if (_activeTab == 's88') ...[
-                if (existingForCur != null &&
-                    !existingForCur.hasWeeklyBreakdown &&
-                    (existingForCur.mwAvg > 0 || existingForCur.weAvg > 0))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      'Totais S-88 salvos neste mês: Meio ${existingForCur.mwAvg.round()} · Fim ${existingForCur.weAvg.round()}. Preencha S1..S5 apenas se desejar recalcular.',
-                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+              if (_prefilledFromLegacy) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0D9488).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Text(
+                    'Salão pré-preenchido a partir do S-88 já salvo (S-88 menos Zoom e WhatsApp) para preservar seus totais.',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: Color(0xFF0F766E),
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
-                _buildWeeklyRow(
-                  title: 'Reunião de Meio de Semana (S1..S5)',
-                  ctrls: _s88Mw,
-                  allowZero: false,
                 ),
-                const SizedBox(height: 12),
-                _buildWeeklyRow(
-                  title: 'Reunião de Fim de Semana (S1..S5)',
-                  ctrls: _s88We,
-                  allowZero: false,
-                  badgeColor: const Color(0xFF0D9488),
+              ],
+              if (_validationError != null) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.redAccent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: Colors.redAccent.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Text(
+                    _validationError!,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: Colors.redAccent,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
-              ] else if (_activeTab == 'nativos') ...[
-                const Text(
-                  'Registre por semana (S1..S5) apenas os Nativos (Ticunas) presentes — compõe as médias/% do relatório SC sem alterar os totais S-88.',
-                  style: TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                const SizedBox(height: 10),
-                _buildWeeklyRow(
-                  title: 'Nativos · Meio de Semana (S1..S5)',
-                  ctrls: _natMw,
-                  badgeColor: const Color(0xFF0F766E),
-                ),
-                const SizedBox(height: 12),
-                _buildWeeklyRow(
-                  title: 'Nativos · Fim de Semana (S1..S5)',
-                  ctrls: _natWe,
-                  badgeColor: const Color(0xFF0F766E),
-                ),
-              ] else if (_activeTab == 'salao')
-                ..._buildRemoteSection(
-                  channelLabel: 'Salão',
-                  primaryColor: const Color(0xFFB45309),
-                  mwTot: _hallMwTot,
-                  mwNat: _hallMwNat,
-                  weTot: _hallWeTot,
-                  weNat: _hallWeNat,
-                  attendanceVerb: 'presente',
-                )
-              else if (_activeTab == 'zoom')
-                ..._buildRemoteSection(
-                  channelLabel: 'Zoom',
-                  primaryColor: const Color(0xFF2563EB),
-                  mwTot: _zoomMwTot,
-                  mwNat: _zoomMwNat,
-                  weTot: _zoomWeTot,
-                  weNat: _zoomWeNat,
-                )
-              else
-                ..._buildRemoteSection(
-                  channelLabel: 'WhatsApp',
-                  primaryColor: const Color(0xFF16A34A),
-                  mwTot: _waMwTot,
-                  mwNat: _waMwNat,
-                  weTot: _waWeTot,
-                  weNat: _waWeNat,
-                ),
+              ],
+              const SizedBox(height: 10),
+              _buildMeetingCard(
+                meetingTitle: 'Quinta (Reunião do meio de semana)',
+                shortDayLabel: 'Quinta',
+                accentColor: const Color(0xFF1E40AF),
+                hallTot: _hallMwTot,
+                hallNat: _hallMwNat,
+                zoomTot: _zoomMwTot,
+                zoomNat: _zoomMwNat,
+                waTot: _waMwTot,
+                waNat: _waMwNat,
+                isDark: isDark,
+              ),
+              const SizedBox(height: 10),
+              _buildMeetingCard(
+                meetingTitle: 'Sábado (Reunião do fim de semana)',
+                shortDayLabel: 'Sábado',
+                accentColor: const Color(0xFF0D9488),
+                hallTot: _hallWeTot,
+                hallNat: _hallWeNat,
+                zoomTot: _zoomWeTot,
+                zoomNat: _zoomWeNat,
+                waTot: _waWeTot,
+                waNat: _waWeNat,
+                isDark: isDark,
+              ),
             ],
           ),
         ),
@@ -870,9 +1562,10 @@ class _HourglassAttendanceEditDialogState
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancelar'),
         ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Salvar Assistência'),
+        FilledButton.icon(
+          icon: const Icon(Icons.save_outlined, size: 18),
+          onPressed: _validationError != null ? null : _submit,
+          label: const Text('Salvar Assistência'),
         ),
       ],
     );

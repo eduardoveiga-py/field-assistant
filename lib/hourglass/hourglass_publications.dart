@@ -466,6 +466,13 @@ class HourglassPublicationsState {
     for (final i in items) i.id: i,
   };
 
+  static const String defaultBookIconThumbKey = '__default_book_icon__';
+
+  bool hasRealThumbnail(String publicationId) {
+    if (publicationId.startsWith('__')) return false;
+    return thumbnailBytesFor(publicationId) != null;
+  }
+
   Uint8List? thumbnailBytesFor(String publicationId) {
     final raw = thumbnailsBase64[publicationId]?.trim() ?? '';
     if (raw.isEmpty) return null;
@@ -477,6 +484,13 @@ class HourglassPublicationsState {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Retorna a miniatura real cadastrada da publicação ou, na ausência dela,
+  /// o ícone padrão de livro salvo em [defaultBookIconThumbKey].
+  Uint8List? thumbnailOrDefaultBytesFor(String publicationId) {
+    return thumbnailBytesFor(publicationId) ??
+        thumbnailBytesFor(defaultBookIconThumbKey);
   }
 
   HourglassPublicationMonthReport? monthReportFor(String monthKey) {

@@ -39,11 +39,104 @@ class HourglassPublicationCovers {
   static const String jwHubLogoKey = '__jw_hub_logo__';
   static const String jwHubLogoAssetPath =
       'assets/publications/covers/jw_hub_logo.png';
+  static const String defaultBookIconKey =
+      HourglassPublicationsState.defaultBookIconThumbKey;
+  static const String defaultBookIconAssetPath =
+      'assets/publications/covers/default_book_icon.png';
 
   static Future<Uint8List?> loadDefaultJwHubLogoBytes() =>
       loadBytes(jwHubLogoAssetPath);
 
+  static Future<Uint8List?> loadDefaultBookIconBytes() =>
+      loadBytes(defaultBookIconAssetPath);
+
+  static Future<String?> loadDefaultBookIconBase64() =>
+      loadBase64(defaultBookIconAssetPath);
+
   static const List<HourglassBuiltInCoverSpec> specs = [
+    // Livros
+    HourglassBuiltInCoverSpec(
+      key: 'lfb',
+      assetPath: 'assets/publications/covers/pub_lfb.jpg',
+      defaultPubId: 'pub_lfb',
+      code: 'lfb',
+      orderCode: 'lfb-TCN',
+      reportName: '(lfb) Lições da Bíblia',
+      fullName: 'Aprenda com as Histórias da Bíblia',
+      categoryId: 'books',
+    ),
+    // Brochuras e livretos
+    HourglassBuiltInCoverSpec(
+      key: 'hf',
+      assetPath: 'assets/publications/covers/pub_hf.jpg',
+      defaultPubId: 'pub_hf',
+      code: 'hf',
+      orderCode: 'hf-TCN',
+      reportName: '(hf) Família',
+      fullName: 'Você Pode Ter uma Família Feliz',
+      categoryId: 'brochures',
+    ),
+    HourglassBuiltInCoverSpec(
+      key: 'ld',
+      assetPath: 'assets/publications/covers/pub_ld.jpg',
+      defaultPubId: 'pub_ld',
+      code: 'ld',
+      orderCode: 'ld-TCN',
+      reportName: '(ld) Escute a Deus',
+      fullName: 'Escute a Deus',
+      categoryId: 'brochures',
+    ),
+    HourglassBuiltInCoverSpec(
+      key: 'lffi',
+      assetPath: 'assets/publications/covers/pub_lffi.jpg',
+      defaultPubId: 'pub_lffi',
+      code: 'lffi',
+      orderCode: 'lffi-TCN',
+      reportName: '(lffi) Seja Feliz para Sempre! (brochura)',
+      fullName: 'Seja Feliz para Sempre! — Comece a Aprender sobre a Bíblia',
+      categoryId: 'brochures',
+    ),
+    HourglassBuiltInCoverSpec(
+      key: 'll',
+      assetPath: 'assets/publications/covers/pub_ll.jpg',
+      defaultPubId: 'pub_ll',
+      code: 'll',
+      orderCode: 'll-TCN',
+      reportName: '(ll) Escute e Viva',
+      fullName: 'Escute a Deus e Viva para Sempre',
+      categoryId: 'brochures',
+    ),
+    HourglassBuiltInCoverSpec(
+      key: 'lmd',
+      assetPath: 'assets/publications/covers/pub_lmd.jpg',
+      defaultPubId: 'pub_lmd',
+      code: 'lmd',
+      orderCode: 'lmd-TCN',
+      reportName: '(lmd) Ame as Pessoas',
+      fullName: 'Ame as Pessoas — Faça Discípulos',
+      categoryId: 'brochures',
+    ),
+    HourglassBuiltInCoverSpec(
+      key: 'wfg',
+      assetPath: 'assets/publications/covers/pub_wfg.jpg',
+      defaultPubId: 'pub_wfg',
+      code: 'wfg',
+      orderCode: 'wfg-TCN',
+      reportName: '(wfg) Aprenda com a Sabedoria de Jesus',
+      fullName: 'Aprenda com a Sabedoria de Jesus',
+      categoryId: 'brochures',
+    ),
+    // Folhetos
+    HourglassBuiltInCoverSpec(
+      key: 'inv',
+      assetPath: 'assets/publications/covers/pub_inv.jpg',
+      defaultPubId: 'pub_inv',
+      code: 'inv',
+      orderCode: 'inv-TCN',
+      reportName: '(inv) Convite para Reuniões Cristãs',
+      fullName: 'Convite para Reuniões Cristãs',
+      categoryId: 'tracts',
+    ),
     HourglassBuiltInCoverSpec(
       key: 'tsfr',
       assetPath: 'assets/publications/covers/pub_tsfr.jpg',
@@ -78,14 +171,14 @@ class HourglassPublicationCovers {
       bibleRef: 'João 5:28, 29',
     ),
     HourglassBuiltInCoverSpec(
-      key: 'lffi',
-      assetPath: 'assets/publications/covers/pub_lffi.jpg',
-      defaultPubId: 'pub_lffi',
-      code: 'lffi',
-      orderCode: 'lffi-TCN',
-      reportName: '(lffi) Seja Feliz para Sempre! (brochura)',
-      fullName: 'Seja Feliz para Sempre! — Comece a Aprender sobre a Bíblia',
-      categoryId: 'brochures',
+      key: 'g18_2',
+      assetPath: 'assets/publications/covers/pub_g18_2.jpg',
+      defaultPubId: 'pub_g18_2',
+      code: 'g18.2',
+      orderCode: 'g18.2-TCN',
+      reportName: '(g18.2) Despertai!',
+      fullName: 'Despertai! Nº 2 de 2018',
+      categoryId: 'magazines',
     ),
     HourglassBuiltInCoverSpec(
       key: 'g19_2',
@@ -98,6 +191,36 @@ class HourglassPublicationCovers {
       categoryId: 'magazines',
     ),
     HourglassBuiltInCoverSpec(
+      key: 'g22_1',
+      assetPath: 'assets/publications/covers/pub_g22_1.jpg',
+      defaultPubId: 'pub_g22_1',
+      code: 'g22.1',
+      orderCode: 'g22.1-TCN',
+      reportName: '(g22.1) Despertai!',
+      fullName: 'Despertai! Nº 1 de 2022',
+      categoryId: 'magazines',
+    ),
+    HourglassBuiltInCoverSpec(
+      key: 'wp18_3',
+      assetPath: 'assets/publications/covers/pub_wp18_3.jpg',
+      defaultPubId: 'pub_wp18_3',
+      code: 'wp18.3',
+      orderCode: 'wp18.3-TCN',
+      reportName: '(wp18.3) A Sentinela (público)',
+      fullName: 'A Sentinela (público) Nº 3 de 2018',
+      categoryId: 'magazines',
+    ),
+    HourglassBuiltInCoverSpec(
+      key: 'wp19_2',
+      assetPath: 'assets/publications/covers/pub_wp19_2.jpg',
+      defaultPubId: 'pub_wp19_2',
+      code: 'wp19.2',
+      orderCode: 'wp19.2-TCN',
+      reportName: '(wp19.2) A Sentinela (público)',
+      fullName: 'A Sentinela (público) Nº 2 de 2019',
+      categoryId: 'magazines',
+    ),
+    HourglassBuiltInCoverSpec(
       key: 'wp21_2',
       assetPath: 'assets/publications/covers/pub_wp21_2.jpg',
       defaultPubId: 'pub_wp21_2',
@@ -106,6 +229,34 @@ class HourglassPublicationCovers {
       reportName: '(wp21.2) A Sentinela (público)',
       fullName:
           'A Sentinela (público) Nº 2 de 2021 — Um Mundo Melhor Está Próximo',
+      categoryId: 'magazines',
+    ),
+    // Revistas adicionais prontas para cadastro no estoque
+    HourglassBuiltInCoverSpec(
+      key: 'g20_2',
+      assetPath: 'assets/publications/covers/mag_g20_2.jpg',
+      code: 'g20.2',
+      orderCode: 'g20.2-TCN',
+      reportName: '(g20.2) Despertai!',
+      fullName: 'Despertai! Nº 2 de 2020 — 5 Perguntas sobre o Sofrimento',
+      categoryId: 'magazines',
+    ),
+    HourglassBuiltInCoverSpec(
+      key: 'g26_1',
+      assetPath: 'assets/publications/covers/mag_g26_1.jpg',
+      code: 'g26.1',
+      orderCode: 'g26.1-TCN',
+      reportName: '(g26.1) Despertai!',
+      fullName: 'Despertai! Nº 1 de 2026 — Como Lidar com a Solidão',
+      categoryId: 'magazines',
+    ),
+    HourglassBuiltInCoverSpec(
+      key: 'wp26_1',
+      assetPath: 'assets/publications/covers/mag_wp26_1.jpg',
+      code: 'wp26.1',
+      orderCode: 'wp26.1-TCN',
+      reportName: '(wp26.1) A Sentinela (público)',
+      fullName: 'A Sentinela (público) Nº 1 de 2026 — Haverá Paz Mundial?',
       categoryId: 'magazines',
     ),
     // Capas adicionais prontas para folhetos / pedidos pendentes (ex.: T-pry-TCN)
@@ -225,11 +376,16 @@ class HourglassPublicationCovers {
   }
 
   /// Carrega em Base64 o mapa `{publicationId: base64}` para todas as publicações
-  /// que correspondem ao catálogo oficial de capas (padrão Ticuna + adicionais já cadastrados).
+  /// que correspondem ao catálogo oficial de capas (padrão Ticuna + adicionais já cadastrados),
+  /// além do ícone padrão em alta qualidade para itens ainda sem miniatura própria.
   static Future<Map<String, String>> loadDefaultActiveThumbnailsBase64({
     List<HourglassPublicationItem>? items,
   }) async {
     final out = <String, String>{};
+    final defaultBookB64 = await loadDefaultBookIconBase64();
+    if (defaultBookB64 != null && defaultBookB64.isNotEmpty) {
+      out[defaultBookIconKey] = defaultBookB64;
+    }
     if (items != null && items.isNotEmpty) {
       for (final item in items) {
         final spec = matchSpecForItem(item);

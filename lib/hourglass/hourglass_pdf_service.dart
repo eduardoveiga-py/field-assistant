@@ -44,100 +44,227 @@ class HourglassPdfService {
       ),
     );
 
-    final navy = PdfColor.fromInt(0xFF1B365D);
+    final navy = PdfColor.fromInt(0xFF0F2744);
+    final teal = PdfColor.fromInt(0xFF0D9488);
+    final indigo = PdfColor.fromInt(0xFF2563EB);
+    final amber = PdfColor.fromInt(0xFFB45309);
     final slate = PdfColor.fromInt(0xFF475569);
     final border = PdfColor.fromInt(0xFFCBD5E1);
     final lightBg = PdfColor.fromInt(0xFFF8FAFC);
 
+    final activePubsCount = ws.publishers.where((p) => !p.isInactive).length;
+    final avgHrsExec = recentTotals.isNotEmpty
+        ? recentTotals.fold<double>(0, (s, e) => s + e.totalHours) /
+              recentTotals.length
+        : 0.0;
+    final avgStdExec = recentTotals.isNotEmpty
+        ? recentTotals.fold<int>(0, (s, e) => s + e.totalStudies) /
+              recentTotals.length
+        : 0.0;
+    final latestAtt = recentAtt.isNotEmpty ? recentAtt.first : null;
+    final workedPct = health.isNotEmpty
+        ? ((health
+                          .where(
+                            (h) =>
+                                h.lastRecord != null ||
+                                h.activeCheckout != null,
+                          )
+                          .length /
+                      health.length) *
+                  100)
+              .round()
+        : 0;
+
     pdf.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.fromLTRB(28, 28, 28, 30),
-        footer: (ctx) => pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [
-            pw.Text(
-              'Hourglass Hub · S-13 & Estatísticas Congregacionais',
-              style: pw.TextStyle(fontSize: 8, color: slate),
-            ),
-            pw.Text(
-              'Página ${ctx.pageNumber} de ${ctx.pagesCount}',
-              style: pw.TextStyle(fontSize: 8, color: slate),
-            ),
-          ],
+        margin: const pw.EdgeInsets.fromLTRB(26, 24, 26, 28),
+        footer: (ctx) => pw.Container(
+          padding: const pw.EdgeInsets.only(top: 6),
+          decoration: pw.BoxDecoration(
+            border: pw.Border(top: pw.BorderSide(color: border, width: 0.5)),
+          ),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text(
+                'Hourglass Hub · S-13 & Estatísticas Congregacionais · $congLabel',
+                style: pw.TextStyle(fontSize: 7.8, color: slate),
+              ),
+              pw.Text(
+                'Página ${ctx.pageNumber} de ${ctx.pagesCount}',
+                style: pw.TextStyle(
+                  fontSize: 7.8,
+                  fontWeight: pw.FontWeight.bold,
+                  color: navy,
+                ),
+              ),
+            ],
+          ),
         ),
         build: (ctx) => [
           pw.Container(
-            padding: const pw.EdgeInsets.all(12),
+            padding: const pw.EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
             decoration: pw.BoxDecoration(
               color: navy,
-              borderRadius: pw.BorderRadius.circular(6),
+              borderRadius: pw.BorderRadius.circular(8),
             ),
             child: pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: pw.CrossAxisAlignment.center,
               children: [
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(
-                      'PAINEL EXECUTIVO & REGISTRO S-13',
-                      style: pw.TextStyle(
-                        fontSize: 9,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColor.fromInt(0xFF93C5FD),
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: pw.BoxDecoration(
+                          color: PdfColor.fromInt(0xFF1E3A8A),
+                          borderRadius: pw.BorderRadius.circular(4),
+                        ),
+                        child: pw.Text(
+                          'PAINEL EXECUTIVO & REGISTRO S-13',
+                          style: pw.TextStyle(
+                            fontSize: 7.6,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColor.fromInt(0xFF93C5FD),
+                          ),
+                        ),
                       ),
-                    ),
-                    pw.SizedBox(height: 2),
-                    pw.Text(
-                      congLabel,
-                      style: pw.TextStyle(
-                        fontSize: 16,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.white,
+                      pw.SizedBox(height: 5),
+                      pw.Text(
+                        congLabel,
+                        style: pw.TextStyle(
+                          fontSize: 16,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.white,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-                pw.Text(
-                  '${ws.publishers.length} pub. · ${ws.territories.length} territ.',
-                  style: pw.TextStyle(
-                    fontSize: 10,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.white,
+                pw.Container(
+                  padding: const pw.EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: pw.BoxDecoration(
+                    color: PdfColor.fromInt(0xFF172554),
+                    borderRadius: pw.BorderRadius.circular(6),
+                    border: pw.Border.all(
+                      color: PdfColor.fromInt(0xFF3B82F6),
+                      width: 0.6,
+                    ),
+                  ),
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.end,
+                    children: [
+                      pw.Text(
+                        '${ws.publishers.length} publicadores',
+                        style: pw.TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.white,
+                        ),
+                      ),
+                      pw.Text(
+                        '${ws.territories.length} territórios cadastrados',
+                        style: pw.TextStyle(
+                          fontSize: 8.0,
+                          color: PdfColor.fromInt(0xFFBFDBFE),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
           ),
-          pw.SizedBox(height: 14),
+          pw.SizedBox(height: 10),
+          pw.Row(
+            children: [
+              pw.Expanded(
+                child: _modernKpiCard(
+                  title: 'BASE ATIVA',
+                  value: '$activePubsCount pub.',
+                  subtitle: '${ws.fsGroups.length} grupo(s) de campo',
+                  accent: navy,
+                  border: border,
+                ),
+              ),
+              pw.SizedBox(width: 8),
+              pw.Expanded(
+                child: _modernKpiCard(
+                  title: 'CAMPO (MÉDIA 6M)',
+                  value: '${avgHrsExec.round()}h/mês',
+                  subtitle: '${avgStdExec.toStringAsFixed(1)} estudos/mês',
+                  accent: indigo,
+                  border: border,
+                ),
+              ),
+              pw.SizedBox(width: 8),
+              pw.Expanded(
+                child: _modernKpiCard(
+                  title: 'ASSISTÊNCIA S-88',
+                  value: latestAtt != null
+                      ? '${latestAtt.mwAvg.round()} / ${latestAtt.weAvg.round()}'
+                      : '—',
+                  subtitle: latestAtt != null
+                      ? '${latestAtt.month} · Quinta / Sábado'
+                      : 'Sem lançamentos',
+                  accent: teal,
+                  border: border,
+                ),
+              ),
+              pw.SizedBox(width: 8),
+              pw.Expanded(
+                child: _modernKpiCard(
+                  title: 'TERRITÓRIOS S-13',
+                  value: '${health.length} cartões',
+                  subtitle: '$workedPct% com registro',
+                  accent: amber,
+                  border: border,
+                ),
+              ),
+            ],
+          ),
+          pw.SizedBox(height: 12),
           if (windowCmp != null) ...[
             pw.Container(
               padding: const pw.EdgeInsets.all(8),
               decoration: pw.BoxDecoration(
                 color: PdfColor.fromInt(0xFFEFF6FF),
-                border: pw.Border.all(color: border, width: 0.7),
-                borderRadius: pw.BorderRadius.circular(4),
+                border: pw.Border.all(
+                  color: PdfColor.fromInt(0xFF93C5FD),
+                  width: 0.7,
+                ),
+                borderRadius: pw.BorderRadius.circular(6),
               ),
               child: pw.Text(
                 'Indicadores normalizados por publicador (${windowCmp.comparedMonthsCount}m vs ${windowCmp.comparedMonthsCount}m ant., base ${windowCmp.avgRosterActiveCurrent.round()} vs ${windowCmp.avgRosterActivePrevious.round()} pub.): '
                 'Estudos/pub ${windowCmp.avgStudiesPerPubPrevious.toStringAsFixed(2)} -> ${windowCmp.avgStudiesPerPubCurrent.toStringAsFixed(2)} | '
                 'Horas/PR ${windowCmp.hoursPerRegPioneerPrevious.toStringAsFixed(1)}h -> ${windowCmp.hoursPerRegPioneerCurrent.toStringAsFixed(1)}h | '
-                'Assist. Fim Sem. ${windowCmp.weAttendancePctOfPubsPrevious.round()}% -> ${windowCmp.weAttendancePctOfPubsCurrent.round()}% da base.',
-                style: pw.TextStyle(fontSize: 8.5, color: navy),
+                'Assist. Sábado ${windowCmp.weAttendancePctOfPubsPrevious.round()}% -> ${windowCmp.weAttendancePctOfPubsCurrent.round()}% da base.',
+                style: pw.TextStyle(fontSize: 8.4, color: navy),
               ),
             ),
             pw.SizedBox(height: 10),
           ],
           if (recentTotals.isNotEmpty) ...[
-            pw.Text(
-              'TOTAIS MENSAIS RECENTES DE CAMPO',
-              style: pw.TextStyle(
-                fontSize: 10,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
+            _modernSectionHeader(
+              badge: 'S-1',
+              title: 'TOTAIS MENSAIS RECENTES DE CAMPO',
+              accent: navy,
+              border: border,
             ),
-            pw.SizedBox(height: 6),
+            pw.SizedBox(height: 5),
             pw.Table(
               border: pw.TableBorder.all(color: border, width: 0.6),
               children: [
@@ -180,15 +307,13 @@ class HourglassPdfService {
             pw.SizedBox(height: 14),
           ],
           if (recentAtt.isNotEmpty) ...[
-            pw.Text(
-              'ASSISTÊNCIA ÀS REUNIÕES (MÉDIA MENSAL)',
-              style: pw.TextStyle(
-                fontSize: 10,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
+            _modernSectionHeader(
+              badge: 'S-88',
+              title: 'ASSISTÊNCIA ÀS REUNIÕES (MÉDIA MENSAL)',
+              accent: teal,
+              border: border,
             ),
-            pw.SizedBox(height: 6),
+            pw.SizedBox(height: 5),
             pw.Table(
               border: pw.TableBorder.all(color: border, width: 0.6),
               children: [
@@ -196,16 +321,8 @@ class HourglassPdfService {
                   decoration: pw.BoxDecoration(color: navy),
                   children: [
                     _cell('Mês', bold: true, color: PdfColors.white),
-                    _cell(
-                      'Média Meio de Semana',
-                      bold: true,
-                      color: PdfColors.white,
-                    ),
-                    _cell(
-                      'Média Fim de Semana',
-                      bold: true,
-                      color: PdfColors.white,
-                    ),
+                    _cell('Média Quinta', bold: true, color: PdfColors.white),
+                    _cell('Média Sábado', bold: true, color: PdfColors.white),
                   ],
                 ),
                 for (var i = 0; i < recentAtt.length; i++)
@@ -228,15 +345,13 @@ class HourglassPdfService {
             pw.SizedBox(height: 14),
           ],
           if (regionSummaries.length > 1) ...[
-            pw.Text(
-              'COBERTURA & FECHAMENTO S-13 POR REGIÃO',
-              style: pw.TextStyle(
-                fontSize: 10,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
+            _modernSectionHeader(
+              badge: 'MAP',
+              title: 'COBERTURA & FECHAMENTO S-13 POR REGIÃO',
+              accent: indigo,
+              border: border,
             ),
-            pw.SizedBox(height: 6),
+            pw.SizedBox(height: 5),
             pw.Table(
               border: pw.TableBorder.all(color: border, width: 0.6),
               children: [
@@ -281,15 +396,13 @@ class HourglassPdfService {
             pw.SizedBox(height: 14),
           ],
           if (pubTagGroups.isNotEmpty) ...[
-            pw.Text(
-              'EQUIPES & TAGS EXTRAS DOS PUBLICADORES',
-              style: pw.TextStyle(
-                fontSize: 10,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
+            _modernSectionHeader(
+              badge: 'EQP',
+              title: 'EQUIPES & TAGS EXTRAS DOS PUBLICADORES',
+              accent: slate,
+              border: border,
             ),
-            pw.SizedBox(height: 6),
+            pw.SizedBox(height: 5),
             pw.Table(
               border: pw.TableBorder.all(color: border, width: 0.6),
               columnWidths: const {
@@ -328,15 +441,13 @@ class HourglassPdfService {
             ),
             pw.SizedBox(height: 14),
           ],
-          pw.Text(
-            'CARTÃO DE REGISTRO DE TERRITÓRIOS (S-13)',
-            style: pw.TextStyle(
-              fontSize: 10,
-              fontWeight: pw.FontWeight.bold,
-              color: navy,
-            ),
+          _modernSectionHeader(
+            badge: 'S-13',
+            title: 'CARTÃO DE REGISTRO DE TERRITÓRIOS (S-13)',
+            accent: amber,
+            border: border,
           ),
-          pw.SizedBox(height: 6),
+          pw.SizedBox(height: 5),
           pw.Table(
             border: pw.TableBorder.all(color: border, width: 0.6),
             columnWidths: const {
@@ -393,6 +504,126 @@ class HourglassPdfService {
     );
 
     return pdf.save();
+  }
+
+  static pw.Widget _modernSectionHeader({
+    required String badge,
+    required String title,
+    String? subtitle,
+    required PdfColor accent,
+    required PdfColor border,
+  }) {
+    return pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        pw.Container(
+          padding: const pw.EdgeInsets.only(bottom: 3.5),
+          decoration: pw.BoxDecoration(
+            border: pw.Border(bottom: pw.BorderSide(color: border, width: 0.7)),
+          ),
+          child: pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
+            children: [
+              pw.Container(
+                padding: const pw.EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: 2,
+                ),
+                decoration: pw.BoxDecoration(
+                  color: accent,
+                  borderRadius: pw.BorderRadius.circular(3.5),
+                ),
+                child: pw.Text(
+                  badge,
+                  style: pw.TextStyle(
+                    fontSize: 7.4,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColors.white,
+                  ),
+                ),
+              ),
+              pw.SizedBox(width: 6),
+              pw.Expanded(
+                child: pw.Text(
+                  title,
+                  style: pw.TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColor.fromInt(0xFF0F2744),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (subtitle != null && subtitle.trim().isNotEmpty) ...[
+          pw.SizedBox(height: 3),
+          pw.Text(
+            subtitle,
+            style: pw.TextStyle(
+              fontSize: 7.5,
+              color: PdfColor.fromInt(0xFF475569),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  static pw.Widget _modernKpiCard({
+    required String title,
+    required String value,
+    required String subtitle,
+    required PdfColor accent,
+    required PdfColor border,
+  }) {
+    return pw.Container(
+      padding: const pw.EdgeInsets.fromLTRB(8, 6, 8, 6),
+      decoration: pw.BoxDecoration(
+        color: PdfColors.white,
+        borderRadius: pw.BorderRadius.circular(6),
+        border: pw.Border.all(color: border, width: 0.6),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Container(
+            height: 2.2,
+            width: 28,
+            decoration: pw.BoxDecoration(
+              color: accent,
+              borderRadius: pw.BorderRadius.circular(2),
+            ),
+          ),
+          pw.SizedBox(height: 4),
+          pw.Text(
+            title,
+            style: pw.TextStyle(
+              fontSize: 6.8,
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColor.fromInt(0xFF64748B),
+            ),
+          ),
+          pw.SizedBox(height: 2),
+          pw.Text(
+            value,
+            style: pw.TextStyle(
+              fontSize: 12.2,
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColor.fromInt(0xFF0F2744),
+            ),
+          ),
+          pw.SizedBox(height: 1.5),
+          pw.Text(
+            subtitle,
+            style: pw.TextStyle(
+              fontSize: 7.0,
+              color: PdfColor.fromInt(0xFF475569),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   static pw.Widget _cell(
@@ -461,8 +692,9 @@ class HourglassPdfService {
       ),
     );
 
-    final navy = PdfColor.fromInt(0xFF1B365D);
-    final teal = PdfColor.fromInt(0xFF0F766E);
+    final navy = PdfColor.fromInt(0xFF0F2744);
+    final teal = PdfColor.fromInt(0xFF0D9488);
+    final indigo = PdfColor.fromInt(0xFF2563EB);
     final amber = PdfColor.fromInt(0xFFB45309);
     final crimson = PdfColor.fromInt(0xFFB91C1C);
     final slate = PdfColor.fromInt(0xFF475569);
@@ -537,12 +769,15 @@ class HourglassPdfService {
           ],
         ),
         build: (ctx) => [
-          // Cabeçalho Executivo SC
+          // Cabeçalho Executivo SC Moderno
           pw.Container(
-            padding: const pw.EdgeInsets.all(12),
+            padding: const pw.EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
             decoration: pw.BoxDecoration(
               color: navy,
-              borderRadius: pw.BorderRadius.circular(6),
+              borderRadius: pw.BorderRadius.circular(8),
             ),
             child: pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
@@ -552,69 +787,147 @@ class HourglassPdfService {
                   child: pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.start,
                     children: [
-                      pw.Text(
-                        'RELATÓRIO PARA VISITA DO SUPERINTENDENTE DE CIRCUITO',
-                        style: pw.TextStyle(
-                          fontSize: 8.5,
-                          fontWeight: pw.FontWeight.bold,
-                          color: PdfColor.fromInt(0xFF93C5FD),
+                      pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: pw.BoxDecoration(
+                          color: PdfColor.fromInt(0xFF1E3A8A),
+                          borderRadius: pw.BorderRadius.circular(4),
+                        ),
+                        child: pw.Text(
+                          'DOSSIÊ VISITA DO SUPERINTENDENTE DE CIRCUITO',
+                          style: pw.TextStyle(
+                            fontSize: 7.6,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColor.fromInt(0xFF93C5FD),
+                          ),
                         ),
                       ),
-                      pw.SizedBox(height: 2),
+                      pw.SizedBox(height: 5),
                       pw.Text(
                         congLabel,
                         style: pw.TextStyle(
-                          fontSize: 15,
+                          fontSize: 15.5,
                           fontWeight: pw.FontWeight.bold,
                           color: PdfColors.white,
                         ),
                       ),
                       if (ws.congregation.meetingScheduleSummary.isNotEmpty)
-                        pw.Text(
-                          ws.congregation.meetingScheduleSummary,
-                          style: pw.TextStyle(
-                            fontSize: 8.5,
-                            color: PdfColor.fromInt(0xFFDBEAFE),
+                        pw.Padding(
+                          padding: const pw.EdgeInsets.only(top: 2),
+                          child: pw.Text(
+                            ws.congregation.meetingScheduleSummary,
+                            style: pw.TextStyle(
+                              fontSize: 8.2,
+                              color: PdfColor.fromInt(0xFFDBEAFE),
+                            ),
                           ),
                         ),
                     ],
                   ),
                 ),
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.end,
-                  children: [
-                    pw.Text(
-                      sc.periodLabel.toUpperCase(),
-                      style: pw.TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.white,
-                      ),
+                pw.Container(
+                  padding: const pw.EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: pw.BoxDecoration(
+                    color: PdfColor.fromInt(0xFF172554),
+                    borderRadius: pw.BorderRadius.circular(6),
+                    border: pw.Border.all(
+                      color: PdfColor.fromInt(0xFF3B82F6),
+                      width: 0.6,
                     ),
-                    pw.Text(
-                      sc.specialPioneersCount > 0
-                          ? 'Base atual: ${sc.activePublishersCount} ativos (${sc.congregationActivePublishersCount} cong. + ${sc.specialPioneersCount} PE) · ${sc.inactivePublishersCount} inat.'
-                          : 'Base atual: ${sc.activePublishersCount} ativos · ${sc.inactivePublishersCount} inat.',
-                      style: pw.TextStyle(
-                        fontSize: 8.2,
-                        color: PdfColor.fromInt(0xFFDBEAFE),
+                  ),
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.end,
+                    children: [
+                      pw.Text(
+                        sc.periodLabel.toUpperCase(),
+                        style: pw.TextStyle(
+                          fontSize: 8.8,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.white,
+                        ),
                       ),
-                    ),
-                  ],
+                      pw.SizedBox(height: 2),
+                      pw.Text(
+                        sc.specialPioneersCount > 0
+                            ? 'Base: ${sc.activePublishersCount} (${sc.congregationActivePublishersCount} cong. + ${sc.specialPioneersCount} PE) · ${sc.inactivePublishersCount} inat.'
+                            : 'Base: ${sc.activePublishersCount} ativos · ${sc.inactivePublishersCount} inat.',
+                        style: pw.TextStyle(
+                          fontSize: 7.9,
+                          color: PdfColor.fromInt(0xFFDBEAFE),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
-          pw.SizedBox(height: 10),
+          pw.SizedBox(height: 9),
+          // Faixa de Resumo Rápido (KPI Cards)
+          pw.Row(
+            children: [
+              pw.Expanded(
+                child: _modernKpiCard(
+                  title: 'PUBLICADORES & NATIVOS',
+                  value: '${sc.activePublishersCount} ativos',
+                  subtitle:
+                      '${sc.nativeTotalCount} nativos · ${sc.eldersCount} Anc · ${sc.msCount} SM',
+                  accent: navy,
+                  border: border,
+                ),
+              ),
+              pw.SizedBox(width: 7),
+              pw.Expanded(
+                child: _modernKpiCard(
+                  title: 'ATIVIDADE S-1 (${sc.recentTotals.length}M)',
+                  value: sc.recentTotals.isNotEmpty
+                      ? '${(sc.recentTotals.fold<double>(0, (s, m) => s + m.grandTotalHours) / s1Count).round()}h/mês'
+                      : '—',
+                  subtitle: sc.recentTotals.isNotEmpty
+                      ? '${(sc.recentTotals.fold<int>(0, (s, m) => s + m.grandTotalStudies) / s1Count).toStringAsFixed(1)} estudos/mês'
+                      : 'Sem relatórios S-1',
+                  accent: indigo,
+                  border: border,
+                ),
+              ),
+              pw.SizedBox(width: 7),
+              pw.Expanded(
+                child: _modernKpiCard(
+                  title: 'ASSISTÊNCIA S-88 (MÉDIA)',
+                  value:
+                      '${fmtAttNum(sc.avgMidweekAttendance)} / ${fmtAttNum(sc.avgWeekendAttendance)}',
+                  subtitle: 'Quinta / Sábado',
+                  accent: teal,
+                  border: border,
+                ),
+              ),
+              pw.SizedBox(width: 7),
+              pw.Expanded(
+                child: _modernKpiCard(
+                  title: 'TERRITÓRIOS & CIDADE',
+                  value: '${sc.cityAddressStats?.cityTotalAddresses ?? 0} end.',
+                  subtitle:
+                      '${sc.territoryStats.activeCards} cartões · ${sc.unworkedTerritoriesInPeriodCount} s/ trab.',
+                  accent: amber,
+                  border: border,
+                ),
+              ),
+            ],
+          ),
+          pw.SizedBox(height: 11),
 
           // Bloco 1: Rol e Designações + Nativos (Ticunas)
-          pw.Text(
-            '1. COMPOSIÇÃO DO ROL E DESIGNAÇÕES',
-            style: pw.TextStyle(
-              fontSize: 9.5,
-              fontWeight: pw.FontWeight.bold,
-              color: navy,
-            ),
+          _modernSectionHeader(
+            badge: '1',
+            title: 'COMPOSIÇÃO DO ROL E DESIGNAÇÕES',
+            accent: navy,
+            border: border,
           ),
           pw.SizedBox(height: 4),
           pw.Table(
@@ -674,18 +987,13 @@ class HourglassPdfService {
 
           // Bloco 2: Comparativo Normalizado por Publicador (com intervalo exato e Cong. vs PE)
           if (cmp != null) ...[
-            pw.Text(
-              '2. COMPARATIVO REALISTA POR PUBLICADOR (${cmp.currentPeriodSpanLabel.isNotEmpty ? '${cmp.previousPeriodSpanLabel} vs ${cmp.currentPeriodSpanLabel}' : '${monthsWindow}m vs ${monthsWindow}m ANTERIORES'})',
-              style: pw.TextStyle(
-                fontSize: 9.5,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
-            ),
-            pw.SizedBox(height: 2),
-            pw.Text(
-              'Obs.: As colunas Anterior e Atual exibem as MÉDIAS MENSAIS de cada período. No S-1 enviado a Betel, os Pioneiros Especiais (PE) entram na Base Ativa de publicadores, mas suas horas e estudos ficam contabilizados em separado.',
-              style: pw.TextStyle(fontSize: 7.7, color: slate),
+            _modernSectionHeader(
+              badge: '2',
+              title:
+                  'COMPARATIVO REALISTA POR PUBLICADOR (${cmp.currentPeriodSpanLabel.isNotEmpty ? '${cmp.previousPeriodSpanLabel} vs ${cmp.currentPeriodSpanLabel}' : '${monthsWindow}m vs ${monthsWindow}m ANTERIORES'})',
+              subtitle: 'Obs.: As colunas Anterior e Atual exibem as MÉDIAS MENSAIS de cada período. No S-1 enviado a Betel, os Pioneiros Especiais (PE) entram na Base Ativa, mas suas horas e estudos ficam em separado.',
+              accent: indigo,
+              border: border,
             ),
             pw.SizedBox(height: 4),
             if (cmp.hasSignificantHeadcountShift)
@@ -908,7 +1216,7 @@ class HourglassPdfService {
                   decoration: pw.BoxDecoration(color: lightBg),
                   children: [
                     _cell(
-                      'Média Mensal Bruta Cong. (Horas · Est. · Assist. FS)',
+                      'Média Mensal Bruta Cong. (Horas · Est. · Assist. Sábado)',
                       fontSize: 7.8,
                       padding: tblPad,
                     ),
@@ -932,15 +1240,13 @@ class HourglassPdfService {
 
           // Bloco 3: S-1 Totais Mensais por Modalidade + Consolidação (Congregação vs P. Especiais vs Total Geral)
           if (sc.recentTotals.isNotEmpty) ...[
-            pw.Text(
-              '3. HISTÓRICO S-1 NO PERÍODO — MODALIDADES, CONGREGAÇÃO & PIONEIROS ESPECIAIS',
-              style: pw.TextStyle(
-                fontSize: 9.5,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
+            _modernSectionHeader(
+              badge: '3',
+              title: 'HISTÓRICO S-1 NO PERÍODO — MODALIDADES, CONGREGAÇÃO & PIONEIROS ESPECIAIS',
+              accent: navy,
+              border: border,
             ),
-            pw.SizedBox(height: 3),
+            pw.SizedBox(height: 4),
             pw.Text(
               '3A. Atividade Mensal por Modalidade (Quantidade · Horas · Média h/pessoa · Estudos)',
               style: pw.TextStyle(
@@ -1268,20 +1574,15 @@ class HourglassPdfService {
 
           // Bloco 4: Assistência S-88 + Nativos (% cadastrados) + Canais Zoom e WhatsApp
           if (sc.recentAttendance.isNotEmpty) ...[
-            pw.Text(
-              '4. ASSISTÊNCIA ÀS REUNIÕES (S-88 TOTAL · APENAS NATIVOS · ZOOM E WHATSAPP)',
-              style: pw.TextStyle(
-                fontSize: 9.5,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
-            ),
-            pw.SizedBox(height: 2),
-            pw.Text(
-              'Obs.: Total (% sobre Base Ativa mensal) · Apenas Nativos (% sobre ${sc.nativeTotalCount} nativos Ticunas cadastrados). '
-              'Retenção MS÷FS: ${sc.midweekToWeekendRetentionPct != null ? '${sc.midweekToWeekendRetentionPct!.round()}%' : '—'} · '
-              'Visitantes/Estudantes est. FS (acima da base): ${sc.estimatedNonPublisherWeekendVisitors != null ? '${sc.estimatedNonPublisherWeekendVisitors! >= 0 ? '+' : ''}${sc.estimatedNonPublisherWeekendVisitors!.round()}' : '—'}.',
-              style: pw.TextStyle(fontSize: 7.5, color: slate),
+            _modernSectionHeader(
+              badge: '4',
+              title: 'ASSISTÊNCIA ÀS REUNIÕES (S-88 TOTAL · APENAS NATIVOS · ZOOM E WHATSAPP)',
+              subtitle:
+                  'Obs.: Total (% sobre Base Ativa mensal) · Apenas Nativos (% sobre ${sc.nativeTotalCount} nativos Ticunas cadastrados). '
+                  'Retenção Quinta÷Sábado: ${sc.midweekToWeekendRetentionPct != null ? '${sc.midweekToWeekendRetentionPct!.round()}%' : '—'} · '
+                  'Visitantes/Estudantes est. Sábado (acima da base): ${sc.estimatedNonPublisherWeekendVisitors != null ? '${sc.estimatedNonPublisherWeekendVisitors! >= 0 ? '+' : ''}${sc.estimatedNonPublisherWeekendVisitors!.round()}' : '—'}.',
+              accent: teal,
+              border: border,
             ),
             pw.SizedBox(height: 4),
             () {
@@ -1358,28 +1659,28 @@ class HourglassPdfService {
                         padding: tblPad,
                       ),
                       _cell(
-                        'Total MS (% Base)',
+                        'Total Quinta (% Base)',
                         bold: true,
                         color: PdfColors.white,
                         fontSize: 7.3,
                         padding: tblPad,
                       ),
                       _cell(
-                        'Total FS (% Base)',
+                        'Total Sábado (% Base)',
                         bold: true,
                         color: PdfColors.white,
                         fontSize: 7.3,
                         padding: tblPad,
                       ),
                       _cell(
-                        'Nativos MS (% Nat.)',
+                        'Nativos Quinta (% Nat.)',
                         bold: true,
                         color: PdfColors.white,
                         fontSize: 7.3,
                         padding: tblPad,
                       ),
                       _cell(
-                        'Nativos FS (% Nat.)',
+                        'Nativos Sábado (% Nat.)',
                         bold: true,
                         color: PdfColors.white,
                         fontSize: 7.3,
@@ -1411,18 +1712,20 @@ class HourglassPdfService {
                       for (final v in a.mwWeeks) {
                         if (v != null && v > monthPeak) {
                           monthPeak = v;
-                          monthPeakWhere = 'MS';
+                          monthPeakWhere = 'Quinta';
                         }
                       }
                       for (final v in a.weWeeks) {
                         if (v != null && v > monthPeak) {
                           monthPeak = v;
-                          monthPeakWhere = 'FS';
+                          monthPeakWhere = 'Sábado';
                         }
                       }
                       if (monthPeak == 0) {
                         monthPeak = math.max(a.weAvg.round(), a.mwAvg.round());
-                        monthPeakWhere = a.weAvg >= a.mwAvg ? 'FS' : 'MS';
+                        monthPeakWhere = a.weAvg >= a.mwAvg
+                            ? 'Sábado'
+                            : 'Quinta';
                       }
                       return pw.TableRow(
                         decoration: pw.BoxDecoration(
@@ -1562,35 +1865,35 @@ class HourglassPdfService {
                       padding: tblPad,
                     ),
                     _cell(
-                      'Zoom MS (Tot/Nat)',
+                      'Zoom Quinta (Tot/Nat)',
                       bold: true,
                       color: PdfColors.white,
                       fontSize: 7.3,
                       padding: tblPad,
                     ),
                     _cell(
-                      'Zoom FS (Tot/Nat)',
+                      'Zoom Sábado (Tot/Nat)',
                       bold: true,
                       color: PdfColors.white,
                       fontSize: 7.3,
                       padding: tblPad,
                     ),
                     _cell(
-                      'WhatsApp MS (Tot/Nat)',
+                      'WhatsApp Quinta (Tot/Nat)',
                       bold: true,
                       color: PdfColors.white,
                       fontSize: 7.3,
                       padding: tblPad,
                     ),
                     _cell(
-                      'WhatsApp FS (Tot/Nat)',
+                      'WhatsApp Sábado (Tot/Nat)',
                       bold: true,
                       color: PdfColors.white,
                       fontSize: 7.3,
                       padding: tblPad,
                     ),
                     _cell(
-                      'Remoto FS (% S-88)',
+                      'Remoto Sábado (% S-88)',
                       bold: true,
                       color: PdfColors.white,
                       fontSize: 7.3,
@@ -1710,19 +2013,12 @@ class HourglassPdfService {
 
           // Bloco 5: Pioneiros (Regulares 600h + Especiais)
           if (sc.pioneerPacing.isNotEmpty) ...[
-            pw.Text(
-              '5. ACOMPANHAMENTO DE PIONEIROS (REGULARES 600h · ESPECIAIS)',
-              style: pw.TextStyle(
-                fontSize: 9.5,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
-            ),
-            pw.SizedBox(height: 2),
-            pw.Text(
-              'Obs.: "Horas + Créd." soma abono de horas apenas para avaliar o alvo anual e alertas (>60h/mês); créditos NÃO entram nos totais gerais S-1. '
-              '"Est. (Tot./Méd.)" mostra total de estudos / média mensal no Ano de Serviço (ex.: 73/24.3).',
-              style: pw.TextStyle(fontSize: 7.4, color: slate),
+            _modernSectionHeader(
+              badge: '5',
+              title: 'ACOMPANHAMENTO DE PIONEIROS (REGULARES 600h · ESPECIAIS)',
+              subtitle: 'Obs.: "Horas + Créd." soma abono apenas para avaliar alvo anual e alertas (>60h/mês); créditos NÃO entram nos totais S-1. "Est." mostra total / média mensal no Ano de Serviço.',
+              accent: indigo,
+              border: border,
             ),
             pw.SizedBox(height: 4),
             pw.Table(
@@ -1848,78 +2144,385 @@ class HourglassPdfService {
             pw.SizedBox(height: 10),
           ],
 
-          // Bloco 6: Saúde dos Grupos de Serviço de Campo
-          if (sc.groupSummaries.isNotEmpty) ...[
+          // Bloco 6: Saúde dos Grupos de Serviço de Campo + Relação Nominal e Não Designados
+          if (sc.groupSummaries.isNotEmpty ||
+              ws.ungroupedPublishers.isNotEmpty) ...[
+            _modernSectionHeader(
+              badge: '6',
+              title: 'GRUPOS DE SERVIÇO DE CAMPO — SAÚDE, COMPOSIÇÃO NOMINAL E NÃO DESIGNADOS',
+              subtitle: 'Relação completa de grupos com destaque para Superintendente e Ajudante, mais publicadores não designados para grupo.',
+              accent: indigo,
+              border: border,
+            ),
+            pw.SizedBox(height: 5),
+            if (sc.groupSummaries.isNotEmpty) ...[
+              pw.Table(
+                border: pw.TableBorder.all(color: border, width: 0.6),
+                children: [
+                  pw.TableRow(
+                    decoration: pw.BoxDecoration(color: navy),
+                    children: [
+                      _cell('Grupo', bold: true, color: PdfColors.white),
+                      _cell(
+                        'Superintendente / Ajudante',
+                        bold: true,
+                        color: PdfColors.white,
+                      ),
+                      _cell(
+                        'Ativos (PR / PE / Nat. / Inat.)',
+                        bold: true,
+                        color: PdfColors.white,
+                      ),
+                      _cell(
+                        'Relat. Últ. Mês',
+                        bold: true,
+                        color: PdfColors.white,
+                      ),
+                      _cell('Est. / Pub.', bold: true, color: PdfColors.white),
+                    ],
+                  ),
+                  for (var i = 0; i < sc.groupSummaries.length; i++)
+                    () {
+                      final g = sc.groupSummaries[i];
+                      return pw.TableRow(
+                        decoration: pw.BoxDecoration(
+                          color: i.isOdd ? lightBg : PdfColors.white,
+                        ),
+                        children: [
+                          _cell(g.group.name, bold: true),
+                          _cell(
+                            'Sup.: ${g.overseerName}  |  Ajud.: ${g.assistantName == '—' ? 'Sem ajudante' : g.assistantName}',
+                            bold: true,
+                          ),
+                          _cell(
+                            '${g.activeMembers} (${g.regularPioneersCount} PR${g.specialPioneersCount > 0 ? ' · ${g.specialPioneersCount} PE' : ''}${g.nativeMembersCount > 0 ? ' · ${g.nativeMembersCount} Nat.' : ''} · ${g.inactiveMembers} inat.)',
+                          ),
+                          _cell(
+                            '${g.latestReportedCount}/${g.activeMembers} (${pctStr(g.latestReportingRate)})',
+                          ),
+                          _cell(
+                            '${g.latestStudiesTotal} (${g.latestStudiesPerMember.toStringAsFixed(2)}/membro)',
+                          ),
+                        ],
+                      );
+                    }(),
+                ],
+              ),
+              pw.SizedBox(height: 8),
+            ],
             pw.Text(
-              '6. SAÚDE DOS GRUPOS DE SERVIÇO DE CAMPO',
+              '6A. Relação Nominal dos Grupos de Saída de Campo (Superintendente e Ajudante em destaque)',
               style: pw.TextStyle(
-                fontSize: 9.5,
+                fontSize: 8.6,
                 fontWeight: pw.FontWeight.bold,
                 color: navy,
               ),
             ),
-            pw.SizedBox(height: 4),
-            pw.Table(
-              border: pw.TableBorder.all(color: border, width: 0.6),
+            pw.SizedBox(height: 5),
+            pw.Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: navy),
-                  children: [
-                    _cell('Grupo', bold: true, color: PdfColors.white),
-                    _cell(
-                      'Dirigente / Ajud.',
-                      bold: true,
-                      color: PdfColors.white,
-                    ),
-                    _cell(
-                      'Ativos (PR / PE / Nat. / Inat.)',
-                      bold: true,
-                      color: PdfColors.white,
-                    ),
-                    _cell(
-                      'Relat. Últ. Mês',
-                      bold: true,
-                      color: PdfColors.white,
-                    ),
-                    _cell('Est. / Pub.', bold: true, color: PdfColors.white),
-                  ],
-                ),
-                for (var i = 0; i < sc.groupSummaries.length; i++)
+                for (final g in ws.resolvedFsGroups)
                   () {
-                    final g = sc.groupSummaries[i];
-                    return pw.TableRow(
+                    final members = ws.membersOfGroup(g);
+                    final supName = g.overseerId != null
+                        ? ws.resolvePersonName(g.overseerId!)
+                        : 'Não definido';
+                    final asstName = g.assistantId != null
+                        ? ws.resolvePersonName(g.assistantId!)
+                        : 'Não definido';
+                    return pw.Container(
+                      width: 266,
                       decoration: pw.BoxDecoration(
-                        color: i.isOdd ? lightBg : PdfColors.white,
+                        color: PdfColors.white,
+                        border: pw.Border.all(color: border, width: 0.7),
+                        borderRadius: pw.BorderRadius.circular(6),
                       ),
-                      children: [
-                        _cell(g.group.name, bold: true),
-                        _cell(
-                          '${g.overseerName} / ${g.assistantName == '—' ? 'Sem ajudante' : g.assistantName}',
-                        ),
-                        _cell(
-                          '${g.activeMembers} (${g.regularPioneersCount} PR${g.specialPioneersCount > 0 ? ' · ${g.specialPioneersCount} PE' : ''}${g.nativeMembersCount > 0 ? ' · ${g.nativeMembersCount} Nat.' : ''} · ${g.inactiveMembers} inat.)',
-                        ),
-                        _cell(
-                          '${g.latestReportedCount}/${g.activeMembers} (${pctStr(g.latestReportingRate)})',
-                        ),
-                        _cell(
-                          '${g.latestStudiesTotal} (${g.latestStudiesPerMember.toStringAsFixed(2)}/membro)',
-                        ),
-                      ],
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Container(
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 5,
+                            ),
+                            decoration: pw.BoxDecoration(
+                              color: navy,
+                              borderRadius: const pw.BorderRadius.only(
+                                topLeft: pw.Radius.circular(5.5),
+                                topRight: pw.Radius.circular(5.5),
+                              ),
+                            ),
+                            child: pw.Row(
+                              mainAxisAlignment:
+                                  pw.MainAxisAlignment.spaceBetween,
+                              children: [
+                                pw.Text(
+                                  g.name.trim().isNotEmpty
+                                      ? g.name.trim()
+                                      : 'Grupo ${g.id}',
+                                  style: pw.TextStyle(
+                                    fontSize: 8.8,
+                                    fontWeight: pw.FontWeight.bold,
+                                    color: PdfColors.white,
+                                  ),
+                                ),
+                                pw.Text(
+                                  '${members.length} membro(s)',
+                                  style: pw.TextStyle(
+                                    fontSize: 7.4,
+                                    color: PdfColor.fromInt(0xFFDBEAFE),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          pw.Container(
+                            width: double.infinity,
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 5,
+                            ),
+                            decoration: pw.BoxDecoration(
+                              color: PdfColor.fromInt(0xFFFEF3C7),
+                              border: pw.Border(
+                                bottom: pw.BorderSide(
+                                  color: PdfColor.fromInt(0xFFFDE68A),
+                                  width: 0.6,
+                                ),
+                              ),
+                            ),
+                            child: pw.Column(
+                              crossAxisAlignment: pw.CrossAxisAlignment.start,
+                              children: [
+                                pw.Row(
+                                  children: [
+                                    pw.Container(
+                                      padding: const pw.EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 1.5,
+                                      ),
+                                      decoration: pw.BoxDecoration(
+                                        color: amber,
+                                        borderRadius: pw.BorderRadius.circular(
+                                          3,
+                                        ),
+                                      ),
+                                      child: pw.Text(
+                                        'SUPERINTENDENTE',
+                                        style: pw.TextStyle(
+                                          fontSize: 6.4,
+                                          fontWeight: pw.FontWeight.bold,
+                                          color: PdfColors.white,
+                                        ),
+                                      ),
+                                    ),
+                                    pw.SizedBox(width: 5),
+                                    pw.Expanded(
+                                      child: pw.Text(
+                                        supName,
+                                        style: pw.TextStyle(
+                                          fontSize: 8.1,
+                                          fontWeight: pw.FontWeight.bold,
+                                          color: navy,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                pw.SizedBox(height: 3),
+                                pw.Row(
+                                  children: [
+                                    pw.Container(
+                                      padding: const pw.EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 1.5,
+                                      ),
+                                      decoration: pw.BoxDecoration(
+                                        color: teal,
+                                        borderRadius: pw.BorderRadius.circular(
+                                          3,
+                                        ),
+                                      ),
+                                      child: pw.Text(
+                                        'AJUDANTE',
+                                        style: pw.TextStyle(
+                                          fontSize: 6.4,
+                                          fontWeight: pw.FontWeight.bold,
+                                          color: PdfColors.white,
+                                        ),
+                                      ),
+                                    ),
+                                    pw.SizedBox(width: 5),
+                                    pw.Expanded(
+                                      child: pw.Text(
+                                        asstName,
+                                        style: pw.TextStyle(
+                                          fontSize: 7.9,
+                                          fontWeight: pw.FontWeight.bold,
+                                          color: PdfColor.fromInt(0xFF0F766E),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          pw.Padding(
+                            padding: const pw.EdgeInsets.fromLTRB(8, 5, 8, 6),
+                            child: members.isEmpty
+                                ? pw.Text(
+                                    'Nenhum integrante vinculado.',
+                                    style: pw.TextStyle(
+                                      fontSize: 7.5,
+                                      color: slate,
+                                    ),
+                                  )
+                                : pw.Column(
+                                    crossAxisAlignment:
+                                        pw.CrossAxisAlignment.start,
+                                    children: [
+                                      for (
+                                        var idx = 0;
+                                        idx < members.length;
+                                        idx++
+                                      )
+                                        () {
+                                          final m = members[idx];
+                                          final roles = <String>[
+                                            if (g.overseerId == m.id) 'Sup.',
+                                            if (g.assistantId == m.id) 'Ajud.',
+                                            if (m.isSpecialPioneer)
+                                              'PE'
+                                            else if (m.isRegularPioneer)
+                                              'PR',
+                                            if (m.isElder)
+                                              'Ancião'
+                                            else if (m.isMs)
+                                              'SM',
+                                            if (m.isInactive) 'Inat.',
+                                          ];
+                                          final roleSuffix = roles.isNotEmpty
+                                              ? ' [${roles.join(' · ')}]'
+                                              : '';
+                                          final isLeader =
+                                              g.overseerId == m.id ||
+                                              g.assistantId == m.id;
+                                          return pw.Padding(
+                                            padding: const pw.EdgeInsets.only(
+                                              bottom: 1.5,
+                                            ),
+                                            child: pw.Text(
+                                              '${idx + 1}. ${m.fullName}$roleSuffix',
+                                              style: pw.TextStyle(
+                                                fontSize: 7.5,
+                                                fontWeight: isLeader
+                                                    ? pw.FontWeight.bold
+                                                    : pw.FontWeight.normal,
+                                                color: m.isInactive
+                                                    ? crimson
+                                                    : (isLeader
+                                                          ? navy
+                                                          : PdfColors.black),
+                                              ),
+                                            ),
+                                          );
+                                        }(),
+                                    ],
+                                  ),
+                          ),
+                        ],
+                      ),
                     );
                   }(),
               ],
             ),
+            pw.SizedBox(height: 8),
+            () {
+              final ungrouped = ws.ungroupedPublishers;
+              return pw.Container(
+                width: double.infinity,
+                padding: const pw.EdgeInsets.all(8),
+                decoration: pw.BoxDecoration(
+                  color: ungrouped.isNotEmpty
+                      ? PdfColor.fromInt(0xFFFFFBEB)
+                      : PdfColor.fromInt(0xFFF0FDF4),
+                  border: pw.Border.all(
+                    color: ungrouped.isNotEmpty
+                        ? amber
+                        : PdfColor.fromInt(0xFF86EFAC),
+                    width: 0.7,
+                  ),
+                  borderRadius: pw.BorderRadius.circular(6),
+                ),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Row(
+                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                      children: [
+                        pw.Text(
+                          'NÃO DESIGNADOS PARA GRUPO (SEM GRUPO)',
+                          style: pw.TextStyle(
+                            fontSize: 8.2,
+                            fontWeight: pw.FontWeight.bold,
+                            color: ungrouped.isNotEmpty ? amber : teal,
+                          ),
+                        ),
+                        pw.Text(
+                          '${ungrouped.length} publicador(es)',
+                          style: pw.TextStyle(
+                            fontSize: 7.8,
+                            fontWeight: pw.FontWeight.bold,
+                            color: ungrouped.isNotEmpty ? amber : teal,
+                          ),
+                        ),
+                      ],
+                    ),
+                    pw.SizedBox(height: 3),
+                    if (ungrouped.isEmpty)
+                      pw.Text(
+                        'Todos os publicadores cadastrados estão designados para algum grupo de saída de campo.',
+                        style: pw.TextStyle(fontSize: 7.6, color: teal),
+                      )
+                    else
+                      pw.Wrap(
+                        spacing: 12,
+                        runSpacing: 3,
+                        children: [
+                          for (var idx = 0; idx < ungrouped.length; idx++)
+                            () {
+                              final p = ungrouped[idx];
+                              final statusTxt = p.isInactive
+                                  ? ' (Inativo)'
+                                  : (p.isExplicitlyUngrouped
+                                        ? ' (Sem grupo)'
+                                        : '');
+                              return pw.Text(
+                                '${idx + 1}. ${p.fullName}$statusTxt',
+                                style: pw.TextStyle(
+                                  fontSize: 7.7,
+                                  color: p.isInactive ? crimson : navy,
+                                  fontWeight: pw.FontWeight.bold,
+                                ),
+                              );
+                            }(),
+                        ],
+                      ),
+                  ],
+                ),
+              );
+            }(),
             pw.SizedBox(height: 10),
           ],
           if (sc.publisherTagGroups.isNotEmpty) ...[
-            pw.Text(
-              '6B. EQUIPES & TAGS EXTRAS DOS PUBLICADORES',
-              style: pw.TextStyle(
-                fontSize: 9.0,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
+            _modernSectionHeader(
+              badge: '6B',
+              title: 'EQUIPES & TAGS EXTRAS DOS PUBLICADORES',
+              accent: slate,
+              border: border,
             ),
             pw.SizedBox(height: 4),
             pw.Table(
@@ -1969,15 +2572,13 @@ class HourglassPdfService {
             ),
             pw.SizedBox(height: 10),
           ],
-          pw.Text(
-            '7. ESTATÍSTICAS DE TERRITÓRIOS S-13 (COBERTURA NO PERÍODO E MULTI-JANELA)',
-            style: pw.TextStyle(
-              fontSize: 9.5,
-              fontWeight: pw.FontWeight.bold,
-              color: navy,
-            ),
+          _modernSectionHeader(
+            badge: '7',
+            title: 'ESTATÍSTICAS DE TERRITÓRIOS S-13 (COBERTURA NO PERÍODO E MULTI-JANELA)',
+            accent: amber,
+            border: border,
           ),
-          pw.SizedBox(height: 4),
+          pw.SizedBox(height: 5),
           pw.Container(
             width: double.infinity,
             padding: const pw.EdgeInsets.all(8),
@@ -2078,15 +2679,14 @@ class HourglassPdfService {
 
           if (sc.cityAddressStats != null) ...[
             pw.SizedBox(height: 10),
-            pw.Text(
-              '7B. ENDEREÇOS DA CIDADE — CENSO, BUSCA E CONTABILIDADE MENSAL',
-              style: pw.TextStyle(
-                fontSize: 9.5,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
+            _modernSectionHeader(
+              badge: '7B',
+              title:
+                  'ENDEREÇOS DA CIDADE — CENSO, BUSCA E CONTABILIDADE MENSAL',
+              accent: teal,
+              border: border,
             ),
-            pw.SizedBox(height: 3),
+            pw.SizedBox(height: 4),
             () {
               final cs = sc.cityAddressStats!;
               final rows = cs.monthlyRows.take(12).toList();
@@ -2104,13 +2704,13 @@ class HourglassPdfService {
                     decoration: pw.BoxDecoration(
                       color: lightBg,
                       border: pw.Border.all(color: border, width: 0.6),
-                      borderRadius: pw.BorderRadius.circular(4),
+                      borderRadius: pw.BorderRadius.circular(6),
                     ),
                     child: pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
                         pw.Text(
-                          'Cidade: ${cs.cityTotalAddresses} endereços em ${cs.cityCardsCount} cartões (${cs.cityActiveAddresses} ativos · ${cs.cityDncAddresses} DNC · ${cs.cityGeoAddresses} com GPS)',
+                          'Total na Cidade: ${cs.cityTotalAddresses} endereços em ${cs.cityCardsCount} cartões (${cs.cityActiveAddresses} ativos · ${cs.cityDncAddresses} DNC · ${cs.cityGeoAddresses} com GPS)',
                           style: pw.TextStyle(
                             fontSize: 8.5,
                             fontWeight: pw.FontWeight.bold,
@@ -2125,11 +2725,6 @@ class HourglassPdfService {
                             fontWeight: pw.FontWeight.bold,
                             color: teal,
                           ),
-                        ),
-                        pw.SizedBox(height: 2),
-                        pw.Text(
-                          'Outras regiões/Comunidades: ${cs.otherRegionsTotalAddresses} endereços (+${cs.otherRegionsNewInPeriodCount} no período) · Total Congregação: ${cs.congregationTotalAddresses}.',
-                          style: pw.TextStyle(fontSize: 7.8, color: slate),
                         ),
                         if (cardHighlights.isNotEmpty) ...[
                           pw.SizedBox(height: 2),
@@ -2146,11 +2741,9 @@ class HourglassPdfService {
                     pw.Table(
                       border: pw.TableBorder.all(color: border, width: 0.6),
                       columnWidths: const {
-                        0: pw.FixedColumnWidth(50),
+                        0: pw.FixedColumnWidth(72),
                         1: pw.FlexColumnWidth(1.0),
                         2: pw.FlexColumnWidth(1.0),
-                        3: pw.FlexColumnWidth(1.0),
-                        4: pw.FlexColumnWidth(1.0),
                       },
                       children: [
                         pw.TableRow(
@@ -2160,35 +2753,21 @@ class HourglassPdfService {
                               'Mês',
                               bold: true,
                               color: PdfColors.white,
-                              fontSize: 7.4,
+                              fontSize: 7.5,
                               padding: tblPad,
                             ),
                             _cell(
                               'Novos Cidade',
                               bold: true,
                               color: PdfColors.white,
-                              fontSize: 7.4,
-                              padding: tblPad,
-                            ),
-                            _cell(
-                              'Novos Outras Reg.',
-                              bold: true,
-                              color: PdfColors.white,
-                              fontSize: 7.4,
-                              padding: tblPad,
-                            ),
-                            _cell(
-                              'Total Novos Mês',
-                              bold: true,
-                              color: PdfColors.white,
-                              fontSize: 7.4,
+                              fontSize: 7.5,
                               padding: tblPad,
                             ),
                             _cell(
                               'Acumulado Cidade',
                               bold: true,
                               color: PdfColors.white,
-                              fontSize: 7.4,
+                              fontSize: 7.5,
                               padding: tblPad,
                             ),
                           ],
@@ -2202,31 +2781,20 @@ class HourglassPdfService {
                               _cell(
                                 rows[i].month,
                                 bold: true,
-                                fontSize: 7.4,
+                                fontSize: 7.5,
                                 padding: tblPad,
                               ),
                               _cell(
                                 '+${rows[i].cityNewCount}',
                                 bold: rows[i].cityNewCount > 0,
                                 color: rows[i].cityNewCount > 0 ? teal : slate,
-                                fontSize: 7.4,
-                                padding: tblPad,
-                              ),
-                              _cell(
-                                '+${rows[i].otherNewCount}',
-                                fontSize: 7.4,
-                                padding: tblPad,
-                              ),
-                              _cell(
-                                '+${rows[i].totalNewCount}',
-                                bold: rows[i].totalNewCount > 0,
-                                fontSize: 7.4,
+                                fontSize: 7.5,
                                 padding: tblPad,
                               ),
                               _cell(
                                 '${rows[i].cityCumulativeTotal}',
                                 bold: true,
-                                fontSize: 7.4,
+                                fontSize: 7.5,
                                 padding: tblPad,
                               ),
                             ],
@@ -2245,13 +2813,11 @@ class HourglassPdfService {
               sc.unworkedTerritoriesInPeriodCount > 0 ||
               sc.alerts.isNotEmpty) ...[
             pw.SizedBox(height: 10),
-            pw.Text(
-              '8. PASTOREIO, PIONEIROS (>60h/mês) E TERRITÓRIOS SEM TRABALHO NO PERÍODO',
-              style: pw.TextStyle(
-                fontSize: 9.5,
-                fontWeight: pw.FontWeight.bold,
-                color: navy,
-              ),
+            _modernSectionHeader(
+              badge: '8',
+              title: 'PASTOREIO, PIONEIROS (>60h/mês) E TERRITÓRIOS SEM TRABALHO NO PERÍODO',
+              accent: crimson,
+              border: border,
             ),
             pw.SizedBox(height: 4),
             pw.Text(

@@ -1460,18 +1460,12 @@ void main() {
         await tester.tap(editAttBtn);
         await tester.pumpAndSettle();
         final dialogFinder = find.byType(AlertDialog);
-        final salaoSegment = find.descendant(
-          of: dialogFinder,
-          matching: find.text('Salão'),
+        expect(
+          find.descendant(of: dialogFinder, matching: find.text('Salão')),
+          findsWidgets,
         );
-        expect(salaoSegment, findsOneWidget);
-        await tester.ensureVisible(salaoSegment);
-        await tester.tap(salaoSegment);
-        await tester.pumpAndSettle();
         await tester.enterText(
-          find
-              .descendant(of: dialogFinder, matching: find.byType(TextField))
-              .at(1),
+          find.bySemanticsLabel('Quinta S1 Salão Total'),
           '14',
         );
         await tester.pumpAndSettle();
@@ -1615,7 +1609,7 @@ void main() {
 
         expect(find.text('Central de Miniaturas & Capas'), findsOneWidget);
         expect(find.text('Enviar Foto do Logo'), findsOneWidget);
-        expect(find.textContaining('6 de '), findsWidgets);
+        expect(find.textContaining('de 28 com capa própria'), findsWidgets);
         expect(tester.takeException(), isNull);
 
         final thumbsList = find.byKey(const ValueKey('pub_thumbs_list'));
@@ -1627,7 +1621,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.drag(thumbsList, const Offset(0, -180));
         await tester.pumpAndSettle();
-        expect(find.textContaining('lfb-TCN'), findsWidgets);
+        expect(find.textContaining('lff-TCN'), findsWidgets);
         expect(tester.takeException(), isNull);
 
         await tester.pumpWidget(const SizedBox());

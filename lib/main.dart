@@ -147,7 +147,9 @@ class FatalPersistenceScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    'O navegador não conseguiu inicializar o banco local seguro (WebAssembly/IndexedDB). Para proteger seus registros e evitar perda silenciosa de dados, a leitura e gravação foram bloqueadas.',
+                    kIsWeb
+                        ? 'O navegador não conseguiu inicializar o banco local seguro (WebAssembly/IndexedDB). Para proteger seus registros e evitar perda silenciosa de dados, a leitura e gravação foram bloqueadas.'
+                        : 'O aplicativo não conseguiu inicializar o banco de dados local seguro (SQLite). Para proteger seus registros e evitar perda silenciosa de dados, a leitura e gravação foram bloqueadas.',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 12),

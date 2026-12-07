@@ -2570,6 +2570,16 @@ class HourglassTerritoryAddress {
         '${when.year}-${when.month.toString().padLeft(2, '0')}';
     return out;
   }
+
+  static Map<String, dynamic> clearAddedRaw(Map<String, dynamic> src) {
+    final out = Map<String, dynamic>.from(src);
+    out.remove('fa_added_at');
+    out.remove('fa_added_month');
+    out.remove('createdAt');
+    out.remove('created_at');
+    out.remove('addedAt');
+    return out;
+  }
 }
 
 class HourglassTerritoryHealth {
@@ -3210,6 +3220,7 @@ class HourglassWorkspace {
   final HourglassPublicationsState publications;
   final bool attendanceSheetSeeded;
   final bool publisherTagsSeeded;
+  final bool cityCensusSepOctSeeded;
   final DateTime? lastImportedAt;
   final DateTime? lastExportedAt;
 
@@ -3231,6 +3242,7 @@ class HourglassWorkspace {
     this.publications = const HourglassPublicationsState(),
     this.attendanceSheetSeeded = false,
     this.publisherTagsSeeded = false,
+    this.cityCensusSepOctSeeded = false,
     this.lastImportedAt,
     this.lastExportedAt,
   });
@@ -3247,6 +3259,39 @@ class HourglassWorkspace {
   /// correspondente a uma data [date]. Ex.: 2026-09-01 -> AS 2027; 2026-07-10 -> AS 2026.
   static int serviceYearOfDate(DateTime date) =>
       date.month >= 9 ? date.year + 1 : date.year;
+
+  /// Determina o Ano de Serviço de um mês no formato `YYYY-MM` (Setembro..Agosto).
+  /// Ex.: `2026-09` -> 2027; `2026-12` -> 2027; `2026-08` -> 2026.
+  static int? serviceYearForMonthKey(String monthKey) {
+    final m = RegExp(r'^(\d{4})-(\d{2})$').firstMatch(monthKey.trim());
+    if (m == null) return null;
+    final y = int.parse(m.group(1)!);
+    final mo = int.parse(m.group(2)!);
+    if (mo < 1 || mo > 12) return null;
+    return mo >= 9 ? y + 1 : y;
+  }
+
+  /// Lista as 12 chaves `YYYY-MM` de um Ano de Serviço [serviceYear]
+  /// na ordem oficial do S-88 (`Setembro` do ano anterior até `Agosto`).
+  static List<String> monthKeysForServiceYear(int serviceYear) {
+    final out = <String>[];
+    for (var mo = 9; mo <= 12; mo++) {
+      out.add('${serviceYear - 1}-${mo.toString().padLeft(2, '0')}');
+    }
+    for (var mo = 1; mo <= 8; mo++) {
+      out.add('$serviceYear-${mo.toString().padLeft(2, '0')}');
+    }
+    return out;
+  }
+
+  /// Par padrão para o formulário S-88 oficial: (Ano de serviço anterior, Ano de serviço atual).
+  /// Ex.: em Dez/2026, retorna `(2026, 2027)`.
+  static (int previousSy, int currentSy) defaultS88ServiceYearPair({
+    DateTime? now,
+  }) {
+    final current = serviceYearOfDate(now ?? DateTime.now());
+    return (current - 1, current);
+  }
 
   /// Limites exatos [start, end] de um Ano de Serviço [serviceYear].
   static ({DateTime start, DateTime end}) serviceYearBounds(int serviceYear) =>
@@ -4197,6 +4242,15 @@ class HourglassWorkspace {
               allGroups.length > 1);
     }).toList()..sort((a, b) => a.fullName.compareTo(b.fullName));
     return matched;
+  }
+
+  /// Publicadores não designados para nenhum Grupo de Saída de Campo (`groupOfPublisher(p) == null`).
+  List<HourglassPublisher> get ungroupedPublishers {
+    final list = [
+      for (final p in publishers)
+        if (groupOfPublisher(p) == null) p,
+    ]..sort((a, b) => a.fullName.compareTo(b.fullName));
+    return list;
   }
 
   /// Lista todas as tags extras cadastradas nos publicadores, ordenadas alfabeticamente.
@@ -5676,6 +5730,7 @@ class HourglassWorkspace {
     HourglassPublicationsState? publications,
     bool? attendanceSheetSeeded,
     bool? publisherTagsSeeded,
+    bool? cityCensusSepOctSeeded,
     DateTime? lastImportedAt,
     DateTime? lastExportedAt,
   }) {
@@ -5698,6 +5753,8 @@ class HourglassWorkspace {
       attendanceSheetSeeded:
           attendanceSheetSeeded ?? this.attendanceSheetSeeded,
       publisherTagsSeeded: publisherTagsSeeded ?? this.publisherTagsSeeded,
+      cityCensusSepOctSeeded:
+          cityCensusSepOctSeeded ?? this.cityCensusSepOctSeeded,
       lastImportedAt: lastImportedAt ?? this.lastImportedAt,
       lastExportedAt: lastExportedAt ?? this.lastExportedAt,
     );

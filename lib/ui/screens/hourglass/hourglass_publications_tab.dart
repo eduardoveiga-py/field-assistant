@@ -743,10 +743,13 @@ class _HourglassPublicationsTabState
                               _showCreateOrEditItemDialog(state, null),
                         ),
                         () {
-                          final nonOutros = state.items
-                              .where((i) => !i.isOutros)
+                          final manageable = state.items
+                              .where(
+                                (i) =>
+                                    !i.isOutros || i.id == 'pub_bibles_outros',
+                              )
                               .toList();
-                          final missingCount = nonOutros
+                          final missingCount = manageable
                               .where(
                                 (i) =>
                                     !HourglassS28PdfService.isValidRasterImage(
@@ -761,7 +764,7 @@ class _HourglassPublicationsTabState
                             ),
                             label: Text(
                               missingCount > 0
-                                  ? 'Miniaturas ($missingCount faltando)'
+                                  ? 'Miniaturas ($missingCount c/ padrão)'
                                   : 'Gerenciar Miniaturas',
                             ),
                             onPressed: () => setState(() {
@@ -953,51 +956,41 @@ class _HourglassPublicationsTabState
                     ),
                   ),
                   clipBehavior: Clip.antiAlias,
-                  child: hasThumb
-                      ? Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            Image.memory(thumbBytes!, fit: BoxFit.cover),
-                            Positioned(
-                              right: 2,
-                              bottom: 2,
-                              child: Container(
-                                padding: const EdgeInsets.all(2),
-                                decoration: BoxDecoration(
-                                  color: Colors.black54,
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: const Icon(
-                                  Icons.photo_camera,
-                                  size: 12,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                          ],
-                        )
-                      : Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.add_photo_alternate_outlined,
-                              size: 22,
-                              color: isDark
-                                  ? const Color(0xFF94A3B8)
-                                  : AppTheme.textMuted,
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Miniatura',
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: isDark
-                                    ? const Color(0xFF94A3B8)
-                                    : AppTheme.textMuted,
-                              ),
-                            ),
-                          ],
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (hasThumb)
+                        Image.memory(thumbBytes!, fit: BoxFit.cover)
+                      else
+                        Image.asset(
+                          HourglassPublicationCovers.defaultBookIconAssetPath,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => Icon(
+                            Icons.menu_book_outlined,
+                            size: 26,
+                            color: isDark
+                                ? const Color(0xFF94A3B8)
+                                : AppTheme.textMuted,
+                          ),
                         ),
+                      Positioned(
+                        right: 2,
+                        bottom: 2,
+                        child: Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: const Icon(
+                            Icons.photo_camera,
+                            size: 12,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1654,8 +1647,23 @@ class _HourglassPublicationsTabState
                                     ),
                                   ),
                                   clipBehavior: Clip.antiAlias,
-                                  child: okThumb && _includeThumbnailsInS28
-                                      ? Image.memory(tb!, fit: BoxFit.cover)
+                                  child: _includeThumbnailsInS28
+                                      ? (okThumb
+                                            ? Image.memory(
+                                                tb!,
+                                                fit: BoxFit.cover,
+                                              )
+                                            : Image.asset(
+                                                HourglassPublicationCovers
+                                                    .defaultBookIconAssetPath,
+                                                fit: BoxFit.cover,
+                                                errorBuilder: (_, _, _) =>
+                                                    const Icon(
+                                                      Icons.menu_book_outlined,
+                                                      size: 15,
+                                                      color: Colors.grey,
+                                                    ),
+                                              ))
                                       : Icon(
                                           okThumb
                                               ? Icons.image
@@ -1758,14 +1766,17 @@ class _HourglassPublicationsTabState
     final sortedCats = List<HourglassPublicationCategory>.from(state.categories)
       ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
     final catOrder = {for (final c in sortedCats) c.id: c.sortOrder};
-    final manageableItems = state.items.where((i) => !i.isOutros).toList()
-      ..sort((a, b) {
-        final co = (catOrder[a.categoryId] ?? 99).compareTo(
-          catOrder[b.categoryId] ?? 99,
-        );
-        if (co != 0) return co;
-        return a.sortOrder.compareTo(b.sortOrder);
-      });
+    final manageableItems =
+        state.items
+            .where((i) => !i.isOutros || i.id == 'pub_bibles_outros')
+            .toList()
+          ..sort((a, b) {
+            final co = (catOrder[a.categoryId] ?? 99).compareTo(
+              catOrder[b.categoryId] ?? 99,
+            );
+            if (co != 0) return co;
+            return a.sortOrder.compareTo(b.sortOrder);
+          });
 
     final totalCount = manageableItems.length;
     final withThumbCount = manageableItems
@@ -1823,7 +1834,7 @@ class _HourglassPublicationsTabState
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '$withThumbCount de $totalCount publicações com imagem · $missingCount faltando',
+                          '$withThumbCount de $totalCount com capa própria · $missingCount usando ícone padrão',
                           style: TextStyle(
                             fontSize: 12.5,
                             color: isDark
@@ -1996,10 +2007,14 @@ class _HourglassPublicationsTabState
                 clipBehavior: Clip.antiAlias,
                 child: hasThumb
                     ? Image.memory(thumbBytes!, fit: BoxFit.cover)
-                    : Icon(
-                        Icons.add_photo_alternate_outlined,
-                        color: statusColor,
-                        size: 24,
+                    : Image.asset(
+                        HourglassPublicationCovers.defaultBookIconAssetPath,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => Icon(
+                          Icons.add_photo_alternate_outlined,
+                          color: statusColor,
+                          size: 24,
+                        ),
                       ),
               ),
             ),
@@ -2030,7 +2045,7 @@ class _HourglassPublicationsTabState
                           borderRadius: BorderRadius.circular(5),
                         ),
                         child: Text(
-                          hasThumb ? 'Com miniatura' : 'Faltando',
+                          hasThumb ? 'Com capa' : 'Ícone padrão',
                           style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w600,

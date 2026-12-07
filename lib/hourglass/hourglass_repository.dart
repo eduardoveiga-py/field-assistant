@@ -86,7 +86,7 @@ class HourglassRepository {
     final pubRow = byId[slicePublicationsId];
     final pubMap = decodeSlice(slicePublicationsId);
     final thumbMap = decodeSlice(slicePubThumbsId);
-    final coversSeeded = thumbMap['fa_seeded_pub_covers_v1'] == true;
+    final coversSeeded = thumbMap['fa_seeded_pub_covers_v2'] == true;
     final thumbs = <String, String>{};
     if (thumbMap['thumbnailsBase64'] is Map) {
       (thumbMap['thumbnailsBase64'] as Map).forEach((k, v) {
@@ -198,6 +198,7 @@ class HourglassRepository {
       publications: publicationsState,
       attendanceSheetSeeded: statsAlreadySeeded,
       publisherTagsSeeded: alreadySeededPubTags,
+      cityCensusSepOctSeeded: meta['fa_city_census_sep_oct_2026_v1'] == true,
     );
   }
 
@@ -255,6 +256,8 @@ class HourglassRepository {
           'userPrivileges': workspace.userPrivileges,
           'lastImportedAt': workspace.lastImportedAt?.toUtc().toIso8601String(),
           'lastExportedAt': workspace.lastExportedAt?.toUtc().toIso8601String(),
+          if (workspace.cityCensusSepOctSeeded)
+            'fa_city_census_sep_oct_2026_v1': true,
         },
       );
       await _upsertSlice(
@@ -387,6 +390,7 @@ class HourglassRepository {
         'userPrivileges': next.userPrivileges,
         'lastImportedAt': next.lastImportedAt?.toUtc().toIso8601String(),
         'lastExportedAt': next.lastExportedAt?.toUtc().toIso8601String(),
+        if (next.cityCensusSepOctSeeded) 'fa_city_census_sep_oct_2026_v1': true,
       },
     );
   }
@@ -798,6 +802,96 @@ class HourglassRepository {
         .where((a) => a.id != addressId)
         .toList();
     await _saveAddressesSlice(ws.copyWith(territoryAddresses: updated));
+  }
+
+  /// Garante para a congregação Ticuna (`154484`) a contabilidade histórica
+  /// de Setembro/2026 (+4 novos na Cidade) e Outubro/2026 (+5 novos na Cidade),
+  /// preservando o total real (ex.: 123 -> base prévia 114 + 4 Set = 118 + 5 Out = 123).
+  Future<bool> ensureTicunaCityCensusHistoryIfNeeded() async {
+    final ws = await loadWorkspace();
+    if (ws.isEmpty || ws.cityCensusSepOctSeeded) return false;
+    final isTicuna =
+        ws.congregation.number == 154484 &&
+        !ws.congregation.name.toLowerCase().contains('teste');
+    if (!isTicuna) return false;
+
+    final terrById = {for (final t in ws.territories) t.id: t};
+    final cityIndices = <int>[];
+    var sepCount = 0;
+    var octCount = 0;
+    final distinctMonths = <String>{};
+
+    for (var i = 0; i < ws.territoryAddresses.length; i++) {
+      final a = ws.territoryAddresses[i];
+      final t = terrById[a.territoryId];
+      if (t == null || t.disabled || !HourglassWorkspace.isCityTerritory(t)) {
+        continue;
+      }
+      cityIndices.add(i);
+      final ym = a.addedMonthKey;
+      if (ym == '2026-09') sepCount++;
+      if (ym == '2026-10') octCount++;
+      if (ym != null) distinctMonths.add(ym);
+    }
+
+    if (cityIndices.length < 9 ||
+        sepCount > 0 ||
+        octCount > 0 ||
+        distinctMonths.length > 1) {
+      await _saveMetaSlice(ws.copyWith(cityCensusSepOctSeeded: true));
+      return false;
+    }
+
+    cityIndices.sort((ia, ib) {
+      final a = ws.territoryAddresses[ia];
+      final b = ws.territoryAddresses[ib];
+      final tc = a.territoryId.compareTo(b.territoryId);
+      return tc != 0 ? tc : a.id.compareTo(b.id);
+    });
+
+    final updated = List<HourglassTerritoryAddress>.from(ws.territoryAddresses);
+    final baselineCount = cityIndices.length - 9;
+    final sepDate = DateTime(2026, 9, 15, 12);
+    final octDate = DateTime(2026, 10, 15, 12);
+
+    for (var k = 0; k < cityIndices.length; k++) {
+      final idx = cityIndices[k];
+      final old = updated[idx];
+      final nextRaw = k < baselineCount
+          ? HourglassTerritoryAddress.clearAddedRaw(old.raw)
+          : (k < baselineCount + 4
+                ? HourglassTerritoryAddress.stampAddedRaw(old.raw, sepDate)
+                : HourglassTerritoryAddress.stampAddedRaw(old.raw, octDate));
+      updated[idx] = HourglassTerritoryAddress(
+        id: old.id,
+        territoryId: old.territoryId,
+        sortOrder: old.sortOrder,
+        line1: old.line1,
+        line2: old.line2,
+        city: old.city,
+        state: old.state,
+        postalcode: old.postalcode,
+        notes: old.notes,
+        name: old.name,
+        phone: old.phone,
+        lastWorked: old.lastWorked,
+        lastWorkedBy: old.lastWorkedBy,
+        dnc: old.dnc,
+        lang: old.lang,
+        status: old.status,
+        longitude: old.longitude,
+        latitude: old.latitude,
+        hideOnMap: old.hideOnMap,
+        tagObjects: old.tagObjects,
+        raw: nextRaw,
+      );
+    }
+
+    await db.transaction(() async {
+      await _saveAddressesSlice(ws.copyWith(territoryAddresses: updated));
+      await _saveMetaSlice(ws.copyWith(cityCensusSepOctSeeded: true));
+    });
+    return true;
   }
 
   Future<void> upsertPublisher(HourglassPublisher publisher) async {
@@ -1300,6 +1394,7 @@ class HourglassRepository {
       'userPrivileges': ws.userPrivileges,
       'lastImportedAt': ws.lastImportedAt?.toUtc().toIso8601String(),
       'lastExportedAt': ws.lastExportedAt?.toUtc().toIso8601String(),
+      if (ws.cityCensusSepOctSeeded) 'fa_city_census_sep_oct_2026_v1': true,
     },
   );
 
@@ -1321,6 +1416,7 @@ class HourglassRepository {
     payload: {
       'thumbnailsBase64': thumbs,
       if (markCoversSeeded) 'fa_seeded_pub_covers_v1': true,
+      if (markCoversSeeded) 'fa_seeded_pub_covers_v2': true,
     },
   );
 

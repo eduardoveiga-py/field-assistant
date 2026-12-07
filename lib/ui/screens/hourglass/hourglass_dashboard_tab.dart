@@ -340,7 +340,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                     title: 'Assistência % Base',
                     value: attRatioPct != null ? '$attRatioPct%' : '—',
                     subtitle: latestAtt != null
-                        ? '${latestAtt.month}: ${latestAtt.mwAvg.round()} MS / ${latestAtt.weAvg.round()} FS'
+                        ? '${latestAtt.month}: ${latestAtt.mwAvg.round()} Quinta / ${latestAtt.weAvg.round()} Sábado'
                         : 'Sem registros',
                     onTap: widget.onJumpToAttendance,
                   ),
@@ -576,7 +576,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
             'Médias mensais brutas no período (Cong. S-1 sem h/est de PE · ${cmp.avgRosterActiveCurrent.round()} cong. + ${cmp.avgSpecialCountCurrent.round()} PE): '
             '${cmp.avgHoursCurrent.round()}h vs ${cmp.avgHoursPrevious.round()}h/mês · '
             '${cmp.avgStudiesCurrent.round()} vs ${cmp.avgStudiesPrevious.round()} est./mês · '
-            'Assist. FS ${cmp.avgWeAttendanceCurrent.round()} vs ${cmp.avgWeAttendancePrevious.round()} pres./mês.',
+            'Assist. Sábado ${cmp.avgWeAttendanceCurrent.round()} vs ${cmp.avgWeAttendancePrevious.round()} pres./mês.',
             style: const TextStyle(fontSize: 11.5, color: Colors.grey),
           ),
         ],
@@ -802,14 +802,14 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                 Chip(
                   visualDensity: VisualDensity.compact,
                   label: Text(
-                    'Nativos na Reunião FS: ${sc.avgNativeWeekendAttendance!.toStringAsFixed(1)}${sc.nativeWeekendPctOfRegistered != null ? ' (${sc.nativeWeekendPctOfRegistered!.round()}% nat.)' : ''}',
+                    'Nativos na Reunião Sábado: ${sc.avgNativeWeekendAttendance!.toStringAsFixed(1)}${sc.nativeWeekendPctOfRegistered != null ? ' (${sc.nativeWeekendPctOfRegistered!.round()}% nat.)' : ''}',
                   ),
                 ),
               if (sc.avgRemoteWeekendTotal != null)
                 Chip(
                   visualDensity: VisualDensity.compact,
                   label: Text(
-                    'Zoom+WA FS: ${sc.avgRemoteWeekendTotal!.toStringAsFixed(1)}${sc.remoteWeekendSharePctOfS88 != null ? ' (${sc.remoteWeekendSharePctOfS88!.round()}% S-88)' : ''}',
+                    'Zoom+WA Sábado: ${sc.avgRemoteWeekendTotal!.toStringAsFixed(1)}${sc.remoteWeekendSharePctOfS88 != null ? ' (${sc.remoteWeekendSharePctOfS88!.round()}% S-88)' : ''}',
                   ),
                 ),
               for (final entry in sc.publisherTagGroups.entries)

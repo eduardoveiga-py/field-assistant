@@ -58,6 +58,19 @@ class _HourglassTerritoriesTabState
   void initState() {
     super.initState();
     _selectedTag = widget.initialTagFilter;
+    Future<void>.microtask(() async {
+      try {
+        await ref
+            .read(hourglassRepositoryProvider)
+            .ensureTicunaCityCensusHistoryIfNeeded();
+      } catch (e, st) {
+        AppLogger.warning(
+          'Falha ao reconciliar histórico mensal do censo Cidade',
+          e,
+          st,
+        );
+      }
+    });
   }
 
   @override
@@ -2440,18 +2453,18 @@ class _HourglassTerritoriesTabState
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Mês atual (${stats.currentMonthKey}): +${stats.cityNewCurrentMonthCount} novo(s) na Cidade · Base prévia sem data: ${stats.cityBaselineUnDatedCount} · Outras regiões: ${stats.otherRegionsTotalAddresses}.',
+                  'Mês atual (${stats.currentMonthKey}): +${stats.cityNewCurrentMonthCount} novo(s) na Cidade · Base prévia sem data: ${stats.cityBaselineUnDatedCount}.',
                   style: const TextStyle(fontSize: 12.5, color: Colors.grey),
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'Contabilidade Mensal de Novos Endereços:',
+                  'Contabilidade Mensal de Novos Endereços (Cidade):',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                 ),
                 const SizedBox(height: 6),
                 if (stats.monthlyRows.isEmpty)
                   const Text(
-                    'Nenhum novo endereço registrado com data ainda. Ao cadastrar um novo endereço dentro de qualquer cartão, o mês é contabilizado automaticamente aqui e no Relatório SC.',
+                    'Nenhum novo endereço registrado com data ainda. Ao cadastrar um novo endereço dentro de qualquer cartão da Cidade, o mês é contabilizado automaticamente aqui e no Relatório SC.',
                     style: TextStyle(fontSize: 12.5, color: Colors.grey),
                   )
                 else
@@ -2460,11 +2473,11 @@ class _HourglassTerritoriesTabState
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       title: Text(
-                        '${r.month} — Cidade: +${r.cityNewCount} · Outras: +${r.otherNewCount}',
+                        '${r.month} — Novos na Cidade: +${r.cityNewCount}',
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
                       trailing: Text(
-                        'Acum.: ${r.cityCumulativeTotal}',
+                        'Acumulado: ${r.cityCumulativeTotal}',
                         style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           color: Color(0xFF0D9488),

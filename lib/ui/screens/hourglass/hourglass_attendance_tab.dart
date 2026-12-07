@@ -8,6 +8,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_models.dart';
+import '../../../hourglass/hourglass_s88_pdf_service.dart';
+import '../../../reports/binary_file_saver.dart';
 import '../../providers.dart';
 import '../../widgets/settings/library_file_picker.dart';
 import 'hourglass_report_attendance_dialogs.dart';
@@ -26,8 +28,132 @@ class HourglassAttendanceTab extends ConsumerStatefulWidget {
 class _HourglassAttendanceTabState
     extends ConsumerState<HourglassAttendanceTab> {
   String? _selectedMonth;
-  int _windowMonths = 12;
+  String _periodFilter =
+      'sy_pair'; // 'sy_pair', 'sy_cur', 'sy_prev', '6m', '12m', 'all'
   String _channelTab = 's88'; // 's88', 'nativos', 'zoom', 'whatsapp'
+  bool _busyPdf = false;
+
+  Future<void> _exportOfficialS88Pdf(HourglassWorkspace ws) async {
+    final defaults = HourglassWorkspace.defaultS88ServiceYearPair();
+    final availYears = <int>{defaults.$1, defaults.$2};
+    for (final a in ws.primaryAttendanceRows) {
+      final sy = HourglassWorkspace.serviceYearForMonthKey(a.month);
+      if (sy != null) availYears.add(sy);
+    }
+    final sortedYears = availYears.toList()..sort();
+    var leftSy = defaults.$1;
+    var rightSy = defaults.$2;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDState) => AlertDialog(
+          title: const Text('Exportar S-88 Oficial (PDF)'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Selecione os dois Anos de Serviço (Setembro a Agosto) exibidos lado a lado. Padrão: anterior e atual.',
+                style: TextStyle(fontSize: 12.5, color: Colors.grey),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      initialValue: leftSy,
+                      decoration: const InputDecoration(
+                        labelText: 'Coluna Esquerda',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: [
+                        for (final y in sortedYears)
+                          DropdownMenuItem(
+                            value: y,
+                            child: Text('AS $y (${y - 1}/$y)'),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDState(() => leftSy = v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      initialValue: rightSy,
+                      decoration: const InputDecoration(
+                        labelText: 'Coluna Direita',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: [
+                        for (final y in sortedYears)
+                          DropdownMenuItem(
+                            value: y,
+                            child: Text('AS $y (${y - 1}/$y)'),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDState(() => rightSy = v);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.picture_as_pdf_outlined, size: 17),
+              label: const Text('Gerar S-88 PDF'),
+              onPressed: () => Navigator.pop(dCtx, true),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _busyPdf = true);
+    try {
+      final bytes = await HourglassS88PdfService.generateS88PdfBytes(
+        ws,
+        leftServiceYear: leftSy,
+        rightServiceYear: rightSy,
+      );
+      final name = 's88_oficial_AS${leftSy}_$rightSy.pdf';
+      await BinaryFileSaver.saveBytes(
+        fileName: name,
+        bytes: bytes,
+        mimeType: 'application/pdf',
+        dialogTitle: 'Salvar Formulário Oficial S-88',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Formulário S-88 "$name" gerado!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.warning('Falha ao gerar PDF S-88', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao gerar S-88: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busyPdf = false);
+    }
+  }
 
   String _fmtAvg(double? v) {
     if (v == null) return '—';
@@ -42,14 +168,47 @@ class _HourglassAttendanceTabState
     final nativeRosterCount = ws.publishers
         .where((p) => !p.isInactive && p.isNativeTicuna)
         .length;
+    final defaults = HourglassWorkspace.defaultS88ServiceYearPair();
+    final prevSy = defaults.$1;
+    final curSy = defaults.$2;
     final sorted =
         ws.primaryAttendanceRows
             .where((a) => a.mwAvg > 0 || a.weAvg > 0 || a.channels.hasAnyData)
             .toList()
           ..sort((a, b) => a.month.compareTo(b.month));
-    final visible = sorted.length > _windowMonths
-        ? sorted.sublist(sorted.length - _windowMonths)
-        : sorted;
+    final List<HourglassAttendanceRow> visible;
+    switch (_periodFilter) {
+      case 'sy_pair':
+        final matched = sorted.where((a) {
+          final sy = HourglassWorkspace.serviceYearForMonthKey(a.month);
+          return sy == prevSy || sy == curSy;
+        }).toList();
+        visible = matched.isNotEmpty ? matched : sorted;
+      case 'sy_cur':
+        visible = sorted
+            .where(
+              (a) =>
+                  HourglassWorkspace.serviceYearForMonthKey(a.month) == curSy,
+            )
+            .toList();
+      case 'sy_prev':
+        visible = sorted
+            .where(
+              (a) =>
+                  HourglassWorkspace.serviceYearForMonthKey(a.month) == prevSy,
+            )
+            .toList();
+      case '6m':
+        visible = sorted.length > 6
+            ? sorted.sublist(sorted.length - 6)
+            : sorted;
+      case '12m':
+        visible = sorted.length > 12
+            ? sorted.sublist(sorted.length - 12)
+            : sorted;
+      default:
+        visible = sorted;
+    }
 
     final latest = sorted.isNotEmpty ? sorted.last : null;
     final focusedMonth =
@@ -74,25 +233,25 @@ class _HourglassAttendanceTabState
         if (v != null && v > maxPeak) {
           maxPeak = v;
           peakMonth = a.month;
-          peakMeeting = 'Meio';
+          peakMeeting = 'Quinta';
         }
       }
       for (final v in a.weWeeks) {
         if (v != null && v > maxPeak) {
           maxPeak = v;
           peakMonth = a.month;
-          peakMeeting = 'Fim';
+          peakMeeting = 'Sábado';
         }
       }
       if (a.weAvg.round() > maxPeak) {
         maxPeak = a.weAvg.round();
         peakMonth = a.month;
-        peakMeeting = 'Média Fim';
+        peakMeeting = 'Média Sábado';
       }
       if (a.mwAvg.round() > maxPeak) {
         maxPeak = a.mwAvg.round();
         peakMonth = a.month;
-        peakMeeting = 'Média Meio';
+        peakMeeting = 'Média Quinta';
       }
     }
     final effectiveTotals = ws.effectiveMonthlyTotals;
@@ -177,21 +336,41 @@ class _HourglassAttendanceTabState
               child: Row(
                 children: [
                   ChoiceChip(
+                    label: Text('AS $prevSy–$curSy'),
+                    selected: _periodFilter == 'sy_pair',
+                    onSelected: (_) =>
+                        setState(() => _periodFilter = 'sy_pair'),
+                  ),
+                  const SizedBox(width: 6),
+                  ChoiceChip(
+                    label: Text('AS $curSy'),
+                    selected: _periodFilter == 'sy_cur',
+                    onSelected: (_) => setState(() => _periodFilter = 'sy_cur'),
+                  ),
+                  const SizedBox(width: 6),
+                  ChoiceChip(
+                    label: Text('AS $prevSy'),
+                    selected: _periodFilter == 'sy_prev',
+                    onSelected: (_) =>
+                        setState(() => _periodFilter = 'sy_prev'),
+                  ),
+                  const SizedBox(width: 6),
+                  ChoiceChip(
                     label: const Text('6m'),
-                    selected: _windowMonths == 6,
-                    onSelected: (_) => setState(() => _windowMonths = 6),
+                    selected: _periodFilter == '6m',
+                    onSelected: (_) => setState(() => _periodFilter = '6m'),
                   ),
                   const SizedBox(width: 6),
                   ChoiceChip(
                     label: const Text('12m'),
-                    selected: _windowMonths == 12,
-                    onSelected: (_) => setState(() => _windowMonths = 12),
+                    selected: _periodFilter == '12m',
+                    onSelected: (_) => setState(() => _periodFilter = '12m'),
                   ),
                   const SizedBox(width: 6),
                   ChoiceChip(
                     label: const Text('Tudo'),
-                    selected: _windowMonths == 999,
-                    onSelected: (_) => setState(() => _windowMonths = 999),
+                    selected: _periodFilter == 'all',
+                    onSelected: (_) => setState(() => _periodFilter = 'all'),
                   ),
                 ],
               ),
@@ -200,6 +379,17 @@ class _HourglassAttendanceTabState
               spacing: 8,
               runSpacing: 6,
               children: [
+                FilledButton.tonalIcon(
+                  icon: _busyPdf
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.picture_as_pdf_outlined, size: 17),
+                  label: const Text('Exportar S-88 (PDF)'),
+                  onPressed: _busyPdf ? null : () => _exportOfficialS88Pdf(ws),
+                ),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.upload_file_outlined, size: 17),
                   label: const Text('Importar Planilha CSV'),
@@ -310,7 +500,7 @@ class _HourglassAttendanceTabState
                 children: [
                   _statBox(
                     w,
-                    'Meio de Semana (Média)',
+                    'Quinta (Média)',
                     avgMwAll > 0 ? avgMwAll.toStringAsFixed(0) : '—',
                     latest != null
                         ? 'Último: ${latest.mwAvg.round()}'
@@ -319,7 +509,7 @@ class _HourglassAttendanceTabState
                   ),
                   _statBox(
                     w,
-                    'Fim de Semana (Média)',
+                    'Sábado (Média)',
                     avgWeAll > 0 ? avgWeAll.toStringAsFixed(0) : '—',
                     latest != null
                         ? 'Último: ${latest.weAvg.round()}'
@@ -404,21 +594,21 @@ class _HourglassAttendanceTabState
                         Chip(
                           visualDensity: VisualDensity.compact,
                           label: Text(
-                            'Nativos FS: ${_fmtAvg(natWe)}${natPct != null ? ' ($natPct)' : ''}',
+                            'Nativos Sábado: ${_fmtAvg(natWe)}${natPct != null ? ' ($natPct)' : ''}',
                           ),
                         ),
                       if (zWeTot != null)
                         Chip(
                           visualDensity: VisualDensity.compact,
                           label: Text(
-                            'Zoom FS: ${_fmtAvg(zWeTot)} (${_fmtAvg(zWeNat)} nat.)',
+                            'Zoom Sábado: ${_fmtAvg(zWeTot)} (${_fmtAvg(zWeNat)} nat.)',
                           ),
                         ),
                       if (wWeTot != null)
                         Chip(
                           visualDensity: VisualDensity.compact,
                           label: Text(
-                            'WhatsApp FS: ${_fmtAvg(wWeTot)} (${_fmtAvg(wWeNat)} nat.)',
+                            'WhatsApp Sábado: ${_fmtAvg(wWeTot)} (${_fmtAvg(wWeNat)} nat.)',
                           ),
                         ),
                       if (remWe != null)
@@ -851,20 +1041,20 @@ class _HourglassAttendanceTabState
                 _channelTab == 'nativos'
                     ? (natRegisteredPct ??
                           'Janela visível (${visibleAttendance.length}m)')
-                    : 'Nativos FS: ${_fmtAvg(avgSubNativesWe)} (${visibleAttendance.length}m)',
+                    : 'Nativos Sábado: ${_fmtAvg(avgSubNativesWe)} (${visibleAttendance.length}m)',
                 const Color(0xFF0D9488),
               ),
               _statBox(
                 w,
                 _channelTab == 'nativos'
-                    ? 'Meio de Semana · Nativos (Média)'
+                    ? 'Meio de Semana (Quinta) · Nativos (Média)'
                     : _channelTab == 'zoom'
-                    ? 'Zoom · Meio de Semana (Média)'
-                    : 'WhatsApp · Meio de Semana (Média)',
+                    ? 'Zoom · Quinta (Média)'
+                    : 'WhatsApp · Quinta (Média)',
                 _fmtAvg(avgSecondary),
                 _channelTab == 'nativos'
                     ? (natMwPct ?? 'Enviado automaticamente ao Relatório SC')
-                    : 'Nativos MS: ${_fmtAvg(avgSubNativesMw)} · vai ao Relatório SC',
+                    : 'Nativos Quinta: ${_fmtAvg(avgSubNativesMw)} · vai ao Relatório SC',
                 const Color(0xFFD97706),
               ),
               _statBox(
@@ -921,14 +1111,15 @@ class _HourglassAttendanceTabState
                       : ((ch.weNativosAvg != null && s88We > 0)
                             ? ' (${((ch.weNativosAvg! / s88We) * 100).round()}% do S-88)'
                             : '');
-                  summaryLine = '$m — Nativos: Meio $mwN · Fim $weN$pctNat';
+                  summaryLine =
+                      '$m — Nativos: Quinta $mwN · Sábado $weN$pctNat';
                   final wMw = ch.mwNativosWeeks.whereType<int>().toList();
                   final wWe = ch.weNativosWeeks.whereType<int>().toList();
                   final wkStr = (wMw.isNotEmpty || wWe.isNotEmpty)
-                      ? 'MS [${wMw.join('·')}] | FS [${wWe.join('·')}] · '
+                      ? 'Quinta [${wMw.join('·')}] | Sábado [${wWe.join('·')}] · '
                       : '';
                   detailLine = s88Mw > 0 || s88We > 0
-                      ? '${wkStr}S-88 preservado: MS $s88Mw · FS $s88We${base > 0 ? ' (base $base)' : ''}'
+                      ? '${wkStr}S-88 preservado: Quinta $s88Mw · Sábado $s88We${base > 0 ? ' (base $base)' : ''}'
                       : '${wkStr}Sem média S-88 · Toque para preencher S1..S5';
                 } else {
                   final isZoom = _channelTab == 'zoom';
@@ -947,10 +1138,10 @@ class _HourglassAttendanceTabState
                       ? ch.weZoomNativosAvg
                       : ch.weWhatsappNativosAvg;
                   final s88Share = (tWeAvg != null && s88We > 0)
-                      ? ' (${((tWeAvg / s88We) * 100).round()}% S-88 FS)'
+                      ? ' (${((tWeAvg / s88We) * 100).round()}% S-88 Sábado)'
                       : '';
                   summaryLine =
-                      '$m — $label Total: Meio ${_fmtAvg(tMwAvg)} · Fim ${_fmtAvg(tWeAvg)}$s88Share';
+                      '$m — $label Total: Quinta ${_fmtAvg(tMwAvg)} · Sábado ${_fmtAvg(tWeAvg)}$s88Share';
                   final wTotWe =
                       (isZoom ? ch.weZoomTotalWeeks : ch.weWhatsappTotalWeeks)
                           .whereType<int>()
@@ -962,10 +1153,10 @@ class _HourglassAttendanceTabState
                           .whereType<int>()
                           .toList();
                   final wkLine = (wTotWe.isNotEmpty || wNatWe.isNotEmpty)
-                      ? ' · Semanas FS Tot [${wTotWe.join('·')}] / Nat [${wNatWe.join('·')}]'
+                      ? ' · Semanas Sábado Tot [${wTotWe.join('·')}] / Nat [${wNatWe.join('·')}]'
                       : '';
                   detailLine =
-                      'Apenas Nativos no $label: Meio ${_fmtAvg(nMwAvg)} · Fim ${_fmtAvg(nWeAvg)}$wkLine';
+                      'Apenas Nativos no $label: Quinta ${_fmtAvg(nMwAvg)} · Sábado ${_fmtAvg(nWeAvg)}$wkLine';
                 }
 
                 return ListTile(
