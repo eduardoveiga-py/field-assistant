@@ -438,6 +438,10 @@ class _HourglassAttendanceEditDialogState
   final _s88We = _WeeklyChannelCtrls();
   final _natMw = _WeeklyChannelCtrls();
   final _natWe = _WeeklyChannelCtrls();
+  final _hallMwTot = _WeeklyChannelCtrls();
+  final _hallMwNat = _WeeklyChannelCtrls();
+  final _hallWeTot = _WeeklyChannelCtrls();
+  final _hallWeNat = _WeeklyChannelCtrls();
   final _zoomMwTot = _WeeklyChannelCtrls();
   final _zoomMwNat = _WeeklyChannelCtrls();
   final _zoomWeTot = _WeeklyChannelCtrls();
@@ -475,6 +479,7 @@ class _HourglassAttendanceEditDialogState
         const {
           's88',
           'nativos',
+          'salao',
           'zoom',
           'whatsapp',
         }.contains(widget.initialChannelTab)
@@ -497,6 +502,10 @@ class _HourglassAttendanceEditDialogState
     );
     _natMw.load(ch.mwNativosWeeks, ch.mwNativos);
     _natWe.load(ch.weNativosWeeks, ch.weNativos);
+    _hallMwTot.load(ch.mwHallTotalWeeks, ch.mwHallTotal);
+    _hallMwNat.load(ch.mwHallNativosWeeks, ch.mwHallNativos);
+    _hallWeTot.load(ch.weHallTotalWeeks, ch.weHallTotal);
+    _hallWeNat.load(ch.weHallNativosWeeks, ch.weHallNativos);
     _zoomMwTot.load(ch.mwZoomTotalWeeks, ch.mwZoomTotal);
     _zoomMwNat.load(ch.mwZoomNativosWeeks, ch.mwZoomNativos);
     _zoomWeTot.load(ch.weZoomTotalWeeks, ch.weZoomTotal);
@@ -515,6 +524,10 @@ class _HourglassAttendanceEditDialogState
     _s88We.dispose();
     _natMw.dispose();
     _natWe.dispose();
+    _hallMwTot.dispose();
+    _hallMwNat.dispose();
+    _hallWeTot.dispose();
+    _hallWeNat.dispose();
     _zoomMwTot.dispose();
     _zoomMwNat.dispose();
     _zoomWeTot.dispose();
@@ -601,10 +614,11 @@ class _HourglassAttendanceEditDialogState
     required _WeeklyChannelCtrls mwNat,
     required _WeeklyChannelCtrls weTot,
     required _WeeklyChannelCtrls weNat,
+    String attendanceVerb = 'conectado',
   }) {
     return [
       Text(
-        'Registre a cada reunião (S1..S5) o Total conectado no $channelLabel e Apenas Nativos no $channelLabel (campo vazio = não lançado; 0 = zero conectados).',
+        'Registre a cada reunião (S1..S5) o Total $attendanceVerb no $channelLabel e Apenas Nativos no $channelLabel (campo vazio = não lançado; 0 = zero presentes).',
         style: const TextStyle(fontSize: 12, color: Colors.grey),
       ),
       const SizedBox(height: 10),
@@ -644,6 +658,10 @@ class _HourglassAttendanceEditDialogState
     final nextChannels = HourglassAttendanceChannels.fromWeekly(
       mwNativosWeeks: _natMw.parsedNonNeg(),
       weNativosWeeks: _natWe.parsedNonNeg(),
+      mwHallTotalWeeks: _hallMwTot.parsedNonNeg(),
+      weHallTotalWeeks: _hallWeTot.parsedNonNeg(),
+      mwHallNativosWeeks: _hallMwNat.parsedNonNeg(),
+      weHallNativosWeeks: _hallWeNat.parsedNonNeg(),
       mwZoomTotalWeeks: _zoomMwTot.parsedNonNeg(),
       weZoomTotalWeeks: _zoomWeTot.parsedNonNeg(),
       mwZoomNativosWeeks: _zoomMwNat.parsedNonNeg(),
@@ -654,6 +672,10 @@ class _HourglassAttendanceEditDialogState
       weWhatsappNativosWeeks: _waWeNat.parsedNonNeg(),
       mwNativosFallback: _natMw.effectiveFallback(),
       weNativosFallback: _natWe.effectiveFallback(),
+      mwHallTotalFallback: _hallMwTot.effectiveFallback(),
+      weHallTotalFallback: _hallWeTot.effectiveFallback(),
+      mwHallNativosFallback: _hallMwNat.effectiveFallback(),
+      weHallNativosFallback: _hallWeNat.effectiveFallback(),
       mwZoomTotalFallback: _zoomMwTot.effectiveFallback(),
       weZoomTotalFallback: _zoomWeTot.effectiveFallback(),
       mwZoomNativosFallback: _zoomMwNat.effectiveFallback(),
@@ -761,6 +783,7 @@ class _HourglassAttendanceEditDialogState
                   segments: const [
                     ButtonSegment(value: 's88', label: Text('Total S-88')),
                     ButtonSegment(value: 'nativos', label: Text('Nativos')),
+                    ButtonSegment(value: 'salao', label: Text('Salão')),
                     ButtonSegment(value: 'zoom', label: Text('Zoom')),
                     ButtonSegment(value: 'whatsapp', label: Text('WhatsApp')),
                   ],
@@ -810,7 +833,17 @@ class _HourglassAttendanceEditDialogState
                   ctrls: _natWe,
                   badgeColor: const Color(0xFF0F766E),
                 ),
-              ] else if (_activeTab == 'zoom')
+              ] else if (_activeTab == 'salao')
+                ..._buildRemoteSection(
+                  channelLabel: 'Salão',
+                  primaryColor: const Color(0xFFB45309),
+                  mwTot: _hallMwTot,
+                  mwNat: _hallMwNat,
+                  weTot: _hallWeTot,
+                  weNat: _hallWeNat,
+                  attendanceVerb: 'presente',
+                )
+              else if (_activeTab == 'zoom')
                 ..._buildRemoteSection(
                   channelLabel: 'Zoom',
                   primaryColor: const Color(0xFF2563EB),

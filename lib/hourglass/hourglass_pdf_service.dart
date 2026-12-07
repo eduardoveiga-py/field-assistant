@@ -26,6 +26,7 @@ class HourglassPdfService {
     final regionSummaries = ws.buildRegionCoverageSummaries();
     final recentAtt = sortedAtt.take(8).toList();
     final windowCmp = ws.buildWindowComparison(monthsWindow: 6);
+    final pubTagGroups = ws.buildPublisherTagGroups();
 
     final congLabel = ws.congregation.name.trim().isNotEmpty
         ? '${ws.congregation.name} (${ws.congregation.number})'
@@ -275,6 +276,54 @@ class HourglassPdfService {
                       ),
                     ],
                   ),
+              ],
+            ),
+            pw.SizedBox(height: 14),
+          ],
+          if (pubTagGroups.isNotEmpty) ...[
+            pw.Text(
+              'EQUIPES & TAGS EXTRAS DOS PUBLICADORES',
+              style: pw.TextStyle(
+                fontSize: 10,
+                fontWeight: pw.FontWeight.bold,
+                color: navy,
+              ),
+            ),
+            pw.SizedBox(height: 6),
+            pw.Table(
+              border: pw.TableBorder.all(color: border, width: 0.6),
+              columnWidths: const {
+                0: pw.FlexColumnWidth(1.2),
+                1: pw.FixedColumnWidth(52),
+                2: pw.FlexColumnWidth(3.2),
+              },
+              children: [
+                pw.TableRow(
+                  decoration: pw.BoxDecoration(color: navy),
+                  children: [
+                    _cell(
+                      'Etiqueta / Equipe',
+                      bold: true,
+                      color: PdfColors.white,
+                    ),
+                    _cell('Qtd.', bold: true, color: PdfColors.white),
+                    _cell('Publicadores', bold: true, color: PdfColors.white),
+                  ],
+                ),
+                for (var i = 0; i < pubTagGroups.length; i++)
+                  () {
+                    final entry = pubTagGroups.entries.elementAt(i);
+                    return pw.TableRow(
+                      decoration: pw.BoxDecoration(
+                        color: i.isOdd ? lightBg : PdfColors.white,
+                      ),
+                      children: [
+                        _cell(entry.key, bold: true),
+                        _cell('${entry.value.length}', bold: true),
+                        _cell(entry.value.map((p) => p.fullName).join(', ')),
+                      ],
+                    );
+                  }(),
               ],
             ),
             pw.SizedBox(height: 14),
@@ -1863,8 +1912,63 @@ class HourglassPdfService {
             ),
             pw.SizedBox(height: 10),
           ],
-
-          // Bloco 7: Análise Multi-Janela de Territórios S-13
+          if (sc.publisherTagGroups.isNotEmpty) ...[
+            pw.Text(
+              '6B. EQUIPES & TAGS EXTRAS DOS PUBLICADORES',
+              style: pw.TextStyle(
+                fontSize: 9.0,
+                fontWeight: pw.FontWeight.bold,
+                color: navy,
+              ),
+            ),
+            pw.SizedBox(height: 4),
+            pw.Table(
+              border: pw.TableBorder.all(color: border, width: 0.6),
+              columnWidths: const {
+                0: pw.FlexColumnWidth(1.2),
+                1: pw.FixedColumnWidth(46),
+                2: pw.FlexColumnWidth(3.4),
+              },
+              children: [
+                pw.TableRow(
+                  decoration: pw.BoxDecoration(color: navy),
+                  children: [
+                    _cell(
+                      'Etiqueta / Equipe',
+                      bold: true,
+                      color: PdfColors.white,
+                    ),
+                    _cell('Qtd.', bold: true, color: PdfColors.white),
+                    _cell('Integrantes', bold: true, color: PdfColors.white),
+                  ],
+                ),
+                for (var i = 0; i < sc.publisherTagGroups.length; i++)
+                  () {
+                    final entry = sc.publisherTagGroups.entries.elementAt(i);
+                    return pw.TableRow(
+                      decoration: pw.BoxDecoration(
+                        color: i.isOdd ? lightBg : PdfColors.white,
+                      ),
+                      children: [
+                        _cell(entry.key, bold: true),
+                        _cell('${entry.value.length}', bold: true),
+                        _cell(
+                          entry.value
+                              .map((p) {
+                                final group = ws.groupOfPublisher(p);
+                                return group != null
+                                    ? '${p.fullName} (${group.name})'
+                                    : p.fullName;
+                              })
+                              .join(', '),
+                        ),
+                      ],
+                    );
+                  }(),
+              ],
+            ),
+            pw.SizedBox(height: 10),
+          ],
           pw.Text(
             '7. ESTATÍSTICAS DE TERRITÓRIOS S-13 (COBERTURA NO PERÍODO E MULTI-JANELA)',
             style: pw.TextStyle(

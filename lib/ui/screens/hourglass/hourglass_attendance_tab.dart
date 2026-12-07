@@ -1,11 +1,15 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_models.dart';
+import '../../providers.dart';
+import '../../widgets/settings/library_file_picker.dart';
 import 'hourglass_report_attendance_dialogs.dart';
 
 /// Aba 2 — Assistência às Reuniões (Evolução Mensal, Semana 1..5 e Registro Semanal).
@@ -192,15 +196,67 @@ class _HourglassAttendanceTabState
                 ],
               ),
             ),
-            FilledButton.icon(
-              icon: const Icon(Icons.add_chart, size: 17),
-              label: const Text('Lançar / Editar Assistência'),
-              onPressed: () => showHourglassEditAttendanceDialog(
-                context,
-                ref,
-                workspace: ws,
-                initialChannelTab: _channelTab,
-              ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.upload_file_outlined, size: 17),
+                  label: const Text('Importar Planilha CSV'),
+                  onPressed: () async {
+                    try {
+                      final picked = await pickLibraryFile(
+                        dialogTitle:
+                            'Selecionar CSV da planilha de assistência',
+                        allowedExtensions: const ['csv'],
+                      );
+                      if (picked == null) return;
+                      final csvText = utf8.decode(
+                        picked.bytes,
+                        allowMalformed: true,
+                      );
+                      final count = await ref
+                          .read(hourglassRepositoryProvider)
+                          .importAttendanceSheetCsv(csvText);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              count > 0
+                                  ? '$count registro(s) de reuniões mesclados na Assistência!'
+                                  : 'Nenhum registro válido encontrado no CSV.',
+                            ),
+                          ),
+                        );
+                      }
+                    } catch (e, st) {
+                      AppLogger.warning(
+                        'Falha ao importar CSV de assistência',
+                        e,
+                        st,
+                      );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Erro ao importar CSV: $e'),
+                            backgroundColor: Colors.redAccent,
+                          ),
+                        );
+                      }
+                    }
+                  },
+                ),
+                FilledButton.icon(
+                  icon: const Icon(Icons.add_chart, size: 17),
+                  label: const Text('Lançar / Editar Assistência'),
+                  onPressed: () => showHourglassEditAttendanceDialog(
+                    context,
+                    ref,
+                    workspace: ws,
+                    initialChannelTab: _channelTab,
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -589,6 +645,9 @@ class _HourglassAttendanceTabState
                     final channelBadges = [
                       if (ch.mwNativosAvg != null || ch.weNativosAvg != null)
                         'Nativos ${_fmtAvg(ch.mwNativosAvg)}/${_fmtAvg(ch.weNativosAvg)}',
+                      if (ch.mwHallTotalAvg != null ||
+                          ch.weHallTotalAvg != null)
+                        'Salão ${_fmtAvg(ch.mwHallTotalAvg)}/${_fmtAvg(ch.weHallTotalAvg)}',
                       if (ch.mwZoomTotalAvg != null ||
                           ch.weZoomTotalAvg != null)
                         'Zoom ${_fmtAvg(ch.mwZoomTotalAvg)}/${_fmtAvg(ch.weZoomTotalAvg)}',
@@ -632,6 +691,57 @@ class _HourglassAttendanceTabState
                     );
                   }(),
               ],
+            ),
+          ),
+        ],
+        if (focusedMonth != null && focusedMonth.meetingLogs.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Reuniões Detalhadas & Observações (${focusedMonth.month})',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final log in focusedMonth.meetingLogs)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        log['type'] == 'weekend'
+                            ? Icons.weekend_outlined
+                            : Icons.event_note_outlined,
+                        size: 18,
+                      ),
+                      title: Text(
+                        '${log['date']} (${log['type'] == 'weekend' ? 'Fim de Semana' : 'Meio de Semana'}) — Total: ${log['total']} · Nativos: ${log['nativos']}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: Text(
+                        [
+                          if (log['hallTotal'] != null)
+                            'Salão: ${log['hallTotal']} (${log['hallNativos'] ?? 0} nat.)',
+                          if (log['zoomTotal'] != null ||
+                              log['zoomNativos'] != null)
+                            'Zoom: ${log['zoomTotal'] ?? '—'}${log['zoomNativos'] != null ? ' (${log['zoomNativos']} nat.)' : ''}',
+                          if (log['whatsappTotal'] != null ||
+                              log['whatsappNativos'] != null)
+                            'WhatsApp: ${log['whatsappTotal'] ?? '—'}${log['whatsappNativos'] != null ? ' (${log['whatsappNativos']} nat.)' : ''}',
+                          if ((log['notes']?.toString().trim() ?? '')
+                              .isNotEmpty)
+                            'Obs.: ${log['notes']}',
+                        ].join(' · '),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ],

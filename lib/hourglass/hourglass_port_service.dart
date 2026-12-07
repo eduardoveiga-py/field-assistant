@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'hourglass_models.dart';
+import 'hourglass_publications.dart';
 
 class HourglassImportDiff {
   final int publishersAdded;
@@ -57,6 +58,7 @@ class HourglassPortService {
     'territories',
     'territoryRecords',
     'territoryAddresses',
+    'faPublications',
   };
 
   /// Interpreta um backup JSON completo do Hourglass com preservação lossless dos campos originais.
@@ -148,6 +150,10 @@ class HourglassPortService {
       root['territoryAddresses'],
       HourglassTerritoryAddress.fromJson,
     );
+    final pubRaw = root['faPublications'];
+    final publications = pubRaw is Map
+        ? HourglassPublicationsState.fromJson(Map<String, dynamic>.from(pubRaw))
+        : const HourglassPublicationsState();
 
     return HourglassWorkspace(
       congregation: cong,
@@ -164,6 +170,7 @@ class HourglassPortService {
       territories: territories,
       territoryRecords: records,
       territoryAddresses: tAddresses,
+      publications: publications,
       lastImportedAt: DateTime.now(),
     );
   }
@@ -294,13 +301,26 @@ class HourglassPortService {
         if (prev != null) {
           final hasSp = inc.raw.containsKey('fa_special_pioneer');
           final hasNat = inc.raw.containsKey('fa_native_ticuna');
+          final hasExtra = inc.raw.containsKey('fa_extra_tags');
+          final hasNoGroupFlag = inc.raw.containsKey('fa_no_group');
+          final keepUngrouped =
+              !hasNoGroupFlag &&
+              inc.groupId == null &&
+              prev.isExplicitlyUngrouped;
+          final mergedExtra = hasExtra
+              ? inc.extraTags
+              : (prev.extraTags.isNotEmpty
+                    ? <String>[...prev.extraTags, ...inc.extraTags]
+                    : inc.extraTags);
           map[inc.id] = inc.copyWith(
+            clearGroupId: keepUngrouped,
             isSpecialPioneerOverride: hasSp
                 ? (inc.raw['fa_special_pioneer'] as bool?)
                 : (prev.raw['fa_special_pioneer'] as bool?),
             isNativeTicunaOverride: hasNat
                 ? (inc.raw['fa_native_ticuna'] as bool?)
                 : (prev.raw['fa_native_ticuna'] as bool?),
+            extraTags: mergedExtra.isNotEmpty ? mergedExtra : null,
           );
         } else {
           map[inc.id] = inc;
@@ -314,24 +334,34 @@ class HourglassPortService {
       List<HourglassFsGroup> incList,
     ) {
       final map = <int, HourglassFsGroup>{for (final g in baseList) g.id: g};
+      final seenIds = <int>{};
+      final out = <HourglassFsGroup>[];
       for (final inc in incList) {
+        seenIds.add(inc.id);
         final prev = map[inc.id];
         if (prev != null && prev.raw['fa_group_override'] == true) {
-          map[inc.id] = inc.copyWith(
-            name: prev.name,
-            overseerId: prev.overseerId,
-            clearOverseerId: prev.overseerId == null,
-            assistantId: prev.assistantId,
-            clearAssistantId: prev.assistantId == null,
-            memberIds: prev.memberIds.isNotEmpty
-                ? prev.memberIds
-                : inc.memberIds,
+          out.add(
+            inc.copyWith(
+              name: prev.name,
+              overseerId: prev.overseerId,
+              clearOverseerId: prev.overseerId == null,
+              assistantId: prev.assistantId,
+              clearAssistantId: prev.assistantId == null,
+              memberIds: List<int>.from(prev.memberIds),
+              raw: {...inc.raw, ...prev.raw, 'fa_group_override': true},
+            ),
           );
         } else {
-          map[inc.id] = inc;
+          out.add(inc);
         }
       }
-      return map.values.toList();
+      for (final base in baseList) {
+        if (!seenIds.contains(base.id) &&
+            base.raw['fa_group_override'] == true) {
+          out.add(base);
+        }
+      }
+      return out;
     }
 
     List<HourglassReport> mergeReports(
@@ -414,8 +444,27 @@ class HourglassPortService {
         incoming.territoryAddresses,
         (e) => e.id,
       ),
+      publications: incoming.publications.isNotEmpty
+          ? (incoming.publications.thumbnailsBase64.isEmpty &&
+                    current.publications.thumbnailsBase64.isNotEmpty
+                ? incoming.publications.copyWith(
+                    thumbnailsBase64: current.publications.thumbnailsBase64,
+                    coversSeeded:
+                        current.publications.coversSeeded ||
+                        incoming.publications.coversSeeded,
+                  )
+                : incoming.publications.copyWith(
+                    coversSeeded:
+                        current.publications.coversSeeded ||
+                        incoming.publications.coversSeeded,
+                  ))
+          : current.publications,
       lastImportedAt: DateTime.now(),
       lastExportedAt: current.lastExportedAt,
+      attendanceSheetSeeded:
+          current.attendanceSheetSeeded || incoming.attendanceSheetSeeded,
+      publisherTagsSeeded:
+          current.publisherTagsSeeded || incoming.publisherTagsSeeded,
     );
   }
 
@@ -445,6 +494,8 @@ class HourglassPortService {
           .map((a) => a.toJson())
           .toList(),
       'userPrivileges': workspace.userPrivileges,
+      if (workspace.publications.isNotEmpty)
+        'faPublications': workspace.publications.toJson(),
     };
 
     if (pretty) {

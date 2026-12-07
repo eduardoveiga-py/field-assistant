@@ -237,7 +237,7 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
               padding: const EdgeInsets.all(14),
               child: Row(
                 children: [
-                  const Icon(Icons.church_outlined, color: Colors.white),
+                  const Icon(Icons.domain_rounded, color: Colors.white),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -810,6 +810,14 @@ class _HourglassDashboardTabState extends State<HourglassDashboardTab> {
                   visualDensity: VisualDensity.compact,
                   label: Text(
                     'Zoom+WA FS: ${sc.avgRemoteWeekendTotal!.toStringAsFixed(1)}${sc.remoteWeekendSharePctOfS88 != null ? ' (${sc.remoteWeekendSharePctOfS88!.round()}% S-88)' : ''}',
+                  ),
+                ),
+              for (final entry in sc.publisherTagGroups.entries)
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: const Icon(Icons.label_important_outline, size: 16),
+                  label: Text(
+                    '${entry.key}: ${entry.value.length} (${entry.value.map((p) => p.shortDisplayName).join(', ')})',
                   ),
                 ),
             ],

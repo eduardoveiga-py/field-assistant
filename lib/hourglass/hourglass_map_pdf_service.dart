@@ -1227,7 +1227,8 @@ class HourglassMapPdfService {
     );
   }
 
-  /// Gera a Folha Clássica S-13-T em A4 Paisagem com painel de fechamento por região.
+  /// Gera a Folha Clássica S-13-T em A4 Paisagem com painel de fechamento por região
+  /// e todos os ciclos trabalhados no Ano de Serviço selecionado (ou histórico completo).
   static Future<Uint8List> generateS13SheetPdfBytes(
     HourglassWorkspace ws, {
     String? tagFilter,
@@ -1237,6 +1238,7 @@ class HourglassMapPdfService {
     String searchQuery = '',
     HourglassS13SortField sortBy = HourglassS13SortField.priorityNextToWork,
     bool ascending = true,
+    int? serviceYear,
     DateTime? referenceNow,
   }) async {
     final sans = await OfficialDocFonts.loadPdfBundle('lato');
@@ -1252,13 +1254,18 @@ class HourglassMapPdfService {
       searchQuery: searchQuery,
       sortBy: sortBy,
       ascending: ascending,
+      serviceYear: serviceYear,
     );
     final regionSummaries = ws.buildRegionCoverageSummaries(now: now);
 
+    final syLabel = serviceYear != null
+        ? 'Ano de Serviço $serviceYear (Set/${serviceYear - 1}–Ago/$serviceYear)'
+        : 'Todos os Anos de Serviço';
     final congLabel = ws.congregation.name.trim().isNotEmpty
         ? '${ws.congregation.name} (${ws.congregation.number})'
         : 'Congregação · Hourglass Hub';
     final filterDesc = [
+      syLabel,
       if (tagFilter != null && tagFilter.trim().isNotEmpty)
         'Filtro: $tagFilter'
       else
@@ -1270,6 +1277,12 @@ class HourglassMapPdfService {
       'Ordem: ${sortBy.label} (${ascending ? 'Crescente' : 'Decrescente'})',
       if (searchQuery.trim().isNotEmpty) 'Busca: "${searchQuery.trim()}"',
     ].join(' · ');
+
+    final maxRecsFound = rows.fold<int>(
+      4,
+      (prev, r) => math.max(prev, r.chronologicalRecords.length),
+    );
+    final cycleColsPerRow = maxRecsFound <= 6 ? maxRecsFound : 5;
 
     final pdf = pw.Document(
       title: 'Folha S-13 de Designação de Territórios — $congLabel',
@@ -1409,75 +1422,75 @@ class HourglassMapPdfService {
                   ],
                 ),
                 for (var i = 0; i < regionSummaries.length; i++)
-                  pw.TableRow(
-                    decoration: pw.BoxDecoration(
-                      color: i == 0
-                          ? PdfColor.fromInt(0xFFE0F2FE)
-                          : (i.isOdd ? lightBg : PdfColors.white),
-                    ),
-                    children: [
-                      _cell(regionSummaries[i].tagName, bold: true),
-                      _cell('${regionSummaries[i].totalTerritories}'),
-                      _cell('${regionSummaries[i].workedInPeriodCount}'),
-                      _cell(
-                        '${(regionSummaries[i].closingProgressRatio * 100).round()}%',
-                        bold: true,
+                  () {
+                    final rs = regionSummaries[i];
+                    final isCityRow =
+                        rs.tagName.trim().toLowerCase() == 'cidade';
+                    final regionLabel = isCityRow
+                        ? '${rs.tagName} ("${rs.totalAddressesCount}" end.)'
+                        : rs.tagName;
+                    return pw.TableRow(
+                      decoration: pw.BoxDecoration(
+                        color: i == 0
+                            ? PdfColor.fromInt(0xFFE0F2FE)
+                            : (i.isOdd ? lightBg : PdfColors.white),
                       ),
-                      _cell('${regionSummaries[i].assignedNowCount}'),
-                      _cell('${regionSummaries[i].neverWorkedCount}'),
-                      _cell('${regionSummaries[i].overdueOver180dCount}'),
-                      _cell(
-                        regionSummaries[i].avgCycleDays != null
-                            ? '${regionSummaries[i].avgCycleDays!.round()} dias'
-                            : '—',
-                      ),
-                    ],
-                  ),
+                      children: [
+                        _cell(regionLabel, bold: true),
+                        _cell('${rs.totalTerritories}'),
+                        _cell('${rs.workedInPeriodCount}'),
+                        _cell(
+                          '${(rs.closingProgressRatio * 100).round()}%',
+                          bold: true,
+                        ),
+                        _cell('${rs.assignedNowCount}'),
+                        _cell('${rs.neverWorkedCount}'),
+                        _cell('${rs.overdueOver180dCount}'),
+                        _cell(
+                          rs.avgCycleDays != null
+                              ? '${rs.avgCycleDays!.round()} dias'
+                              : '—',
+                        ),
+                      ],
+                    );
+                  }(),
               ],
             ),
             pw.SizedBox(height: 12),
           ],
           pw.Table(
             border: pw.TableBorder.all(color: border, width: 0.5),
-            columnWidths: const {
-              0: pw.FixedColumnWidth(48),
-              1: pw.FlexColumnWidth(1.2),
-              2: pw.FixedColumnWidth(66),
-              3: pw.FlexColumnWidth(1.4),
-              4: pw.FlexColumnWidth(1.4),
-              5: pw.FlexColumnWidth(1.4),
-              6: pw.FlexColumnWidth(1.4),
-              7: pw.FlexColumnWidth(1.1),
+            columnWidths: <int, pw.TableColumnWidth>{
+              0: const pw.FixedColumnWidth(46),
+              1: const pw.FlexColumnWidth(1.15),
+              2: const pw.FixedColumnWidth(62),
+              for (var c = 0; c < cycleColsPerRow; c++)
+                3 + c: const pw.FlexColumnWidth(1.35),
+              3 + cycleColsPerRow: const pw.FlexColumnWidth(1.05),
             },
             children: [
               pw.TableRow(
+                repeat: true,
                 decoration: pw.BoxDecoration(color: navy),
                 children: [
                   _cell('Terr. Nº', bold: true, color: PdfColors.white),
                   _cell('Localidade / Tag', bold: true, color: PdfColors.white),
                   _cell('Últ. Concl.', bold: true, color: PdfColors.white),
-                  _cell('Ciclo 1', bold: true, color: PdfColors.white),
-                  _cell('Ciclo 2', bold: true, color: PdfColors.white),
-                  _cell('Ciclo 3', bold: true, color: PdfColors.white),
-                  _cell(
-                    'Ciclo 4 (Mais Rec.)',
-                    bold: true,
-                    color: PdfColors.white,
-                  ),
+                  for (var c = 0; c < cycleColsPerRow; c++)
+                    _cell(
+                      c == cycleColsPerRow - 1 && maxRecsFound <= 6
+                          ? 'Ciclo ${c + 1} (Mais Rec.)'
+                          : 'Ciclo ${c + 1}',
+                      bold: true,
+                      color: PdfColors.white,
+                    ),
                   _cell('Situação', bold: true, color: PdfColors.white),
                 ],
               ),
               for (var i = 0; i < rows.length; i++)
-                () {
+                ...() {
                   final row = rows[i];
                   final recs = row.chronologicalRecords;
-                  final tail = recs.length > 4
-                      ? recs.sublist(recs.length - 4)
-                      : recs;
-                  final cells = List<HourglassTerritoryRecord?>.generate(
-                    4,
-                    (slot) => slot < tail.length ? tail[slot] : null,
-                  );
                   final stColor = switch (row.health.healthStatus) {
                     HourglassTerritoryHealthStatus.assigned => PdfColor.fromInt(
                       0xFF1D4ED8,
@@ -1490,36 +1503,80 @@ class HourglassMapPdfService {
                       PdfColor.fromInt(0xFF15803D),
                     _ => slate,
                   };
-                  return pw.TableRow(
-                    decoration: pw.BoxDecoration(
-                      color: i.isOdd ? lightBg : PdfColors.white,
-                    ),
-                    children: [
-                      _cell(row.health.territory.number, bold: true),
-                      _cell(
-                        row.health.territory.locality.isNotEmpty
-                            ? '${row.health.territory.locality}\n(${row.primaryRegionTag})'
-                            : row.primaryRegionTag,
-                      ),
-                      _cell(
-                        row.lastCompletedDateStr.isNotEmpty
-                            ? row.lastCompletedDateStr
-                            : 'Nunca',
-                      ),
-                      for (final c in cells) _cell(fmtRec(c), fontSize: 7.4),
-                      _cell(
-                        row.health.activeCheckout != null
-                            ? 'Em campo (${math.max(0, now.difference(row.health.activeCheckout!.startDate ?? now).inDays)}d)'
-                            : row.health.healthStatus.label
-                                  .split('(')
-                                  .first
-                                  .trim(),
-                        bold: true,
-                        color: stColor,
-                        fontSize: 7.5,
-                      ),
-                    ],
+                  final rowCount = math.max(
+                    1,
+                    (recs.length / cycleColsPerRow).ceil(),
                   );
+                  final bgColor = i.isOdd ? lightBg : PdfColors.white;
+                  final generated = <pw.TableRow>[];
+                  for (var chunk = 0; chunk < rowCount; chunk++) {
+                    final offset = chunk * cycleColsPerRow;
+                    final cells = List<HourglassTerritoryRecord?>.generate(
+                      cycleColsPerRow,
+                      (slot) => (offset + slot) < recs.length
+                          ? recs[offset + slot]
+                          : null,
+                    );
+                    final isFirst = chunk == 0;
+                    generated.add(
+                      pw.TableRow(
+                        decoration: pw.BoxDecoration(
+                          color: isFirst
+                              ? bgColor
+                              : PdfColor.fromInt(0xFFF1F5F9),
+                        ),
+                        children: [
+                          _cell(
+                            isFirst
+                                ? row.health.territory.number
+                                : '${row.health.territory.number} (cont.)',
+                            bold: isFirst,
+                            color: isFirst ? null : slate,
+                            fontSize: isFirst ? 8.0 : 7.0,
+                          ),
+                          _cell(
+                            isFirst
+                                ? (row.health.territory.locality.isNotEmpty
+                                      ? '${row.health.territory.locality}\n(${row.primaryRegionTag})'
+                                      : row.primaryRegionTag)
+                                : 'Ciclos ${offset + 1}–${math.min(recs.length, offset + cycleColsPerRow)}',
+                            color: isFirst ? null : slate,
+                            fontSize: isFirst ? 8.0 : 7.0,
+                          ),
+                          _cell(
+                            isFirst
+                                ? (row.lastCompletedDateStr.isNotEmpty
+                                      ? row.lastCompletedDateStr
+                                      : (serviceYear != null ? '—' : 'Nunca'))
+                                : '',
+                          ),
+                          for (var slot = 0; slot < cells.length; slot++)
+                            _cell(
+                              cells[slot] == null
+                                  ? '—'
+                                  : (chunk > 0
+                                        ? '[C${offset + slot + 1}] ${fmtRec(cells[slot])}'
+                                        : fmtRec(cells[slot])),
+                              fontSize: 7.2,
+                            ),
+                          _cell(
+                            isFirst
+                                ? (row.health.activeCheckout != null
+                                      ? 'Em campo (${math.max(0, now.difference(row.health.activeCheckout!.startDate ?? now).inDays)}d)'
+                                      : row.health.healthStatus.label
+                                            .split('(')
+                                            .first
+                                            .trim())
+                                : '',
+                            bold: isFirst,
+                            color: stColor,
+                            fontSize: 7.4,
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+                  return generated;
                 }(),
             ],
           ),

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'hourglass_publications.dart';
+
 enum HourglassTerritoryHealthStatus {
   disabled('Inativo / Desabilitado'),
   assigned('Em Campo Agora (Designado S-13)'),
@@ -179,7 +181,18 @@ class HourglassPublisher {
               .toList()
         : const <Map<String, dynamic>>[];
     final rawTags = json['tags'];
-    final tagsList = HourglassTagParser.parseTagNames(rawTags);
+    final tagsList = List<String>.from(
+      HourglassTagParser.parseTagNames(rawTags),
+    );
+    final extraRaw = json['fa_extra_tags'];
+    if (extraRaw != null) {
+      final seenLower = tagsList.map((e) => e.toLowerCase()).toSet();
+      for (final et in HourglassTagParser.parseTagNames(extraRaw)) {
+        if (seenLower.add(et.toLowerCase())) {
+          tagsList.add(et);
+        }
+      }
+    }
 
     return HourglassPublisher(
       id: (json['id'] as num?)?.toInt() ?? 0,
@@ -320,6 +333,40 @@ class HourglassPublisher {
 
   bool get isInactive => status.toLowerCase().contains('inactive');
 
+  bool get isExplicitlyUngrouped => raw['fa_no_group'] == true;
+
+  /// Etiquetas extras atribuídas ao publicador (ex.: "Grupo de Construção").
+  /// Combina `fa_extra_tags` com eventuais tags personalizadas em `tags` mantendo
+  /// deduplicação case-insensitive.
+  List<String> get extraTags {
+    final seen = <String>{};
+    final out = <String>[];
+    if (raw['fa_extra_tags'] != null) {
+      for (final t in HourglassTagParser.parseTagNames(raw['fa_extra_tags'])) {
+        final clean = t.trim();
+        if (clean.isEmpty) continue;
+        if (seen.add(clean.toLowerCase())) {
+          out.add(clean);
+        }
+      }
+    }
+    for (final t in tags) {
+      final clean = t.trim();
+      if (clean.isEmpty) continue;
+      final tl = clean.toLowerCase();
+      if (tl == 'nativo' ||
+          tl == 'ticuna' ||
+          tl == 'indígena' ||
+          tl == 'indigena') {
+        continue;
+      }
+      if (seen.add(tl)) {
+        out.add(clean);
+      }
+    }
+    return out;
+  }
+
   HourglassPublisher copyWith({
     int? groupId,
     bool clearGroupId = false,
@@ -327,14 +374,51 @@ class HourglassPublisher {
     double? rpQuota,
     bool? isSpecialPioneerOverride,
     bool? isNativeTicunaOverride,
+    List<String>? extraTags,
+    List<String>? tags,
   }) {
     final nextRaw = Map<String, dynamic>.from(raw);
+    if (clearGroupId) {
+      nextRaw['fa_no_group'] = true;
+    } else if (groupId != null) {
+      nextRaw.remove('fa_no_group');
+    }
     if (isSpecialPioneerOverride != null) {
       nextRaw['fa_special_pioneer'] = isSpecialPioneerOverride;
     }
     if (isNativeTicunaOverride != null) {
       nextRaw['fa_native_ticuna'] = isNativeTicunaOverride;
     }
+
+    var nextTags = tags ?? this.tags;
+    if (extraTags != null) {
+      final prevExtraLower = this.extraTags.map((e) => e.toLowerCase()).toSet();
+      final cleanedExtra = <String>[];
+      final seen = <String>{};
+      for (final t in extraTags) {
+        final clean = t.trim();
+        if (clean.isEmpty) continue;
+        if (seen.add(clean.toLowerCase())) {
+          cleanedExtra.add(clean);
+        }
+      }
+      nextRaw['fa_extra_tags'] = cleanedExtra;
+      final merged = <String>[
+        for (final t in nextTags)
+          if (!prevExtraLower.contains(t.trim().toLowerCase())) t,
+      ];
+      final mergedLower = merged.map((e) => e.trim().toLowerCase()).toSet();
+      for (final t in cleanedExtra) {
+        if (mergedLower.add(t.toLowerCase())) {
+          merged.add(t);
+        }
+      }
+      nextTags = merged;
+    }
+    if (tags != null || extraTags != null) {
+      nextRaw['tags'] = nextTags;
+    }
+
     return HourglassPublisher(
       id: id,
       firstname: firstname,
@@ -356,7 +440,7 @@ class HourglassPublisher {
       firstMonth: firstMonth,
       comments: comments,
       rpQuota: rpQuota ?? this.rpQuota,
-      tags: tags,
+      tags: nextTags,
       emergencyContacts: emergencyContacts,
       raw: nextRaw,
     );
@@ -464,12 +548,12 @@ class HourglassFsGroup {
   });
 
   factory HourglassFsGroup.fromJson(Map<String, dynamic> json) {
-    final rawMembers =
-        json['members'] ??
-        json['publishers'] ??
-        json['users'] ??
-        json['memberIds'] ??
-        json['fa_member_ids'];
+    final rawMembers = json.containsKey('fa_member_ids')
+        ? json['fa_member_ids']
+        : (json['members'] ??
+              json['publishers'] ??
+              json['users'] ??
+              json['memberIds']);
     final memberIds = <int>[];
     if (rawMembers is List) {
       for (final m in rawMembers) {
@@ -510,8 +594,11 @@ class HourglassFsGroup {
     bool clearAssistantId = false,
     String? notes,
     List<int>? memberIds,
+    Map<String, dynamic>? raw,
   }) {
-    final nextRaw = Map<String, dynamic>.from(raw);
+    final nextRaw = raw != null
+        ? Map<String, dynamic>.from(raw)
+        : Map<String, dynamic>.from(this.raw);
     nextRaw['fa_group_override'] = true;
     return HourglassFsGroup(
       id: id,
@@ -531,22 +618,22 @@ class HourglassFsGroup {
     out['overseer_id'] = overseerId;
     out['assistant_id'] = assistantId;
     if (notes.isNotEmpty) out['notes'] = notes;
-    if (memberIds.isNotEmpty) {
-      out['fa_member_ids'] = memberIds;
-    } else {
-      out.remove('fa_member_ids');
-    }
+    out['fa_member_ids'] = memberIds;
     return out;
   }
 }
 
-/// Detalhamento de participação na assistência (Nativos, Zoom, WhatsApp) por reunião (MS / FS),
+/// Detalhamento de participação na assistência (Salão, Nativos, Zoom, WhatsApp) por reunião (MS / FS),
 /// suportando tanto totais mensais quanto lançamento semanal (`S1..S5`) idêntico ao S-88.
 class HourglassAttendanceChannels {
   static const List<int?> _emptyWeeks = [null, null, null, null, null];
 
   final int? mwNativos;
   final int? weNativos;
+  final int? mwHallTotal;
+  final int? weHallTotal;
+  final int? mwHallNativos;
+  final int? weHallNativos;
   final int? mwZoomTotal;
   final int? weZoomTotal;
   final int? mwZoomNativos;
@@ -558,6 +645,10 @@ class HourglassAttendanceChannels {
 
   final List<int?> mwNativosWeeks;
   final List<int?> weNativosWeeks;
+  final List<int?> mwHallTotalWeeks;
+  final List<int?> weHallTotalWeeks;
+  final List<int?> mwHallNativosWeeks;
+  final List<int?> weHallNativosWeeks;
   final List<int?> mwZoomTotalWeeks;
   final List<int?> weZoomTotalWeeks;
   final List<int?> mwZoomNativosWeeks;
@@ -570,6 +661,10 @@ class HourglassAttendanceChannels {
   const HourglassAttendanceChannels({
     this.mwNativos,
     this.weNativos,
+    this.mwHallTotal,
+    this.weHallTotal,
+    this.mwHallNativos,
+    this.weHallNativos,
     this.mwZoomTotal,
     this.weZoomTotal,
     this.mwZoomNativos,
@@ -580,6 +675,10 @@ class HourglassAttendanceChannels {
     this.weWhatsappNativos,
     this.mwNativosWeeks = _emptyWeeks,
     this.weNativosWeeks = _emptyWeeks,
+    this.mwHallTotalWeeks = _emptyWeeks,
+    this.weHallTotalWeeks = _emptyWeeks,
+    this.mwHallNativosWeeks = _emptyWeeks,
+    this.weHallNativosWeeks = _emptyWeeks,
     this.mwZoomTotalWeeks = _emptyWeeks,
     this.weZoomTotalWeeks = _emptyWeeks,
     this.mwZoomNativosWeeks = _emptyWeeks,
@@ -631,6 +730,10 @@ class HourglassAttendanceChannels {
   factory HourglassAttendanceChannels.fromWeekly({
     List<int?>? mwNativosWeeks,
     List<int?>? weNativosWeeks,
+    List<int?>? mwHallTotalWeeks,
+    List<int?>? weHallTotalWeeks,
+    List<int?>? mwHallNativosWeeks,
+    List<int?>? weHallNativosWeeks,
     List<int?>? mwZoomTotalWeeks,
     List<int?>? weZoomTotalWeeks,
     List<int?>? mwZoomNativosWeeks,
@@ -641,6 +744,10 @@ class HourglassAttendanceChannels {
     List<int?>? weWhatsappNativosWeeks,
     int? mwNativosFallback,
     int? weNativosFallback,
+    int? mwHallTotalFallback,
+    int? weHallTotalFallback,
+    int? mwHallNativosFallback,
+    int? weHallNativosFallback,
     int? mwZoomTotalFallback,
     int? weZoomTotalFallback,
     int? mwZoomNativosFallback,
@@ -652,6 +759,10 @@ class HourglassAttendanceChannels {
   }) {
     final nMwNat = normalizeNonNegWeeks(mwNativosWeeks);
     final nWeNat = normalizeNonNegWeeks(weNativosWeeks);
+    final nMwHallTot = normalizeNonNegWeeks(mwHallTotalWeeks);
+    final nWeHallTot = normalizeNonNegWeeks(weHallTotalWeeks);
+    final nMwHallNat = normalizeNonNegWeeks(mwHallNativosWeeks);
+    final nWeHallNat = normalizeNonNegWeeks(weHallNativosWeeks);
     final nMwZoomTot = normalizeNonNegWeeks(mwZoomTotalWeeks);
     final nWeZoomTot = normalizeNonNegWeeks(weZoomTotalWeeks);
     final nMwZoomNat = normalizeNonNegWeeks(mwZoomNativosWeeks);
@@ -663,6 +774,10 @@ class HourglassAttendanceChannels {
     return HourglassAttendanceChannels(
       mwNativosWeeks: nMwNat,
       weNativosWeeks: nWeNat,
+      mwHallTotalWeeks: nMwHallTot,
+      weHallTotalWeeks: nWeHallTot,
+      mwHallNativosWeeks: nMwHallNat,
+      weHallNativosWeeks: nWeHallNat,
       mwZoomTotalWeeks: nMwZoomTot,
       weZoomTotalWeeks: nWeZoomTot,
       mwZoomNativosWeeks: nMwZoomNat,
@@ -673,6 +788,10 @@ class HourglassAttendanceChannels {
       weWhatsappNativosWeeks: nWeWaNat,
       mwNativos: _roundedFrom(nMwNat, mwNativosFallback),
       weNativos: _roundedFrom(nWeNat, weNativosFallback),
+      mwHallTotal: _roundedFrom(nMwHallTot, mwHallTotalFallback),
+      weHallTotal: _roundedFrom(nWeHallTot, weHallTotalFallback),
+      mwHallNativos: _roundedFrom(nMwHallNat, mwHallNativosFallback),
+      weHallNativos: _roundedFrom(nWeHallNat, weHallNativosFallback),
       mwZoomTotal: _roundedFrom(nMwZoomTot, mwZoomTotalFallback),
       weZoomTotal: _roundedFrom(nWeZoomTot, weZoomTotalFallback),
       mwZoomNativos: _roundedFrom(nMwZoomNat, mwZoomNativosFallback),
@@ -686,6 +805,10 @@ class HourglassAttendanceChannels {
 
   double? get mwNativosAvg => _avgFrom(mwNativosWeeks, mwNativos);
   double? get weNativosAvg => _avgFrom(weNativosWeeks, weNativos);
+  double? get mwHallTotalAvg => _avgFrom(mwHallTotalWeeks, mwHallTotal);
+  double? get weHallTotalAvg => _avgFrom(weHallTotalWeeks, weHallTotal);
+  double? get mwHallNativosAvg => _avgFrom(mwHallNativosWeeks, mwHallNativos);
+  double? get weHallNativosAvg => _avgFrom(weHallNativosWeeks, weHallNativos);
   double? get mwZoomTotalAvg => _avgFrom(mwZoomTotalWeeks, mwZoomTotal);
   double? get weZoomTotalAvg => _avgFrom(weZoomTotalWeeks, weZoomTotal);
   double? get mwZoomNativosAvg => _avgFrom(mwZoomNativosWeeks, mwZoomNativos);
@@ -709,6 +832,11 @@ class HourglassAttendanceChannels {
       _sumNullable(weZoomNativosAvg, weWhatsappNativosAvg);
 
   bool get hasNativosData => mwNativosAvg != null || weNativosAvg != null;
+  bool get hasHallData =>
+      mwHallTotalAvg != null ||
+      weHallTotalAvg != null ||
+      mwHallNativosAvg != null ||
+      weHallNativosAvg != null;
   bool get hasZoomData =>
       mwZoomTotalAvg != null ||
       weZoomTotalAvg != null ||
@@ -720,12 +848,17 @@ class HourglassAttendanceChannels {
       mwWhatsappNativosAvg != null ||
       weWhatsappNativosAvg != null;
 
-  bool get hasAnyData => hasNativosData || hasZoomData || hasWhatsappData;
+  bool get hasAnyData =>
+      hasNativosData || hasHallData || hasZoomData || hasWhatsappData;
 
   factory HourglassAttendanceChannels.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const HourglassAttendanceChannels();
     final mwNatW = _parseWeeks(json['mwNativosW']);
     final weNatW = _parseWeeks(json['weNativosW']);
+    final mwHallTotW = _parseWeeks(json['mwHallTotalW']);
+    final weHallTotW = _parseWeeks(json['weHallTotalW']);
+    final mwHallNatW = _parseWeeks(json['mwHallNativosW']);
+    final weHallNatW = _parseWeeks(json['weHallNativosW']);
     final mwZoomTotW = _parseWeeks(json['mwZoomTotalW']);
     final weZoomTotW = _parseWeeks(json['weZoomTotalW']);
     final mwZoomNatW = _parseWeeks(json['mwZoomNativosW']);
@@ -738,6 +871,10 @@ class HourglassAttendanceChannels {
     return HourglassAttendanceChannels(
       mwNativosWeeks: mwNatW,
       weNativosWeeks: weNatW,
+      mwHallTotalWeeks: mwHallTotW,
+      weHallTotalWeeks: weHallTotW,
+      mwHallNativosWeeks: mwHallNatW,
+      weHallNativosWeeks: weHallNatW,
       mwZoomTotalWeeks: mwZoomTotW,
       weZoomTotalWeeks: weZoomTotW,
       mwZoomNativosWeeks: mwZoomNatW,
@@ -748,6 +885,22 @@ class HourglassAttendanceChannels {
       weWhatsappNativosWeeks: weWaNatW,
       mwNativos: _roundedFrom(mwNatW, _hgParseNullableInt(json['mwNativos'])),
       weNativos: _roundedFrom(weNatW, _hgParseNullableInt(json['weNativos'])),
+      mwHallTotal: _roundedFrom(
+        mwHallTotW,
+        _hgParseNullableInt(json['mwHallTotal']),
+      ),
+      weHallTotal: _roundedFrom(
+        weHallTotW,
+        _hgParseNullableInt(json['weHallTotal']),
+      ),
+      mwHallNativos: _roundedFrom(
+        mwHallNatW,
+        _hgParseNullableInt(json['mwHallNativos']),
+      ),
+      weHallNativos: _roundedFrom(
+        weHallNatW,
+        _hgParseNullableInt(json['weHallNativos']),
+      ),
       mwZoomTotal: _roundedFrom(
         mwZoomTotW,
         _hgParseNullableInt(json['mwZoomTotal']),
@@ -794,6 +947,10 @@ class HourglassAttendanceChannels {
 
     put('mwNativos', 'mwNativosW', mwNativos, mwNativosWeeks);
     put('weNativos', 'weNativosW', weNativos, weNativosWeeks);
+    put('mwHallTotal', 'mwHallTotalW', mwHallTotal, mwHallTotalWeeks);
+    put('weHallTotal', 'weHallTotalW', weHallTotal, weHallTotalWeeks);
+    put('mwHallNativos', 'mwHallNativosW', mwHallNativos, mwHallNativosWeeks);
+    put('weHallNativos', 'weHallNativosW', weHallNativos, weHallNativosWeeks);
     put('mwZoomTotal', 'mwZoomTotalW', mwZoomTotal, mwZoomTotalWeeks);
     put('weZoomTotal', 'weZoomTotalW', weZoomTotal, weZoomTotalWeeks);
     put('mwZoomNativos', 'mwZoomNativosW', mwZoomNativos, mwZoomNativosWeeks);
@@ -861,6 +1018,35 @@ class HourglassAttendanceRow {
       );
     }
     return const HourglassAttendanceChannels();
+  }
+
+  List<Map<String, dynamic>> get meetingLogs {
+    final sub = raw['fa_meeting_log'];
+    if (sub is List) {
+      return sub
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+    }
+    return const [];
+  }
+
+  HourglassAttendanceRow copyWithRawKey(String key, dynamic value) {
+    final nextRaw = Map<String, dynamic>.from(raw);
+    nextRaw[key] = value;
+    return HourglassAttendanceRow(
+      month: month,
+      attendanceGroupId: attendanceGroupId,
+      mwWeeks: mwWeeks,
+      weWeeks: weWeeks,
+      mwAvg: mwAvg,
+      mwCount: mwCount,
+      mwTotal: mwTotal,
+      weAvg: weAvg,
+      weCount: weCount,
+      weTotal: weTotal,
+      raw: nextRaw,
+    );
   }
 
   HourglassAttendanceRow copyWithChannels(
@@ -1753,6 +1939,40 @@ class HourglassTerritory {
       if (t.displayName.isNotEmpty) t.displayName,
   ];
 
+  /// Retorna a etiqueta/região principal (priorizando regiões conhecidas,
+  /// depois categoria `terr` ou a primeira tag / localidade).
+  String get primaryRegionTagName {
+    bool isKnownRegion(String name) {
+      final low = name.toLowerCase();
+      return low.contains('betânia') ||
+          low.contains('betania') ||
+          low.contains('cidade') ||
+          low.contains('comunid') ||
+          low.contains('lago');
+    }
+
+    for (final t in tagObjects) {
+      if (t.displayName.isNotEmpty &&
+          t.category.trim().toLowerCase() == 'terr' &&
+          isKnownRegion(t.displayName)) {
+        return t.displayName;
+      }
+    }
+    for (final name in tags) {
+      if (isKnownRegion(name)) {
+        return name;
+      }
+    }
+    for (final t in tagObjects) {
+      if (t.displayName.isNotEmpty &&
+          t.category.trim().toLowerCase() == 'terr') {
+        return t.displayName;
+      }
+    }
+    if (tags.isNotEmpty) return tags.first;
+    return locality.trim();
+  }
+
   bool hasTag(String tagName) {
     final target = tagName.trim().toLowerCase();
     if (target.isEmpty) return true;
@@ -2069,7 +2289,18 @@ class HourglassTerritoryRecord {
 
   factory HourglassTerritoryRecord.fromJson(Map<String, dynamic> json) {
     final rawTags = json['tags'];
-    final tagsList = HourglassTagParser.parseTagNames(rawTags);
+    final tagsList = List<String>.from(
+      HourglassTagParser.parseTagNames(rawTags),
+    );
+    final extraRaw = json['fa_extra_tags'];
+    if (extraRaw != null) {
+      final seenLower = tagsList.map((e) => e.toLowerCase()).toSet();
+      for (final et in HourglassTagParser.parseTagNames(extraRaw)) {
+        if (seenLower.add(et.toLowerCase())) {
+          tagsList.add(et);
+        }
+      }
+    }
     return HourglassTerritoryRecord(
       id: (json['id'] as num?)?.toInt() ?? 0,
       territoryId: (json['territory_id'] as num?)?.toInt() ?? 0,
@@ -2462,12 +2693,14 @@ class HourglassS13SheetRow {
   final String primaryRegionTag;
   final String lastCompletedDateStr;
   final List<HourglassTerritoryRecord> chronologicalRecords;
+  final int? serviceYear;
 
   const HourglassS13SheetRow({
     required this.health,
     required this.primaryRegionTag,
     required this.lastCompletedDateStr,
     required this.chronologicalRecords,
+    this.serviceYear,
   });
 }
 
@@ -2817,6 +3050,7 @@ class HourglassCircuitOverseerSummary {
   final HourglassCityCensusStats? cityAddressStats;
   final List<HourglassRegionClosingSummary> regionClosingSummaries;
   final List<HourglassFieldAlert> alerts;
+  final Map<String, List<HourglassPublisher>> publisherTagGroups;
 
   const HourglassCircuitOverseerSummary({
     required this.monthsWindow,
@@ -2856,6 +3090,7 @@ class HourglassCircuitOverseerSummary {
     this.cityAddressStats,
     this.regionClosingSummaries = const [],
     this.alerts = const [],
+    this.publisherTagGroups = const {},
   });
 
   static double? _avgNums(Iterable<double?> vals) {
@@ -2972,6 +3207,9 @@ class HourglassWorkspace {
   final List<HourglassTerritory> territories;
   final List<HourglassTerritoryRecord> territoryRecords;
   final List<HourglassTerritoryAddress> territoryAddresses;
+  final HourglassPublicationsState publications;
+  final bool attendanceSheetSeeded;
+  final bool publisherTagsSeeded;
   final DateTime? lastImportedAt;
   final DateTime? lastExportedAt;
 
@@ -2990,6 +3228,9 @@ class HourglassWorkspace {
     this.territories = const [],
     this.territoryRecords = const [],
     this.territoryAddresses = const [],
+    this.publications = const HourglassPublicationsState(),
+    this.attendanceSheetSeeded = false,
+    this.publisherTagsSeeded = false,
     this.lastImportedAt,
     this.lastExportedAt,
   });
@@ -2999,7 +3240,33 @@ class HourglassWorkspace {
       territories.isEmpty &&
       attendance.isEmpty &&
       reports.isEmpty &&
-      monthlyTotals.isEmpty;
+      monthlyTotals.isEmpty &&
+      publications.isEmpty;
+
+  /// Determina o Ano de Serviço (01/set do ano anterior até 31/ago do ano corrente)
+  /// correspondente a uma data [date]. Ex.: 2026-09-01 -> AS 2027; 2026-07-10 -> AS 2026.
+  static int serviceYearOfDate(DateTime date) =>
+      date.month >= 9 ? date.year + 1 : date.year;
+
+  /// Limites exatos [start, end] de um Ano de Serviço [serviceYear].
+  static ({DateTime start, DateTime end}) serviceYearBounds(int serviceYear) =>
+      (
+        start: DateTime(serviceYear - 1, 9, 1),
+        end: DateTime(serviceYear, 8, 31, 23, 59, 59),
+      );
+
+  /// Anos de Serviço presentes nos registros S-13, ordenados do mais recente ao mais antigo.
+  List<int> get territoryServiceYearsAvailable {
+    final years = <int>{serviceYearOfDate(DateTime.now())};
+    for (final r in territoryRecords) {
+      final end = r.endDate;
+      final start = r.startDate;
+      if (end != null) years.add(serviceYearOfDate(end));
+      if (start != null) years.add(serviceYearOfDate(start));
+    }
+    final list = years.toList()..sort((a, b) => b.compareTo(a));
+    return list;
+  }
 
   Map<int, HourglassPublisher> get publishersById => {
     for (final p in publishers) p.id: p,
@@ -3258,25 +3525,21 @@ class HourglassWorkspace {
           );
           break;
         case HourglassS13SortField.locality:
-          final la =
-              (a.territory.locality.isNotEmpty
-                      ? a.territory.locality
-                      : (a.territory.tags.isNotEmpty
-                            ? a.territory.tags.first
-                            : ''))
-                  .toLowerCase();
-          final lb =
-              (b.territory.locality.isNotEmpty
-                      ? b.territory.locality
-                      : (b.territory.tags.isNotEmpty
-                            ? b.territory.tags.first
-                            : ''))
-                  .toLowerCase();
-          cmp = la.compareTo(lb);
+          // Agrupa estritamente pela etiqueta/região principal primeiro
+          // (Betânia juntas, Cidade juntas, Comunidades juntas, Lago Grande juntas)
+          // antes de ordenar naturalmente pelo número e sublocalidade.
+          final regionA = _primaryRegionSortKey(a.territory);
+          final regionB = _primaryRegionSortKey(b.territory);
+          cmp = regionA.compareTo(regionB);
           if (cmp == 0) {
             cmp = compareNaturalTerritoryNumber(
               a.territory.number,
               b.territory.number,
+            );
+          }
+          if (cmp == 0) {
+            cmp = a.territory.locality.toLowerCase().compareTo(
+              b.territory.locality.toLowerCase(),
             );
           }
           break;
@@ -3644,7 +3907,27 @@ class HourglassWorkspace {
     return summaries;
   }
 
+  static String _primaryRegionSortKey(HourglassTerritory t) {
+    final tag = t.primaryRegionTagName;
+    final lower = tag
+        .toLowerCase()
+        .replaceAll('á', 'a')
+        .replaceAll('â', 'a')
+        .replaceAll('ã', 'a')
+        .replaceAll('é', 'e')
+        .replaceAll('ê', 'e')
+        .replaceAll('í', 'i')
+        .replaceAll('ó', 'o')
+        .replaceAll('ô', 'o')
+        .replaceAll('ú', 'u');
+    if (lower.isEmpty) return 'zzz';
+    return lower;
+  }
+
   /// Monta as linhas cronológicas da Folha S-13 Clássica para exibição e PDF oficial.
+  /// Quando [serviceYear] é informado (01/set/(SY-1) a 31/ago/SY):
+  /// - `Últ. Concl.` recebe a última data concluída estritamente anterior ao início do Ano de Serviço;
+  /// - `chronologicalRecords` contém TODOS os ciclos pertencentes ao Ano de Serviço selecionado.
   List<HourglassS13SheetRow> buildS13SheetRows({
     DateTime? now,
     String? tagFilter,
@@ -3654,9 +3937,11 @@ class HourglassWorkspace {
     String searchQuery = '',
     HourglassS13SortField sortBy = HourglassS13SortField.priorityNextToWork,
     bool ascending = true,
+    int? serviceYear,
   }) {
+    final refNow = now ?? DateTime.now();
     final allHealth = sortTerritoryHealthList(
-      buildTerritoryHealthList(now: now),
+      buildTerritoryHealthList(now: refNow),
       sortBy: sortBy,
       ascending: ascending,
     );
@@ -3674,6 +3959,11 @@ class HourglassWorkspace {
     for (final a in territoryAddresses) {
       addrsByTid.putIfAbsent(a.territoryId, () => []).add(a);
     }
+
+    final syBounds = serviceYear != null
+        ? serviceYearBounds(serviceYear)
+        : null;
+    final currentSy = serviceYearOfDate(refNow);
 
     final out = <HourglassS13SheetRow>[];
     for (final h in allHealth) {
@@ -3713,27 +4003,65 @@ class HourglassWorkspace {
         if (!matches) continue;
       }
 
-      final recs = List<HourglassTerritoryRecord>.from(
+      final allRecs = List<HourglassTerritoryRecord>.from(
         recsByTid[h.territory.id] ?? const [],
       );
-      recs.sort((a, b) {
+      allRecs.sort((a, b) {
         final sa = a.startDate ?? DateTime(1900);
         final sb = b.startDate ?? DateTime(1900);
         final cmp = sa.compareTo(sb);
         return cmp != 0 ? cmp : a.id.compareTo(b.id);
       });
 
-      final lastDone = h.lastWorkedDate != null
-          ? '${h.lastWorkedDate!.year}-${h.lastWorkedDate!.month.toString().padLeft(2, '0')}-${h.lastWorkedDate!.day.toString().padLeft(2, '0')}'
+      final List<HourglassTerritoryRecord> selectedRecs;
+      DateTime? ultConclDate;
+      if (syBounds == null) {
+        selectedRecs = allRecs;
+        ultConclDate = h.lastWorkedDate;
+      } else {
+        final syStart = syBounds.start;
+        final syEnd = syBounds.end;
+        for (final r in allRecs) {
+          final done = r.endDate;
+          if (done == null) continue;
+          final d = DateTime(done.year, done.month, done.day);
+          if (d.isBefore(syStart)) {
+            if (ultConclDate == null || d.isAfter(ultConclDate)) {
+              ultConclDate = d;
+            }
+          }
+        }
+        selectedRecs = <HourglassTerritoryRecord>[];
+        for (final r in allRecs) {
+          final s = r.startDate;
+          final e = r.endDate;
+          if (e != null) {
+            final de = DateTime(e.year, e.month, e.day);
+            if (!de.isBefore(syStart) && !de.isAfter(syEnd)) {
+              selectedRecs.add(r);
+            }
+          } else if (s != null) {
+            final ds = DateTime(s.year, s.month, s.day);
+            final startedInSy = !ds.isBefore(syStart) && !ds.isAfter(syEnd);
+            final carriedIntoCurrentSy =
+                serviceYear == currentSy && ds.isBefore(syStart);
+            if (startedInSy || carriedIntoCurrentSy) {
+              selectedRecs.add(r);
+            }
+          }
+        }
+      }
+
+      final lastDone = ultConclDate != null
+          ? '${ultConclDate.year}-${ultConclDate.month.toString().padLeft(2, '0')}-${ultConclDate.day.toString().padLeft(2, '0')}'
           : '';
       out.add(
         HourglassS13SheetRow(
           health: h,
-          primaryRegionTag: h.territory.tags.isNotEmpty
-              ? h.territory.tags.first
-              : h.territory.locality,
+          primaryRegionTag: h.territory.primaryRegionTagName,
           lastCompletedDateStr: lastDone,
-          chronologicalRecords: recs,
+          chronologicalRecords: selectedRecs,
+          serviceYear: serviceYear,
         ),
       );
     }
@@ -3807,7 +4135,9 @@ class HourglassWorkspace {
       (g) => g.id == 1 || g.name.trim().toLowerCase() == 'grupo 1',
     );
     final hasOtherGroups = byId.isNotEmpty;
-    final hasUnlinkedPublishers = publishers.any((p) => p.groupId == null);
+    final hasUnlinkedPublishers = publishers.any(
+      (p) => p.groupId == null && !p.isExplicitlyUngrouped,
+    );
     if (!hasGroupOne && hasOtherGroups && hasUnlinkedPublishers) {
       byId[1] = const HourglassFsGroup(id: 1, name: 'Grupo 1');
     }
@@ -3821,8 +4151,34 @@ class HourglassWorkspace {
     return list;
   }
 
-  /// Membros de um grupo de trabalho (considerando `p.groupId == g.id`, `g.memberIds` e,
-  /// para o Grupo 1, os publicadores restantes sem grupo definido quando existem outros grupos).
+  /// Resolve o grupo efetivo de [publisher] usando exatamente a mesma regra
+  /// que [membersOfGroup], garantindo consistência entre Dossiê, S-21 e Grupos.
+  HourglassFsGroup? groupOfPublisher(HourglassPublisher publisher) {
+    if (publisher.isExplicitlyUngrouped) return null;
+    final allGroups = resolvedFsGroups;
+    if (allGroups.isEmpty) return null;
+    if (publisher.groupId != null) {
+      for (final g in allGroups) {
+        if (g.id == publisher.groupId) return g;
+      }
+      return null;
+    }
+    for (final g in allGroups) {
+      if (g.memberIds.contains(publisher.id)) return g;
+    }
+    if (allGroups.length > 1) {
+      for (final g in allGroups) {
+        if (g.id == 1 || g.name.trim().toLowerCase() == 'grupo 1') {
+          return g;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Membros de um grupo de trabalho (respeita marcação explícita `Sem grupo`,
+  /// `p.groupId == g.id` com precedência sobre `memberIds` obsoletos, e atribui
+  /// ao Grupo 1 apenas legados sem `groupId` e sem saída explícita).
   List<HourglassPublisher> membersOfGroup(HourglassFsGroup group) {
     final allGroups = resolvedFsGroups;
     final isGroupOne =
@@ -3832,20 +4188,50 @@ class HourglassWorkspace {
         if (other.id != group.id) ...other.memberIds,
     };
     final memberSet = group.memberIds.toSet();
-    final matched =
-        publishers
-            .where(
-              (p) =>
-                  p.groupId == group.id ||
-                  memberSet.contains(p.id) ||
-                  (isGroupOne &&
-                      p.groupId == null &&
-                      !assignedElsewhereIds.contains(p.id) &&
-                      allGroups.length > 1),
-            )
-            .toList()
-          ..sort((a, b) => a.fullName.compareTo(b.fullName));
+    final matched = publishers.where((p) {
+      if (p.isExplicitlyUngrouped) return false;
+      if (p.groupId != null) return p.groupId == group.id;
+      return memberSet.contains(p.id) ||
+          (isGroupOne &&
+              !assignedElsewhereIds.contains(p.id) &&
+              allGroups.length > 1);
+    }).toList()..sort((a, b) => a.fullName.compareTo(b.fullName));
     return matched;
+  }
+
+  /// Lista todas as tags extras cadastradas nos publicadores, ordenadas alfabeticamente.
+  List<String> get availablePublisherTags {
+    final byLower = <String, String>{};
+    for (final p in publishers) {
+      for (final t in p.extraTags) {
+        byLower.putIfAbsent(t.toLowerCase(), () => t);
+      }
+    }
+    final list = byLower.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
+
+  /// Mapa de `<Etiqueta Extra, Publicadores>` (ordenados por nome).
+  Map<String, List<HourglassPublisher>> buildPublisherTagGroups({
+    bool activeOnly = false,
+  }) {
+    final grouped = <String, List<HourglassPublisher>>{};
+    final canonicalLabel = <String, String>{};
+    for (final p in publishers) {
+      if (activeOnly && p.isInactive) continue;
+      for (final t in p.extraTags) {
+        final key = t.toLowerCase();
+        final label = canonicalLabel.putIfAbsent(key, () => t);
+        grouped.putIfAbsent(label, () => []).add(p);
+      }
+    }
+    for (final list in grouped.values) {
+      list.sort((a, b) => a.fullName.compareTo(b.fullName));
+    }
+    final sortedKeys = grouped.keys.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return {for (final k in sortedKeys) k: grouped[k]!};
   }
 
   /// Totais mensais efetivos (usa `monthlyTotals`, sintetiza meses apenas em `reports`
@@ -4982,6 +5368,7 @@ class HourglassWorkspace {
       ),
       regionClosingSummaries: buildRegionCoverageSummaries(now: refNow),
       alerts: buildFieldPastoralAlerts(now: refNow),
+      publisherTagGroups: buildPublisherTagGroups(),
     );
   }
 
@@ -5286,6 +5673,9 @@ class HourglassWorkspace {
     List<HourglassTerritory>? territories,
     List<HourglassTerritoryRecord>? territoryRecords,
     List<HourglassTerritoryAddress>? territoryAddresses,
+    HourglassPublicationsState? publications,
+    bool? attendanceSheetSeeded,
+    bool? publisherTagsSeeded,
     DateTime? lastImportedAt,
     DateTime? lastExportedAt,
   }) {
@@ -5304,6 +5694,10 @@ class HourglassWorkspace {
       territories: territories ?? this.territories,
       territoryRecords: territoryRecords ?? this.territoryRecords,
       territoryAddresses: territoryAddresses ?? this.territoryAddresses,
+      publications: publications ?? this.publications,
+      attendanceSheetSeeded:
+          attendanceSheetSeeded ?? this.attendanceSheetSeeded,
+      publisherTagsSeeded: publisherTagsSeeded ?? this.publisherTagsSeeded,
       lastImportedAt: lastImportedAt ?? this.lastImportedAt,
       lastExportedAt: lastExportedAt ?? this.lastExportedAt,
     );

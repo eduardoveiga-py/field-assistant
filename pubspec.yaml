@@ -124,6 +124,7 @@ flutter:
     - assets/map/sprites/
     - assets/fonts/
     - assets/spellcheck/
+    - assets/publications/covers/
 
   fonts:
     - family: PTSerif

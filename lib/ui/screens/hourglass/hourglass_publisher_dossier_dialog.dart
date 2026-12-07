@@ -56,19 +56,9 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
           ..sort((a, b) => b.start.compareTo(a.start));
 
     final resolvedGroups = liveWs.resolvedFsGroups;
-    HourglassFsGroup? pubGroup;
-    if (livePub.groupId != null) {
-      for (final g in resolvedGroups) {
-        if (g.id == livePub.groupId) {
-          pubGroup = g;
-          break;
-        }
-      }
-    }
+    final pubGroup = liveWs.groupOfPublisher(livePub);
     final groupName = pubGroup != null
         ? (pubGroup.name.isNotEmpty ? pubGroup.name : 'Grupo ${pubGroup.id}')
-        : livePub.groupId != null
-        ? 'Grupo ${livePub.groupId}'
         : 'Sem grupo';
 
     final phone = livePub.displayPhone;
@@ -131,6 +121,39 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
                                 : AppTheme.textMuted,
                           ),
                         ),
+                        if (livePub.extraTags.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              for (final tag in livePub.extraTags)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF0F766E)
+                                        .withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: const Color(0xFF0F766E)
+                                          .withValues(alpha: 0.35),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    tag,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF0F766E),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -185,6 +208,8 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
                 ref,
                 livePub,
                 resolvedGroups,
+                pubGroup?.id,
+                liveWs.availablePublisherTags,
                 isDark,
               ),
               if (recentReports.isNotEmpty) ...[
@@ -367,6 +392,8 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
     WidgetRef ref,
     HourglassPublisher pub,
     List<HourglassFsGroup> groups,
+    int? resolvedGroupId,
+    List<String> workspaceTags,
     bool isDark,
   ) {
     Future<void> saveUpdate(HourglassPublisher next, String label) async {
@@ -389,11 +416,78 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
       }
     }
 
+    Future<void> updateGroup(int? nextId) async {
+      try {
+        await ref
+            .read(hourglassRepositoryProvider)
+            .setPublisherGroup(publisherId: pub.id, groupId: nextId);
+      } catch (e, st) {
+        AppLogger.warning(
+          'Falha ao atualizar Grupo de Campo do publicador #${pub.id}',
+          e,
+          st,
+        );
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Erro ao atualizar Grupo de Campo: $e'),
+              backgroundColor: Colors.redAccent,
+            ),
+          );
+        }
+      }
+    }
+
+    Future<void> addCustomTagDialog() async {
+      final ctrl = TextEditingController();
+      final result = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Adicionar Tag Extra'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Nome da tag (ex.: Grupo de Construção)',
+              border: OutlineInputBorder(),
+            ),
+            onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('Adicionar'),
+            ),
+          ],
+        ),
+      );
+      ctrl.dispose();
+      if (result != null && result.isNotEmpty) {
+        final nextTags = [...pub.extraTags, result];
+        await saveUpdate(pub.copyWith(extraTags: nextTags), 'Tags Extras');
+      }
+    }
+
     final validGroupIds = {for (final g in groups) g.id};
     final currentGroupValue =
-        (pub.groupId != null && validGroupIds.contains(pub.groupId))
-        ? pub.groupId
+        (resolvedGroupId != null && validGroupIds.contains(resolvedGroupId))
+        ? resolvedGroupId
         : null;
+    final currentTagLower = {for (final t in pub.extraTags) t.toLowerCase()};
+    final suggestedTags = <String>[
+      for (final t in ['Grupo de Construção', ...workspaceTags])
+        if (!currentTagLower.contains(t.toLowerCase())) t,
+    ];
+    final uniqueSuggestions = <String>[];
+    final seenSug = <String>{};
+    for (final t in suggestedTags) {
+      if (seenSug.add(t.toLowerCase())) uniqueSuggestions.add(t);
+    }
 
     return Material(
       color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
@@ -410,7 +504,7 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Classificação & Grupo de Campo',
+              'Classificação, Grupo & Tags Extras',
               style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
             ),
             SwitchListTile(
@@ -473,17 +567,69 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
                           ),
                         ),
                     ],
-                    onChanged: (nextId) => saveUpdate(
-                      pub.copyWith(
-                        groupId: nextId,
-                        clearGroupId: nextId == null,
-                      ),
-                      'Grupo de Campo',
+                    onChanged: updateGroup,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text(
+                  'Tags Extras:',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                ),
+                TextButton.icon(
+                  onPressed: addCustomTagDialog,
+                  icon: const Icon(Icons.add, size: 15),
+                  label: const Text('Nova tag', style: TextStyle(fontSize: 12)),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
                     ),
                   ),
                 ),
               ],
             ),
+            if (pub.extraTags.isNotEmpty || uniqueSuggestions.isNotEmpty)
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final tag in pub.extraTags)
+                    InputChip(
+                      label: Text(tag, style: const TextStyle(fontSize: 11.5)),
+                      visualDensity: VisualDensity.compact,
+                      selected: true,
+                      onDeleted: () {
+                        final remaining = pub.extraTags
+                            .where((t) => t.toLowerCase() != tag.toLowerCase())
+                            .toList();
+                        saveUpdate(
+                          pub.copyWith(extraTags: remaining),
+                          'Tags Extras',
+                        );
+                      },
+                    ),
+                  for (final sug in uniqueSuggestions.take(4))
+                    ActionChip(
+                      avatar: const Icon(Icons.add, size: 14),
+                      label: Text(sug, style: const TextStyle(fontSize: 11.5)),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () {
+                        saveUpdate(
+                          pub.copyWith(extraTags: [...pub.extraTags, sug]),
+                          'Tags Extras',
+                        );
+                      },
+                    ),
+                ],
+              ),
           ],
         ),
       ),

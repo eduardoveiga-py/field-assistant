@@ -7,8 +7,12 @@ import 'package:uuid/uuid.dart';
 import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
 import '../database/app_database.dart';
+import 'hourglass_attendance_sheet_parser.dart';
 import 'hourglass_models.dart';
 import 'hourglass_port_service.dart';
+import 'hourglass_publication_covers.dart';
+import 'hourglass_publications.dart';
+import 'hourglass_publications_seed.dart';
 
 /// Repositório Offline-First + E2EE de dados importados/gerenciados no Hub Hourglass.
 /// Particiona em 5 notas internas reservadas (`hourglass_*` em `knowledge_notes`) para manter
@@ -19,12 +23,16 @@ class HourglassRepository {
   static const String sliceStatsId = 'hourglass-stats-v1';
   static const String sliceTerritoriesId = 'hourglass-territories-v1';
   static const String sliceAddressesId = 'hourglass-addresses-v1';
+  static const String slicePublicationsId = 'hourglass-publications-v1';
+  static const String slicePubThumbsId = 'hourglass-pub-thumbs-v1';
 
   static const String categoryMeta = 'hourglass_meta';
   static const String categoryPeople = 'hourglass_people';
   static const String categoryStats = 'hourglass_stats';
   static const String categoryTerritories = 'hourglass_territories';
   static const String categoryAddresses = 'hourglass_addresses';
+  static const String categoryPublications = 'hourglass_publications';
+  static const String categoryPubThumbs = 'hourglass_pub_thumbs';
 
   static const List<String> _allSliceIds = [
     sliceMetaId,
@@ -32,6 +40,8 @@ class HourglassRepository {
     sliceStatsId,
     sliceTerritoriesId,
     sliceAddressesId,
+    slicePublicationsId,
+    slicePubThumbsId,
   ];
 
   final AppDatabase db;
@@ -73,6 +83,43 @@ class HourglassRepository {
     final stats = decodeSlice(sliceStatsId);
     final territoriesMap = decodeSlice(sliceTerritoriesId);
     final addrMap = decodeSlice(sliceAddressesId);
+    final pubRow = byId[slicePublicationsId];
+    final pubMap = decodeSlice(slicePublicationsId);
+    final thumbMap = decodeSlice(slicePubThumbsId);
+    final coversSeeded = thumbMap['fa_seeded_pub_covers_v1'] == true;
+    final thumbs = <String, String>{};
+    if (thumbMap['thumbnailsBase64'] is Map) {
+      (thumbMap['thumbnailsBase64'] as Map).forEach((k, v) {
+        final s = v?.toString().trim() ?? '';
+        if (s.isNotEmpty) thumbs[k.toString()] = s;
+      });
+    }
+
+    final cong = meta['congregation'] is Map
+        ? HourglassCongregation.fromJson(
+            Map<String, dynamic>.from(meta['congregation'] as Map),
+          )
+        : const HourglassCongregation();
+
+    HourglassPublicationsState publicationsState;
+    if (pubRow != null && pubMap.isNotEmpty) {
+      publicationsState = HourglassPublicationsState.fromJson(
+        pubMap,
+        thumbsOverride: thumbs.isNotEmpty ? thumbs : null,
+      ).copyWith(coversSeeded: coversSeeded);
+    } else if (cong.number == 154484 &&
+        !cong.name.toLowerCase().contains('teste')) {
+      publicationsState = HourglassPublicationsSeed.createTicunaInitialState(
+        existingThumbnails: thumbs,
+      ).copyWith(coversSeeded: coversSeeded);
+    } else {
+      publicationsState = thumbs.isNotEmpty || coversSeeded
+          ? HourglassPublicationsState(
+              thumbnailsBase64: thumbs,
+              coversSeeded: coversSeeded,
+            )
+          : const HourglassPublicationsState();
+    }
 
     final privMap = <String, List<int>>{};
     final rawPrivs = meta['privileges'];
@@ -87,12 +134,33 @@ class HourglassRepository {
       });
     }
 
+    final decodedPublishers = _decodeTypedList(
+      people['publishers'],
+      HourglassPublisher.fromJson,
+    );
+    final isTicunaCong =
+        cong.number == 154484 && !cong.name.toLowerCase().contains('teste');
+    final alreadySeededPubTags = people['fa_seeded_pub_tags_v1'] == true;
+    final effectivePublishers =
+        (isTicunaCong && !alreadySeededPubTags && decodedPublishers.isNotEmpty)
+        ? _applyDefaultTicunaPublisherTags(decodedPublishers)
+        : decodedPublishers;
+    final decodedAttendance = _decodeTypedList(
+      stats['attendance'],
+      HourglassAttendanceRow.fromJson,
+    );
+    final statsAlreadySeeded = stats['fa_attendance_sheet_v2'] == true;
+    final applySheet =
+        isTicunaCong && !statsAlreadySeeded && decodedAttendance.isNotEmpty;
+    final effectiveAttendance = applySheet
+        ? HourglassAttendanceSheetParser.applyDefaultTicunaSheet(
+            decodedAttendance,
+            publishers: effectivePublishers,
+          )
+        : decodedAttendance;
+
     return HourglassWorkspace(
-      congregation: meta['congregation'] is Map
-          ? HourglassCongregation.fromJson(
-              Map<String, dynamic>.from(meta['congregation'] as Map),
-            )
-          : const HourglassCongregation(),
+      congregation: cong,
       addresses: _mapListRaw(meta['addresses']),
       fsGroups: _decodeTypedList(meta['fsGroups'], HourglassFsGroup.fromJson),
       privileges: privMap,
@@ -103,18 +171,12 @@ class HourglassRepository {
       lastExportedAt: meta['lastExportedAt'] != null
           ? DateTime.tryParse(meta['lastExportedAt'].toString())
           : null,
-      publishers: _decodeTypedList(
-        people['publishers'],
-        HourglassPublisher.fromJson,
-      ),
+      publishers: effectivePublishers,
       notPublishers: _decodeTypedList(
         people['notPublishers'],
         HourglassNotPublisher.fromJson,
       ),
-      attendance: _decodeTypedList(
-        stats['attendance'],
-        HourglassAttendanceRow.fromJson,
-      ),
+      attendance: effectiveAttendance,
       attendanceGroups: _mapListRaw(stats['attendanceGroups']),
       reports: _decodeTypedList(stats['reports'], HourglassReport.fromJson),
       monthlyTotals: _decodeTypedList(
@@ -133,6 +195,9 @@ class HourglassRepository {
         addrMap['territoryAddresses'],
         HourglassTerritoryAddress.fromJson,
       ),
+      publications: publicationsState,
+      attendanceSheetSeeded: statsAlreadySeeded,
+      publisherTagsSeeded: alreadySeededPubTags,
     );
   }
 
@@ -155,8 +220,29 @@ class HourglassRepository {
         .toList();
   }
 
-  Future<void> saveWorkspace(HourglassWorkspace workspace) async {
+  Future<bool> _hasAttendanceSheetStamp() async {
+    final row =
+        await (db.select(db.knowledgeNotes)
+              ..where((t) => t.id.equals(sliceStatsId) & t.deletedAt.isNull()))
+            .getSingleOrNull();
+    if (row == null) return false;
+    try {
+      final decoded = jsonDecode(row.content);
+      return decoded is Map && decoded['fa_attendance_sheet_v2'] == true;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  Future<void> saveWorkspace(
+    HourglassWorkspace workspace, {
+    bool preserveExistingStamps = true,
+    bool clearEmptyPubThumbs = false,
+  }) async {
     await db.transaction(() async {
+      final keepAttendanceStamp =
+          workspace.attendanceSheetSeeded ||
+          (preserveExistingStamps && await _hasAttendanceSheetStamp());
       await _upsertSlice(
         id: sliceMetaId,
         category: categoryMeta,
@@ -180,6 +266,7 @@ class HourglassRepository {
           'notPublishers': workspace.notPublishers
               .map((n) => n.toJson())
               .toList(),
+          if (workspace.publisherTagsSeeded) 'fa_seeded_pub_tags_v1': true,
         },
       );
       await _upsertSlice(
@@ -193,6 +280,7 @@ class HourglassRepository {
           'monthlyTotals': workspace.monthlyTotals
               .map((m) => m.toJson())
               .toList(),
+          if (keepAttendanceStamp) 'fa_attendance_sheet_v2': true,
         },
       );
       await _upsertSlice(
@@ -216,6 +304,29 @@ class HourglassRepository {
               .toList(),
         },
       );
+      if (workspace.publications.initialized ||
+          workspace.publications.isNotEmpty) {
+        await _savePublicationsSlice(workspace.publications);
+        await _savePubThumbsSlice(
+          workspace.publications.thumbnailsBase64,
+          markCoversSeeded: workspace.publications.coversSeeded,
+        );
+      } else if (workspace.publications.thumbnailsBase64.isNotEmpty ||
+          workspace.publications.coversSeeded) {
+        await _savePubThumbsSlice(
+          workspace.publications.thumbnailsBase64,
+          markCoversSeeded: workspace.publications.coversSeeded,
+        );
+      } else if (clearEmptyPubThumbs) {
+        final existingThumb =
+            await (db.select(db.knowledgeNotes)..where(
+                  (t) => t.id.equals(slicePubThumbsId) & t.deletedAt.isNull(),
+                ))
+                .getSingleOrNull();
+        if (existingThumb != null) {
+          await _savePubThumbsSlice(const {}, markCoversSeeded: false);
+        }
+      }
     });
   }
 
@@ -225,10 +336,38 @@ class HourglassRepository {
   }) async {
     final incoming = HourglassPortService.parseBackupJson(rawJson);
     final current = await loadWorkspace();
-    final next = replace || current.isEmpty
+    var next = replace || current.isEmpty
         ? incoming
         : HourglassPortService.mergeWorkspaces(current, incoming);
-    await saveWorkspace(next);
+    final isTicunaCong =
+        next.congregation.number == 154484 &&
+        !next.congregation.name.toLowerCase().contains('teste');
+    if (isTicunaCong && !next.publications.coversSeeded) {
+      final basePub = next.publications.isNotEmpty
+          ? next.publications
+          : HourglassPublicationsSeed.createTicunaInitialState(
+              existingThumbnails: next.publications.thumbnailsBase64,
+            );
+      final defaultCovers =
+          await HourglassPublicationCovers.loadDefaultActiveThumbnailsBase64(
+            items: basePub.items,
+          );
+      if (defaultCovers.isNotEmpty) {
+        final mergedThumbs = Map<String, String>.from(defaultCovers)
+          ..addAll(next.publications.thumbnailsBase64);
+        next = next.copyWith(
+          publications: next.publications.copyWith(
+            thumbnailsBase64: mergedThumbs,
+            coversSeeded: true,
+          ),
+        );
+      }
+    }
+    await saveWorkspace(
+      next,
+      preserveExistingStamps: !replace,
+      clearEmptyPubThumbs: replace,
+    );
     return next;
   }
 
@@ -662,15 +801,282 @@ class HourglassRepository {
   }
 
   Future<void> upsertPublisher(HourglassPublisher publisher) async {
-    final ws = await loadWorkspace();
-    final list = List<HourglassPublisher>.from(ws.publishers);
-    final idx = list.indexWhere((p) => p.id == publisher.id);
-    if (idx >= 0) {
-      list[idx] = publisher;
-    } else {
-      list.add(publisher);
+    await db.transaction(() async {
+      final ws = await loadWorkspace();
+      final list = List<HourglassPublisher>.from(ws.publishers);
+      final idx = list.indexWhere((p) => p.id == publisher.id);
+      if (idx >= 0) {
+        list[idx] = publisher;
+      } else {
+        list.add(publisher);
+      }
+      final syncedGroups = _syncMemberInGroups(
+        ws.fsGroups,
+        publisherId: publisher.id,
+        targetGroupId: publisher.isExplicitlyUngrouped
+            ? null
+            : publisher.groupId,
+      );
+      await _savePeopleSlice(ws.copyWith(publishers: list));
+      if (syncedGroups != null) {
+        await _saveMetaSlice(ws.copyWith(fsGroups: syncedGroups));
+      }
+    });
+  }
+
+  Future<void> upsertPublishers(
+    List<HourglassPublisher> updatedPublishers,
+  ) async {
+    if (updatedPublishers.isEmpty) return;
+    await db.transaction(() async {
+      final ws = await loadWorkspace();
+      final byId = {for (final p in updatedPublishers) p.id: p};
+      final existingIds = <int>{};
+      final list = <HourglassPublisher>[];
+      for (final p in ws.publishers) {
+        existingIds.add(p.id);
+        list.add(byId[p.id] ?? p);
+      }
+      for (final p in updatedPublishers) {
+        if (!existingIds.contains(p.id)) {
+          list.add(p);
+        }
+      }
+      var nextGroups = ws.fsGroups;
+      var groupsChanged = false;
+      for (final p in updatedPublishers) {
+        final synced = _syncMemberInGroups(
+          nextGroups,
+          publisherId: p.id,
+          targetGroupId: p.isExplicitlyUngrouped ? null : p.groupId,
+        );
+        if (synced != null) {
+          nextGroups = synced;
+          groupsChanged = true;
+        }
+      }
+      await _savePeopleSlice(ws.copyWith(publishers: list));
+      if (groupsChanged) {
+        await _saveMetaSlice(ws.copyWith(fsGroups: nextGroups));
+      }
+    });
+  }
+
+  /// Atualiza o grupo de um único publicador (inclusive `groupId == null` para `"Sem grupo"`),
+  /// mantendo sincronizados `publishers[*].groupId`, `fa_no_group` e `fsGroups[*].memberIds`.
+  Future<void> setPublisherGroup({
+    required int publisherId,
+    int? groupId,
+  }) async {
+    await db.transaction(() async {
+      final ws = await loadWorkspace();
+      final nextPubs = [
+        for (final p in ws.publishers)
+          if (p.id == publisherId)
+            groupId == null
+                ? p.copyWith(clearGroupId: true)
+                : p.copyWith(groupId: groupId)
+          else
+            p,
+      ];
+      final syncedGroups = _syncMemberInGroups(
+        ws.resolvedFsGroups,
+        publisherId: publisherId,
+        targetGroupId: groupId,
+      );
+      await _savePeopleSlice(ws.copyWith(publishers: nextPubs));
+      await _saveMetaSlice(ws.copyWith(fsGroups: syncedGroups ?? ws.fsGroups));
+    });
+  }
+
+  /// Define em lote todos os membros de [groupId]; quem estava nesse grupo e foi
+  /// desmarcado passa explicitamente para `"Sem grupo"` (`fa_no_group`).
+  Future<void> setGroupMembers({
+    required int groupId,
+    required Set<int> memberIds,
+  }) async {
+    await db.transaction(() async {
+      final ws = await loadWorkspace();
+      final resolved = ws.resolvedFsGroups;
+      HourglassFsGroup? targetGroup;
+      for (final g in resolved) {
+        if (g.id == groupId) {
+          targetGroup = g;
+          break;
+        }
+      }
+      final prevMemberIds = targetGroup != null
+          ? ws.membersOfGroup(targetGroup).map((m) => m.id).toSet()
+          : <int>{};
+
+      final nextPubs = <HourglassPublisher>[];
+      for (final p in ws.publishers) {
+        if (memberIds.contains(p.id)) {
+          nextPubs.add(p.copyWith(groupId: groupId));
+        } else if (prevMemberIds.contains(p.id) || p.groupId == groupId) {
+          nextPubs.add(p.copyWith(clearGroupId: true));
+        } else {
+          nextPubs.add(p);
+        }
+      }
+
+      final baseGroups = List<HourglassFsGroup>.from(ws.fsGroups);
+      if (targetGroup != null &&
+          !baseGroups.any((g) => g.id == targetGroup!.id)) {
+        baseGroups.add(targetGroup);
+      }
+
+      final nextGroups = <HourglassFsGroup>[];
+      for (final g in baseGroups) {
+        if (g.id == groupId) {
+          final sorted = memberIds.toList()..sort();
+          nextGroups.add(g.copyWith(memberIds: sorted));
+        } else {
+          final filtered = g.memberIds
+              .where((id) => !memberIds.contains(id))
+              .toList();
+          nextGroups.add(
+            filtered.length == g.memberIds.length
+                ? g
+                : g.copyWith(memberIds: filtered),
+          );
+        }
+      }
+
+      await _savePeopleSlice(ws.copyWith(publishers: nextPubs));
+      await _saveMetaSlice(ws.copyWith(fsGroups: nextGroups));
+    });
+  }
+
+  /// Exclui um Grupo de Campo e coloca seus antigos integrantes em `"Sem grupo"` explícito
+  /// para que nunca caiam acidentalmente no Grupo 1.
+  Future<void> deleteFsGroup(int groupId) async {
+    await db.transaction(() async {
+      final ws = await loadWorkspace();
+      final target = ws.resolvedFsGroups
+          .where((g) => g.id == groupId)
+          .firstOrNull;
+      final affectedIds = target != null
+          ? ws.membersOfGroup(target).map((p) => p.id).toSet()
+          : <int>{};
+      final nextPubs = [
+        for (final p in ws.publishers)
+          if (p.groupId == groupId || affectedIds.contains(p.id))
+            p.copyWith(clearGroupId: true)
+          else
+            p,
+      ];
+      final nextGroups = ws.fsGroups.where((g) => g.id != groupId).toList();
+      await _savePeopleSlice(ws.copyWith(publishers: nextPubs));
+      await _saveMetaSlice(ws.copyWith(fsGroups: nextGroups));
+    });
+  }
+
+  List<HourglassFsGroup>? _syncMemberInGroups(
+    List<HourglassFsGroup> groups, {
+    required int publisherId,
+    required int? targetGroupId,
+  }) {
+    if (groups.isEmpty) return null;
+    var changed = false;
+    final out = <HourglassFsGroup>[];
+    for (final g in groups) {
+      final has = g.memberIds.contains(publisherId);
+      if (targetGroupId != null && g.id == targetGroupId) {
+        if (!has) {
+          changed = true;
+          out.add(g.copyWith(memberIds: [...g.memberIds, publisherId]));
+        } else {
+          out.add(g);
+        }
+      } else if (has) {
+        changed = true;
+        out.add(
+          g.copyWith(
+            memberIds: g.memberIds.where((id) => id != publisherId).toList(),
+          ),
+        );
+      } else {
+        out.add(g);
+      }
     }
-    await _savePeopleSlice(ws.copyWith(publishers: list));
+    return changed ? out : null;
+  }
+
+  Future<void> savePublicationsState(
+    HourglassPublicationsState state, {
+    bool saveThumbnails = false,
+  }) async {
+    await db.transaction(() async {
+      final ws = await loadWorkspace();
+      final normalized = state.copyWith(initialized: true);
+      await _savePublicationsSlice(normalized);
+      if (saveThumbnails) {
+        await _savePubThumbsSlice(
+          normalized.thumbnailsBase64,
+          markCoversSeeded:
+              normalized.coversSeeded || ws.publications.coversSeeded,
+        );
+      }
+    });
+  }
+
+  Future<void> updatePublicationThumbnail({
+    required String publicationId,
+    required String? base64Data,
+  }) async {
+    final ws = await loadWorkspace();
+    final nextThumbs = Map<String, String>.from(
+      ws.publications.thumbnailsBase64,
+    );
+    if (base64Data == null || base64Data.trim().isEmpty) {
+      nextThumbs.remove(publicationId);
+    } else {
+      nextThumbs[publicationId] = base64Data.trim();
+    }
+    await _savePubThumbsSlice(
+      nextThumbs,
+      markCoversSeeded: ws.publications.coversSeeded,
+    );
+  }
+
+  Future<int> applyBuiltInDefaultCovers({
+    bool overwriteExisting = false,
+  }) async {
+    final ws = await loadWorkspace();
+    final items = ws.publications.items.isNotEmpty
+        ? ws.publications.items
+        : HourglassPublicationsSeed.createTicunaInitialState().items;
+    final defaults =
+        await HourglassPublicationCovers.loadDefaultActiveThumbnailsBase64(
+          items: items,
+        );
+    final nextThumbs = Map<String, String>.from(
+      ws.publications.thumbnailsBase64,
+    );
+    var applied = 0;
+    defaults.forEach((pubId, b64) {
+      final hasCur = (nextThumbs[pubId]?.trim() ?? '').isNotEmpty;
+      if (overwriteExisting || !hasCur) {
+        nextThumbs[pubId] = b64;
+        applied++;
+      }
+    });
+    await _savePubThumbsSlice(nextThumbs, markCoversSeeded: true);
+    return applied;
+  }
+
+  Future<HourglassPublicationsState> seedDefaultTicunaPublications() async {
+    final ws = await loadWorkspace();
+    final defaultCovers =
+        await HourglassPublicationCovers.loadDefaultActiveThumbnailsBase64();
+    final mergedThumbs = Map<String, String>.from(defaultCovers)
+      ..addAll(ws.publications.thumbnailsBase64);
+    final seeded = HourglassPublicationsSeed.createTicunaInitialState(
+      existingThumbnails: mergedThumbs,
+    ).copyWith(coversSeeded: true);
+    await savePublicationsState(seeded, saveThumbnails: true);
+    return seeded;
   }
 
   Future<void> upsertAttendanceMonth(HourglassAttendanceRow row) async {
@@ -686,7 +1092,50 @@ class HourglassRepository {
       list.add(row);
     }
     list.sort((a, b) => b.month.compareTo(a.month));
-    await _saveStatsSlice(ws.copyWith(attendance: list));
+    await _saveStatsSlice(
+      ws.copyWith(attendance: list),
+      stampAttendanceSheet: true,
+    );
+  }
+
+  /// Aplica ou importa registros da planilha Google Forms (CSV) no banco de dados
+  /// sem duplicar meses nem corromper histórico prévio.
+  Future<int> importAttendanceSheetCsv(
+    String csvContent, {
+    bool overwriteExistingWeeks = false,
+  }) async {
+    final entries = HourglassAttendanceSheetParser.parseGoogleFormAttendanceCsv(
+      csvContent,
+    );
+    if (entries.isEmpty) return 0;
+    final ws = await loadWorkspace();
+    final merged =
+        HourglassAttendanceSheetParser.mergeMeetingEntriesIntoAttendance(
+          current: ws.attendance,
+          entries: entries,
+          overwriteExistingWeeks: overwriteExistingWeeks,
+        );
+    await _saveStatsSlice(
+      ws.copyWith(attendance: merged),
+      stampAttendanceSheet: true,
+    );
+    return entries.length;
+  }
+
+  Future<int> applyDefaultTicunaAttendanceSheet({
+    bool overwriteExistingWeeks = false,
+  }) async {
+    final ws = await loadWorkspace();
+    final merged = HourglassAttendanceSheetParser.applyDefaultTicunaSheet(
+      ws.attendance,
+      publishers: ws.publishers,
+      overwriteExistingWeeks: overwriteExistingWeeks,
+    );
+    await _saveStatsSlice(
+      ws.copyWith(attendance: merged),
+      stampAttendanceSheet: true,
+    );
+    return merged.length;
   }
 
   Future<HourglassReport> upsertReport(HourglassReport report) async {
@@ -761,6 +1210,27 @@ class HourglassRepository {
     });
   }
 
+  static List<HourglassPublisher> _applyDefaultTicunaPublisherTags(
+    List<HourglassPublisher> list,
+  ) {
+    final brunaCount = list
+        .where((p) => p.firstname.trim().toLowerCase() == 'bruna')
+        .length;
+    return [
+      for (final p in list)
+        () {
+          final first = p.firstname.trim().toLowerCase();
+          final full = p.fullName.trim().toLowerCase();
+          final isTarget =
+              first == 'rondenei' ||
+              full.contains('rondenei') ||
+              (first == 'bruna' && brunaCount == 1);
+          if (!isTarget || p.extraTags.isNotEmpty) return p;
+          return p.copyWith(extraTags: const ['Grupo de Construção']);
+        }(),
+    ];
+  }
+
   Future<void> _savePeopleSlice(HourglassWorkspace ws) => _upsertSlice(
     id: slicePeopleId,
     category: categoryPeople,
@@ -768,6 +1238,7 @@ class HourglassRepository {
     payload: {
       'publishers': ws.publishers.map((p) => p.toJson()).toList(),
       'notPublishers': ws.notPublishers.map((n) => n.toJson()).toList(),
+      'fa_seeded_pub_tags_v1': true,
     },
   );
 
@@ -778,7 +1249,10 @@ class HourglassRepository {
     final list = List<HourglassFsGroup>.from(ws.fsGroups);
     var target = group;
     if (target.id <= 0) {
-      final maxId = list.fold<int>(0, (prev, g) => g.id > prev ? g.id : prev);
+      final maxId = ws.resolvedFsGroups.fold<int>(
+        0,
+        (prev, g) => g.id > prev ? g.id : prev,
+      );
       target = HourglassFsGroup(
         id: maxId + 1,
         name: target.name.trim().isNotEmpty
@@ -814,17 +1288,63 @@ class HourglassRepository {
     return target;
   }
 
-  Future<void> _saveStatsSlice(HourglassWorkspace ws) => _upsertSlice(
-    id: sliceStatsId,
-    category: categoryStats,
-    title: 'Hourglass Estatísticas',
+  Future<void> _saveMetaSlice(HourglassWorkspace ws) => _upsertSlice(
+    id: sliceMetaId,
+    category: categoryMeta,
+    title: 'Hourglass Meta',
     payload: {
-      'attendance': ws.attendance.map((a) => a.toJson()).toList(),
-      'attendanceGroups': ws.attendanceGroups,
-      'reports': ws.reports.map((r) => r.toJson()).toList(),
-      'monthlyTotals': ws.monthlyTotals.map((m) => m.toJson()).toList(),
+      'congregation': ws.congregation.toJson(),
+      'addresses': ws.addresses,
+      'fsGroups': ws.fsGroups.map((g) => g.toJson()).toList(),
+      'privileges': ws.privileges,
+      'userPrivileges': ws.userPrivileges,
+      'lastImportedAt': ws.lastImportedAt?.toUtc().toIso8601String(),
+      'lastExportedAt': ws.lastExportedAt?.toUtc().toIso8601String(),
     },
   );
+
+  Future<void> _savePublicationsSlice(HourglassPublicationsState pub) =>
+      _upsertSlice(
+        id: slicePublicationsId,
+        category: categoryPublications,
+        title: 'Hourglass Publicações & S-28',
+        payload: pub.toJson(includeThumbnails: false),
+      );
+
+  Future<void> _savePubThumbsSlice(
+    Map<String, String> thumbs, {
+    bool markCoversSeeded = false,
+  }) => _upsertSlice(
+    id: slicePubThumbsId,
+    category: categoryPubThumbs,
+    title: 'Hourglass Miniaturas de Publicações',
+    payload: {
+      'thumbnailsBase64': thumbs,
+      if (markCoversSeeded) 'fa_seeded_pub_covers_v1': true,
+    },
+  );
+
+  Future<void> _saveStatsSlice(
+    HourglassWorkspace ws, {
+    bool stampAttendanceSheet = false,
+  }) async {
+    final keepStamp =
+        stampAttendanceSheet ||
+        ws.attendanceSheetSeeded ||
+        await _hasAttendanceSheetStamp();
+    await _upsertSlice(
+      id: sliceStatsId,
+      category: categoryStats,
+      title: 'Hourglass Estatísticas',
+      payload: {
+        'attendance': ws.attendance.map((a) => a.toJson()).toList(),
+        'attendanceGroups': ws.attendanceGroups,
+        'reports': ws.reports.map((r) => r.toJson()).toList(),
+        'monthlyTotals': ws.monthlyTotals.map((m) => m.toJson()).toList(),
+        if (keepStamp) 'fa_attendance_sheet_v2': true,
+      },
+    );
+  }
 
   Future<void> _saveTerritoriesSlice(HourglassWorkspace ws) => _upsertSlice(
     id: sliceTerritoriesId,

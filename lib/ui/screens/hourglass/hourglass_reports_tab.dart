@@ -25,6 +25,7 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
   String? _selectedMonthKey;
   String _s21Filter =
       'todos'; // 'todos', 'pioneiros', 'sem_estudo', 'pendentes'
+  String? _selectedPubTagFilter;
   final TextEditingController _searchCtrl = TextEditingController();
 
   @override
@@ -293,11 +294,19 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
     final missingPubs = ws.missingReportsForMonth(y, m);
     final q = _searchCtrl.text.trim().toLowerCase();
 
+    final pubById = ws.publishersById;
     final filteredReports = monthReports.where((r) {
       if (_s21Filter == 'pioneiros' && (r.pioneer ?? '').isEmpty) return false;
       if (_s21Filter == 'sem_estudo' && (r.studies ?? 0) > 0) return false;
       if (q.isEmpty) return true;
-      return ws.resolvePersonName(r.userId).toLowerCase().contains(q);
+      final nameMatch = ws
+          .resolvePersonName(r.userId)
+          .toLowerCase()
+          .contains(q);
+      if (nameMatch) return true;
+      final pub = pubById[r.userId];
+      return pub != null &&
+          pub.extraTags.any((t) => t.toLowerCase().contains(q));
     }).toList();
 
     return Column(
@@ -386,7 +395,19 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                                 size: 18,
                               ),
                             ),
-                            title: Text(pub.fullName),
+                            title: pub.extraTags.isEmpty
+                                ? Text(pub.fullName)
+                                : Wrap(
+                                    spacing: 6,
+                                    runSpacing: 3,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(pub.fullName),
+                                      for (final tag in pub.extraTags)
+                                        _buildExtraTagBadge(tag),
+                                    ],
+                                  ),
                             subtitle: Text(
                               '${pub.statusPt} · Sem S-21 em $activeMonth',
                             ),
@@ -431,10 +452,28 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                           ),
                         ),
                       ),
-                      title: Text(
-                        ws.resolvePersonName(r.userId),
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
+                      title: (pub == null || pub.extraTags.isEmpty)
+                          ? Text(
+                              ws.resolvePersonName(r.userId),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            )
+                          : Wrap(
+                              spacing: 6,
+                              runSpacing: 3,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  ws.resolvePersonName(r.userId),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                for (final tag in pub.extraTags)
+                                  _buildExtraTagBadge(tag),
+                              ],
+                            ),
                       subtitle: Text(
                         [
                           r.pioneer ?? 'Publicador',
@@ -465,9 +504,37 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
     );
   }
 
+  Widget _buildExtraTagBadge(String tag) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1D4ED8).withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: const Color(0xFF1D4ED8).withValues(alpha: 0.35),
+        ),
+      ),
+      child: Text(
+        tag,
+        style: const TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          color: Color(0xFF1D4ED8),
+        ),
+      ),
+    );
+  }
+
   Widget _buildFieldGroupsView(HourglassWorkspace ws) {
-    final sortedAll = List<HourglassPublisher>.from(ws.publishers)
-      ..sort((a, b) => a.fullName.compareTo(b.fullName));
+    final tagFilter = _selectedPubTagFilter;
+    bool matchesTagFilter(HourglassPublisher p) {
+      if (tagFilter == null || tagFilter.isEmpty) return true;
+      return p.extraTags.any((t) => t.toLowerCase() == tagFilter.toLowerCase());
+    }
+
+    final sortedAll = List<HourglassPublisher>.from(
+      ws.publishers.where(matchesTagFilter),
+    )..sort((a, b) => a.fullName.compareTo(b.fullName));
     final resolvedGroups = ws.resolvedFsGroups;
     final groupSummaries = <int, HourglassGroupHealthSummary>{
       for (final s in ws.buildGroupHealthSummaries()) s.group.id: s,
@@ -481,14 +548,101 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
     final ungrouped = sortedAll
         .where((p) => !groupedIds.contains(p.id))
         .toList();
+    final tagGroups = ws.buildPublisherTagGroups();
 
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
+        Card(
+          margin: const EdgeInsets.only(bottom: 12),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    FilledButton.icon(
+                      icon: const Icon(Icons.group_add_outlined, size: 18),
+                      label: const Text('Novo Grupo'),
+                      onPressed: () => _showEditGroupDialog(ws, null),
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.tag, size: 18),
+                      label: const Text('Equipes / Tags Extras'),
+                      onPressed: () => _showBatchTagAssignDialog(ws),
+                    ),
+                  ],
+                ),
+                if (tagGroups.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Todos'),
+                          selected: tagFilter == null,
+                          onSelected: (_) =>
+                              setState(() => _selectedPubTagFilter = null),
+                        ),
+                        for (final entry in tagGroups.entries) ...[
+                          const SizedBox(width: 6),
+                          ChoiceChip(
+                            avatar: const Icon(Icons.label_outline, size: 15),
+                            label: Text('${entry.key} (${entry.value.length})'),
+                            selected:
+                                tagFilter?.toLowerCase() ==
+                                entry.key.toLowerCase(),
+                            onSelected: (sel) => setState(
+                              () => _selectedPubTagFilter = sel
+                                  ? entry.key
+                                  : null,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (tagGroups.isNotEmpty && tagFilter != null) ...[
+          Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            child: ExpansionTile(
+              initiallyExpanded: true,
+              leading: const CircleAvatar(
+                backgroundColor: Color(0xFF0F766E),
+                child: Icon(Icons.engineering_outlined, color: Colors.white),
+              ),
+              title: Text(
+                '$tagFilter (${sortedAll.length})',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: const Text(
+                'Publicadores marcados com esta etiqueta especial',
+              ),
+              children: [
+                for (final p in sortedAll)
+                  _publisherTile(ws, p, showGroupInSubtitle: true),
+              ],
+            ),
+          ),
+        ],
         if (resolvedGroups.isNotEmpty)
           for (final g in resolvedGroups)
             () {
-              final members = ws.membersOfGroup(g);
+              final allMembers = ws.membersOfGroup(g);
+              final members = allMembers.where(matchesTagFilter).toList();
+              if (tagFilter != null && members.isEmpty) {
+                return const SizedBox.shrink();
+              }
               final summary = groupSummaries[g.id];
               final overseer = g.overseerId != null
                   ? ws.resolvePersonName(g.overseerId!)
@@ -512,17 +666,62 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                       ),
-                      IconButton(
-                        tooltip: 'Editar dirigente / ajudante / grupo',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.edit_outlined, size: 18),
-                        onPressed: () => _showEditGroupDialog(ws, g),
+                      PopupMenuButton<String>(
+                        tooltip: 'Gerenciar grupo e membros',
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.more_horiz, size: 20),
+                        onSelected: (action) {
+                          switch (action) {
+                            case 'members':
+                              _showManageGroupMembersDialog(ws, g);
+                            case 'edit':
+                              _showEditGroupDialog(ws, g);
+                            case 'delete':
+                              _confirmDeleteGroup(ws, g);
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'members',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.checklist_outlined, size: 18),
+                              title: Text('Gerenciar membros'),
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'edit',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.edit_outlined, size: 18),
+                              title: Text('Editar grupo / dirigente'),
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(
+                                Icons.delete_outline,
+                                size: 18,
+                                color: Colors.redAccent,
+                              ),
+                              title: Text(
+                                'Excluir grupo',
+                                style: TextStyle(color: Colors.redAccent),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
                   subtitle: Text(
                     [
-                      'Dirigente: $overseer · Ajudante: $assistant (${members.length} membros)',
+                      'Dirigente: $overseer · Ajudante: $assistant (${allMembers.length} membros)',
                       if (summary != null)
                         [
                           'Ativos: ${summary.activeMembers}',
@@ -545,7 +744,7 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
           Card(
             margin: const EdgeInsets.only(bottom: 12),
             child: ExpansionTile(
-              initiallyExpanded: resolvedGroups.isEmpty,
+              initiallyExpanded: true,
               leading: const CircleAvatar(
                 child: Icon(Icons.group_off_outlined),
               ),
@@ -554,7 +753,7 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               subtitle: const Text(
-                'Toque no publicador para vincular ao Grupo 1 ou outro grupo',
+                'Use o menu à direita ou toque no publicador para mover entre grupos ou manter Sem grupo',
               ),
               children: [for (final m in ungrouped) _publisherTile(ws, m)],
             ),
@@ -602,12 +801,19 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
     );
   }
 
-  Widget _publisherTile(HourglassWorkspace ws, HourglassPublisher p) {
+  Widget _publisherTile(
+    HourglassWorkspace ws,
+    HourglassPublisher p, {
+    bool showGroupInSubtitle = false,
+  }) {
     final pReports = ws.reports.where((r) => r.userId == p.id).toList()
       ..sort(
         (a, b) => (b.year * 100 + b.month).compareTo(a.year * 100 + a.month),
       );
     final latest = pReports.isNotEmpty ? pReports.first : null;
+    final currentGroup = ws.groupOfPublisher(p);
+    final resolvedGroups = ws.resolvedFsGroups;
+
     return ListTile(
       dense: true,
       onTap: () => HourglassPublisherDossierDialog.show(context, ws, p),
@@ -667,36 +873,117 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                 ),
               ),
             ),
+          for (final tag in p.extraTags) _buildExtraTagBadge(tag),
         ],
       ),
       subtitle: Text(
         [
           p.statusPt,
+          if (showGroupInSubtitle)
+            (currentGroup != null ? currentGroup.name : 'Sem grupo'),
           if (!p.isBaptized) 'Não batizado',
           if (latest != null)
             'Último (${latest.yearMonthKey}): ${latest.hours.toStringAsFixed(0)}h · ${latest.studies ?? 0} est.',
         ].join(' · '),
       ),
-      trailing: const Icon(Icons.chevron_right),
+      trailing: PopupMenuButton<String>(
+        tooltip: 'Mover grupo ou abrir dossiê',
+        icon: const Icon(Icons.more_vert, size: 19),
+        onSelected: (choice) async {
+          if (choice == 'dossier') {
+            if (!mounted) return;
+            await HourglassPublisherDossierDialog.show(context, ws, p);
+            return;
+          }
+          try {
+            final int? targetGid = choice == 'none'
+                ? null
+                : int.tryParse(choice.replaceFirst('g:', ''));
+            await ref
+                .read(hourglassRepositoryProvider)
+                .setPublisherGroup(publisherId: p.id, groupId: targetGid);
+          } catch (e, st) {
+            AppLogger.warning('Falha ao mover publicador de grupo', e, st);
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Erro ao mover publicador: $e'),
+                  backgroundColor: Colors.redAccent,
+                ),
+              );
+            }
+          }
+        },
+        itemBuilder: (_) => [
+          const PopupMenuItem(
+            value: 'dossier',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.badge_outlined, size: 18),
+              title: Text('Abrir Dossiê & Tags Extras'),
+            ),
+          ),
+          const PopupMenuDivider(),
+          PopupMenuItem(
+            value: 'none',
+            child: Row(
+              children: [
+                Icon(
+                  currentGroup == null
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  size: 16,
+                ),
+                const SizedBox(width: 8),
+                const Text('Sem grupo'),
+              ],
+            ),
+          ),
+          for (final g in resolvedGroups)
+            PopupMenuItem(
+              value: 'g:${g.id}',
+              child: Row(
+                children: [
+                  Icon(
+                    currentGroup?.id == g.id
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    size: 16,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Mover para ${g.name.isNotEmpty ? g.name : 'Grupo ${g.id}'}',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 
   Future<void> _showEditGroupDialog(
     HourglassWorkspace ws,
-    HourglassFsGroup group,
+    HourglassFsGroup? group,
   ) async {
+    final isCreate = group == null;
     final nameCtrl = TextEditingController(
-      text: group.name.isNotEmpty ? group.name : 'Grupo ${group.id}',
+      text: group == null
+          ? 'Grupo ${ws.resolvedFsGroups.length + 1}'
+          : (group.name.isNotEmpty ? group.name : 'Grupo ${group.id}'),
     );
     final sortedPubs = List<HourglassPublisher>.from(ws.publishers)
       ..sort((a, b) => a.fullName.compareTo(b.fullName));
     final pubIds = {for (final p in sortedPubs) p.id};
     int? overseerId =
-        (group.overseerId != null && pubIds.contains(group.overseerId))
+        (group?.overseerId != null && pubIds.contains(group!.overseerId))
         ? group.overseerId
         : null;
     int? assistantId =
-        (group.assistantId != null && pubIds.contains(group.assistantId))
+        (group?.assistantId != null && pubIds.contains(group!.assistantId))
         ? group.assistantId
         : null;
 
@@ -706,7 +993,9 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
         builder: (dCtx) => StatefulBuilder(
           builder: (dCtx, setDState) => AlertDialog(
             title: Text(
-              'Editar ${group.name.isNotEmpty ? group.name : 'Grupo ${group.id}'}',
+              isCreate
+                  ? 'Criar Novo Grupo de Campo'
+                  : 'Editar ${group.name.isNotEmpty ? group.name : 'Grupo ${group.id}'}',
             ),
             content: SizedBox(
               width: 400,
@@ -772,7 +1061,7 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(dCtx, true),
-                child: const Text('Salvar Grupo'),
+                child: Text(isCreate ? 'Criar Grupo' : 'Salvar Grupo'),
               ),
             ],
           ),
@@ -781,20 +1070,25 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
       if (saved != true) return;
       final nextName = nameCtrl.text.trim().isNotEmpty
           ? nameCtrl.text.trim()
-          : group.name;
-      await ref
-          .read(hourglassRepositoryProvider)
-          .upsertFsGroup(
-            group.copyWith(
+          : (group?.name ?? 'Novo Grupo');
+      final nextGroup = isCreate
+          ? HourglassFsGroup(
+              id: 0,
+              name: nextName,
+              overseerId: overseerId,
+              assistantId: assistantId,
+              raw: const {'fa_group_override': true},
+            )
+          : group.copyWith(
               name: nextName,
               overseerId: overseerId,
               clearOverseerId: overseerId == null,
               assistantId: assistantId,
               clearAssistantId: assistantId == null,
-            ),
-          );
+            );
+      await ref.read(hourglassRepositoryProvider).upsertFsGroup(nextGroup);
     } catch (e, st) {
-      AppLogger.warning('Falha ao atualizar grupo Hourglass', e, st);
+      AppLogger.warning('Falha ao salvar grupo Hourglass', e, st);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -805,6 +1099,317 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
       }
     } finally {
       nameCtrl.dispose();
+    }
+  }
+
+  Future<void> _confirmDeleteGroup(
+    HourglassWorkspace ws,
+    HourglassFsGroup group,
+  ) async {
+    final gName = group.name.isNotEmpty ? group.name : 'Grupo ${group.id}';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: Text('Excluir $gName?'),
+        content: const Text(
+          'Os integrantes deste grupo ficarão marcados explicitamente como "Sem grupo" para que você possa redistribuí-los livremente.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(dCtx, true),
+            child: const Text('Excluir Grupo'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await ref.read(hourglassRepositoryProvider).deleteFsGroup(group.id);
+    } catch (e, st) {
+      AppLogger.warning('Falha ao excluir grupo Hourglass', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao excluir grupo: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _showManageGroupMembersDialog(
+    HourglassWorkspace ws,
+    HourglassFsGroup group,
+  ) async {
+    final currentMembers = ws.membersOfGroup(group).map((p) => p.id).toSet();
+    final selected = Set<int>.from(currentMembers);
+    final sortedPubs = List<HourglassPublisher>.from(ws.publishers)
+      ..sort((a, b) => a.fullName.compareTo(b.fullName));
+    var filter = '';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDState) {
+          final visible = filter.isEmpty
+              ? sortedPubs
+              : sortedPubs
+                    .where((p) => p.fullName.toLowerCase().contains(filter))
+                    .toList();
+          return AlertDialog(
+            title: Text(
+              'Membros de ${group.name.isNotEmpty ? group.name : 'Grupo ${group.id}'}',
+            ),
+            content: SizedBox(
+              width: 440,
+              height: 440,
+              child: Column(
+                children: [
+                  TextField(
+                    decoration: const InputDecoration(
+                      hintText: 'Buscar publicador...',
+                      prefixIcon: Icon(Icons.search, size: 18),
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (v) =>
+                        setDState(() => filter = v.trim().toLowerCase()),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Desmarcar um membro atual move o publicador para "Sem grupo".',
+                    style: Theme.of(dCtx).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 6),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: visible.length,
+                      itemBuilder: (_, idx) {
+                        final p = visible[idx];
+                        final curG = ws.groupOfPublisher(p);
+                        final checked = selected.contains(p.id);
+                        return CheckboxListTile(
+                          dense: true,
+                          value: checked,
+                          title: Text(p.fullName),
+                          subtitle: Text(
+                            curG != null
+                                ? 'Atual: ${curG.name}'
+                                : 'Atual: Sem grupo',
+                          ),
+                          onChanged: (v) => setDState(() {
+                            if (v == true) {
+                              selected.add(p.id);
+                            } else {
+                              selected.remove(p.id);
+                            }
+                          }),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dCtx, true),
+                child: Text('Aplicar (${selected.length})'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await ref
+          .read(hourglassRepositoryProvider)
+          .setGroupMembers(groupId: group.id, memberIds: selected);
+    } catch (e, st) {
+      AppLogger.warning('Falha ao atualizar membros do grupo', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao atualizar membros: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _showBatchTagAssignDialog(HourglassWorkspace ws) async {
+    final tagCtrl = TextEditingController(
+      text: ws.availablePublisherTags.isNotEmpty
+          ? ws.availablePublisherTags.first
+          : 'Grupo de Construção',
+    );
+    final selectedPubIds = <int>{};
+    void syncCheckedForTag(String tagName) {
+      selectedPubIds.clear();
+      final lower = tagName.trim().toLowerCase();
+      if (lower.isEmpty) return;
+      for (final p in ws.publishers) {
+        if (p.extraTags.any((t) => t.toLowerCase() == lower)) {
+          selectedPubIds.add(p.id);
+        }
+      }
+    }
+
+    syncCheckedForTag(tagCtrl.text);
+    final sortedPubs = List<HourglassPublisher>.from(ws.publishers)
+      ..sort((a, b) => a.fullName.compareTo(b.fullName));
+    var filter = '';
+
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) {
+            final visible = filter.isEmpty
+                ? sortedPubs
+                : sortedPubs
+                      .where((p) => p.fullName.toLowerCase().contains(filter))
+                      .toList();
+            return AlertDialog(
+              title: const Text('Gerenciar Tags Extras em Lote'),
+              content: SizedBox(
+                width: 440,
+                height: 460,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: tagCtrl,
+                      decoration: const InputDecoration(
+                        labelText:
+                            'Etiqueta / Equipe (ex.: Grupo de Construção)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onChanged: (v) => setDState(() => syncCheckedForTag(v)),
+                    ),
+                    if (ws.availablePublisherTags.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          for (final existing in ws.availablePublisherTags)
+                            ActionChip(
+                              label: Text(
+                                existing,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => setDState(() {
+                                tagCtrl.text = existing;
+                                syncCheckedForTag(existing);
+                              }),
+                            ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    TextField(
+                      decoration: const InputDecoration(
+                        hintText: 'Filtrar publicador...',
+                        prefixIcon: Icon(Icons.search, size: 18),
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (v) =>
+                          setDState(() => filter = v.trim().toLowerCase()),
+                    ),
+                    const SizedBox(height: 6),
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: visible.length,
+                        itemBuilder: (_, idx) {
+                          final p = visible[idx];
+                          final checked = selectedPubIds.contains(p.id);
+                          return CheckboxListTile(
+                            dense: true,
+                            value: checked,
+                            title: Text(p.fullName),
+                            subtitle: p.extraTags.isNotEmpty
+                                ? Text(p.extraTags.join(', '))
+                                : null,
+                            onChanged: (v) => setDState(() {
+                              if (v == true) {
+                                selectedPubIds.add(p.id);
+                              } else {
+                                selectedPubIds.remove(p.id);
+                              }
+                            }),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dCtx, false),
+                  child: const Text('Cancelar'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dCtx, true),
+                  child: const Text('Salvar Etiqueta'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      if (confirmed != true) return;
+      final tagClean = tagCtrl.text.trim();
+      if (tagClean.isEmpty) return;
+      final repo = ref.read(hourglassRepositoryProvider);
+      final latestWs = await repo.loadWorkspace();
+      final lower = tagClean.toLowerCase();
+      final changedPubs = <HourglassPublisher>[];
+      for (final p in latestWs.publishers) {
+        final has = p.extraTags.any((t) => t.toLowerCase() == lower);
+        final shouldHave = selectedPubIds.contains(p.id);
+        if (shouldHave && !has) {
+          changedPubs.add(p.copyWith(extraTags: [...p.extraTags, tagClean]));
+        } else if (!shouldHave && has) {
+          changedPubs.add(
+            p.copyWith(
+              extraTags: p.extraTags
+                  .where((t) => t.toLowerCase() != lower)
+                  .toList(),
+            ),
+          );
+        }
+      }
+      if (changedPubs.isNotEmpty) {
+        await repo.upsertPublishers(changedPubs);
+      }
+    } catch (e, st) {
+      AppLogger.warning('Falha ao atualizar tags extras em lote', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao salvar tags: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      tagCtrl.dispose();
     }
   }
 }

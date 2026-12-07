@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -45,6 +47,8 @@ class _HourglassTerritoriesTabState
   String _subView = 'cards'; // 'cards', 's13', 'map'
   String _mapColorMode = 'health'; // 'health', 'region'
   int? _closingServiceYear; // null = janela móvel 180d
+  int? _s13ServiceYear; // null = ano de serviço corrente (quando !_s13AllYears)
+  bool _s13AllYears = false;
   int? _selectedMapTerritoryId;
   bool _busyPdf = false;
   MapLayerStyle _overviewMapStyle = TileCacheService.instance.activeStyle;
@@ -99,9 +103,19 @@ class _HourglassTerritoriesTabState
     return Color(HourglassTerritoryTag(name: t.locality).resolvedColorInt);
   }
 
+  int? _resolveS13ServiceYear(HourglassWorkspace ws) {
+    if (_s13AllYears) return null;
+    final avail = ws.territoryServiceYearsAvailable;
+    if (avail.isEmpty) return null;
+    final candidate =
+        _s13ServiceYear ?? HourglassWorkspace.serviceYearOfDate(DateTime.now());
+    return avail.contains(candidate) ? candidate : avail.first;
+  }
+
   Future<void> _exportS13Pdf(HourglassWorkspace ws) async {
     setState(() => _busyPdf = true);
     try {
+      final sy = _resolveS13ServiceYear(ws);
       final bytes = await HourglassMapPdfService.generateS13SheetPdfBytes(
         ws,
         tagFilter: _selectedTag,
@@ -111,11 +125,13 @@ class _HourglassTerritoriesTabState
         searchQuery: _searchCtrl.text.trim(),
         sortBy: _sortBy,
         ascending: _sortAscending,
+        serviceYear: sy,
       );
+      final syPart = sy != null ? '_AS$sy' : '_todos_anos';
       final suffix = _selectedTag != null && _selectedTag!.isNotEmpty
           ? '_${_selectedTag!.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}'
           : '';
-      final fileName = 'folha_s13_fechamento$suffix.pdf';
+      final fileName = 'folha_s13$syPart$suffix.pdf';
       await BinaryFileSaver.saveBytes(
         fileName: fileName,
         bytes: bytes,
@@ -1484,6 +1500,46 @@ class _HourglassTerritoriesTabState
                       },
                     ),
                   ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Theme.of(context).dividerColor),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: DropdownButton<int?>(
+                      value: _resolveS13ServiceYear(ws),
+                      isDense: true,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        for (final sy in ws.territoryServiceYearsAvailable)
+                          DropdownMenuItem<int?>(
+                            value: sy,
+                            child: Text(
+                              'S-13: AS $sy',
+                              style: const TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                        const DropdownMenuItem<int?>(
+                          value: null,
+                          child: Text(
+                            'S-13: Todos',
+                            style: TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                      ],
+                      onChanged: (v) => setState(() {
+                        if (v == null) {
+                          _s13AllYears = true;
+                        } else {
+                          _s13AllYears = false;
+                          _s13ServiceYear = v;
+                        }
+                      }),
+                    ),
+                  ),
                   ActionChip(
                     avatar: Icon(
                       _sortAscending
@@ -1803,7 +1859,12 @@ class _HourglassTerritoriesTabState
     HourglassWorkspace ws,
     List<HourglassTerritoryHealth> filteredHealth,
   ) {
-    final availSy = ws.serviceYearsAvailable;
+    final territorySyList = ws.territoryServiceYearsAvailable;
+    final availSy = (<int>{
+      ...ws.serviceYearsAvailable,
+      ...territorySyList,
+    }.toList()..sort((a, b) => b.compareTo(a)));
+    final activeS13Sy = _resolveS13ServiceYear(ws);
     final effectiveClosingSy =
         (_closingServiceYear != null && availSy.contains(_closingServiceYear))
         ? _closingServiceYear
@@ -1821,6 +1882,11 @@ class _HourglassTerritoriesTabState
       searchQuery: _searchCtrl.text.trim(),
       sortBy: _sortBy,
       ascending: _sortAscending,
+      serviceYear: activeS13Sy,
+    );
+    final maxCycleCols = sheetRows.fold<int>(
+      4,
+      (m, r) => math.max(m, r.chronologicalRecords.length),
     );
 
     return ListView(
@@ -1860,22 +1926,35 @@ class _HourglassTerritoriesTabState
                           ],
                         ),
                       ),
-                      DropdownButton<int?>(
-                        value: effectiveClosingSy,
-                        underline: const SizedBox.shrink(),
-                        items: [
-                          const DropdownMenuItem<int?>(
-                            value: null,
-                            child: Text('Últimos 180 dias'),
+                      Flexible(
+                        flex: 0,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 165),
+                          child: DropdownButton<int?>(
+                            value: effectiveClosingSy,
+                            isExpanded: true,
+                            underline: const SizedBox.shrink(),
+                            items: [
+                              const DropdownMenuItem<int?>(
+                                value: null,
+                                child: Text(
+                                  'Últimos 180 dias',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              for (final sy in availSy)
+                                DropdownMenuItem<int?>(
+                                  value: sy,
+                                  child: Text(
+                                    'Ano Serv. $sy',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                            onChanged: (v) =>
+                                setState(() => _closingServiceYear = v),
                           ),
-                          for (final sy in availSy)
-                            DropdownMenuItem<int?>(
-                              value: sy,
-                              child: Text('Ano Serv. $sy'),
-                            ),
-                        ],
-                        onChanged: (v) =>
-                            setState(() => _closingServiceYear = v),
+                        ),
                       ),
                       Icon(
                         _closingCardExpanded
@@ -1996,9 +2075,62 @@ class _HourglassTerritoriesTabState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                LayoutBuilder(
+                  builder: (_, box) => Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        activeS13Sy != null
+                            ? 'Folha S-13 · Ano de Serviço $activeS13Sy (01/set/${activeS13Sy - 1} a 31/ago/$activeS13Sy)'
+                            : 'Folha S-13 · Histórico Completo (Todos os Anos)',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      SizedBox(
+                        width: math.min(270, box.maxWidth),
+                        child: DropdownButton<int?>(
+                          value: activeS13Sy,
+                          isDense: true,
+                          isExpanded: true,
+                          underline: const SizedBox.shrink(),
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(fontSize: 13),
+                          items: [
+                            for (final sy in territorySyList)
+                              DropdownMenuItem<int?>(
+                                value: sy,
+                                child: Text(
+                                  'Ano Serv. $sy (Set/${sy - 1}–Ago/$sy)',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            const DropdownMenuItem<int?>(
+                              value: null,
+                              child: Text(
+                                'Todos os Anos',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                          onChanged: (v) => setState(() {
+                            if (v == null) {
+                              _s13AllYears = true;
+                            } else {
+                              _s13AllYears = false;
+                              _s13ServiceYear = v;
+                            }
+                          }),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 2),
                 const Text(
-                  'Folha S-13 Digital (Toque em qualquer saída/devolução para editar ou excluir)',
-                  style: TextStyle(fontWeight: FontWeight.bold),
+                  'Toque em qualquer saída/devolução para editar ou excluir. Todos os ciclos trabalhados no ano são listados.',
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
                 ),
                 const SizedBox(height: 8),
                 if (sheetRows.isEmpty)
@@ -2014,23 +2146,24 @@ class _HourglassTerritoriesTabState
                       headingRowHeight: 38,
                       dataRowMinHeight: 46,
                       dataRowMaxHeight: 56,
-                      columns: const [
-                        DataColumn(label: Text('Terr.')),
-                        DataColumn(label: Text('Local / Região')),
-                        DataColumn(label: Text('Últ. Concl.')),
-                        DataColumn(label: Text('Ciclo 1')),
-                        DataColumn(label: Text('Ciclo 2')),
-                        DataColumn(label: Text('Ciclo 3')),
-                        DataColumn(label: Text('Ciclo 4 (Recente)')),
-                        DataColumn(label: Text('Ação S-13')),
+                      columns: [
+                        const DataColumn(label: Text('Terr.')),
+                        const DataColumn(label: Text('Local / Região')),
+                        const DataColumn(label: Text('Últ. Concl.')),
+                        for (var c = 0; c < maxCycleCols; c++)
+                          DataColumn(
+                            label: Text(
+                              c == maxCycleCols - 1
+                                  ? 'Ciclo ${c + 1} (Recente)'
+                                  : 'Ciclo ${c + 1}',
+                            ),
+                          ),
+                        const DataColumn(label: Text('Ação S-13')),
                       ],
                       rows: [
                         for (final row in sheetRows)
                           () {
                             final recs = row.chronologicalRecords;
-                            final tail = recs.length > 4
-                                ? recs.sublist(recs.length - 4)
-                                : recs;
                             return DataRow(
                               cells: [
                                 DataCell(
@@ -2059,18 +2192,18 @@ class _HourglassTerritoriesTabState
                                   Text(
                                     row.lastCompletedDateStr.isNotEmpty
                                         ? row.lastCompletedDateStr
-                                        : 'Nunca',
+                                        : (activeS13Sy != null ? '—' : 'Nunca'),
                                   ),
                                 ),
-                                for (var slot = 0; slot < 4; slot++)
-                                  slot < tail.length
+                                for (var slot = 0; slot < maxCycleCols; slot++)
+                                  slot < recs.length
                                       ? DataCell(
                                           InkWell(
                                             onTap: () =>
                                                 _showEditS13RecordDialog(
                                                   ws,
                                                   row.health.territory,
-                                                  tail[slot],
+                                                  recs[slot],
                                                 ),
                                             child: Column(
                                               mainAxisAlignment:
@@ -2080,7 +2213,7 @@ class _HourglassTerritoriesTabState
                                               children: [
                                                 Text(
                                                   ws.resolvePersonName(
-                                                    tail[slot].userId,
+                                                    recs[slot].userId,
                                                   ),
                                                   style: const TextStyle(
                                                     fontSize: 11.5,
@@ -2088,11 +2221,11 @@ class _HourglassTerritoriesTabState
                                                   ),
                                                 ),
                                                 Text(
-                                                  '${tail[slot].start} → ${tail[slot].isActiveCheckout ? 'EM CAMPO' : (tail[slot].end ?? '')}',
+                                                  '${recs[slot].start} → ${recs[slot].isActiveCheckout ? 'EM CAMPO' : (recs[slot].end ?? '')}',
                                                   style: TextStyle(
                                                     fontSize: 10.5,
                                                     color:
-                                                        tail[slot]
+                                                        recs[slot]
                                                             .isActiveCheckout
                                                         ? AppTheme.primaryBlue
                                                         : null,

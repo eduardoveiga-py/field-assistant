@@ -10,11 +10,13 @@ import '../../hourglass/hourglass_map_pdf_service.dart';
 import '../../hourglass/hourglass_models.dart';
 import '../../hourglass/hourglass_pdf_service.dart';
 import '../../hourglass/hourglass_port_service.dart';
+import '../../hourglass/hourglass_s28_pdf_service.dart';
 import '../../reports/binary_file_saver.dart';
 import '../providers.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 import 'hourglass/hourglass_attendance_tab.dart';
 import 'hourglass/hourglass_dashboard_tab.dart';
+import 'hourglass/hourglass_publications_tab.dart';
 import 'hourglass/hourglass_report_attendance_dialogs.dart';
 import 'hourglass/hourglass_reports_tab.dart';
 import 'hourglass/hourglass_territories_tab.dart';
@@ -37,7 +39,7 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 5, vsync: this);
+    _tabController = TabController(length: 6, vsync: this);
   }
 
   @override
@@ -388,10 +390,15 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
   Future<void> _exportFullS13Pdf(HourglassWorkspace ws) async {
     setState(() => _busy = true);
     try {
-      final bytes = await HourglassMapPdfService.generateS13SheetPdfBytes(ws);
       final now = DateTime.now();
+      final sy = HourglassWorkspace.serviceYearOfDate(now);
+      final bytes = await HourglassMapPdfService.generateS13SheetPdfBytes(
+        ws,
+        serviceYear: sy,
+        referenceNow: now,
+      );
       final name =
-          'folha_s13_completa_${now.year}${now.month.toString().padLeft(2, '0')}.pdf';
+          'folha_s13_AS${sy}_${now.year}${now.month.toString().padLeft(2, '0')}.pdf';
       await BinaryFileSaver.saveBytes(
         fileName: name,
         bytes: bytes,
@@ -406,6 +413,38 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
     } catch (e, st) {
       AppLogger.warning('Falha ao gerar PDF da Folha S-13', e, st);
       _showError('Falha ao gerar PDF S-13: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _exportLatestS28Pdf(HourglassWorkspace ws) async {
+    final mk = ws.publications.latestMonthKey;
+    if (mk == null) {
+      _showError('Nenhum mês de publicações lançado ainda.');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final bytes = await HourglassS28PdfService.generateS28PdfBytes(
+        ws,
+        monthKey: mk,
+      );
+      final name = 'relatorio_s28_${mk.replaceAll('-', '_')}.pdf';
+      await BinaryFileSaver.saveBytes(
+        fileName: name,
+        bytes: bytes,
+        mimeType: 'application/pdf',
+        dialogTitle: 'Salvar Relatório S-28',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Relatório S-28 "$name" gerado com sucesso!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.warning('Falha ao gerar PDF S-28', e, st);
+      _showError('Falha ao gerar PDF S-28: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -460,6 +499,8 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                     _exportExecutivePdf(ws);
                   case 's13':
                     _exportFullS13Pdf(ws);
+                  case 's28':
+                    _exportLatestS28Pdf(ws);
                 }
               },
               itemBuilder: (_) => const [
@@ -508,6 +549,15 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                     title: Text('PDF Folha S-13 Completa'),
                   ),
                 ),
+                PopupMenuItem(
+                  value: 's28',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.menu_book_outlined),
+                    title: Text('PDF S-28 (Publicações)'),
+                  ),
+                ),
               ],
             ),
           ],
@@ -520,6 +570,7 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
             Tab(icon: Icon(Icons.groups_outlined), text: 'Assistência'),
             Tab(icon: Icon(Icons.assignment_outlined), text: 'Relatórios'),
             Tab(icon: Icon(Icons.map_outlined), text: 'Territórios & S-13'),
+            Tab(icon: Icon(Icons.menu_book_outlined), text: 'Publicações'),
             Tab(icon: Icon(Icons.swap_horiz), text: 'Ponte JSON'),
           ],
         ),
@@ -554,6 +605,7 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                   workspace: ws,
                   initialTagFilter: _jumpRegionFilter,
                 ),
+                HourglassPublicationsTab(workspace: ws),
                 _buildPortTab(ws),
               ],
             ),
