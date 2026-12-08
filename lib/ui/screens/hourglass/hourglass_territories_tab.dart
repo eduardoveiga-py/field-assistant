@@ -38,7 +38,16 @@ class _HourglassTerritoriesTabState
   String? _selectedTag; // null = Todas regiões
   final Set<String> _excludedTags = <String>{};
   String? _addressTagFilter;
+  String? _selectedRecordTag;
+  bool _recordTagPendingOnly = false;
   HourglassS13SortField _sortBy = HourglassS13SortField.priorityNextToWork;
+
+  static const List<String> _presetRecordTags = [
+    'Campanha',
+    'Celebração',
+    'Congresso',
+    'Visita do Viajante',
+  ];
   bool _sortAscending = true;
   bool _closingCardExpanded = true;
   HourglassTerritoryHealthStatus? _statusFilter;
@@ -116,6 +125,22 @@ class _HourglassTerritoriesTabState
     return Color(HourglassTerritoryTag(name: t.locality).resolvedColorInt);
   }
 
+  Widget _buildRecordTagPill(HourglassTerritoryTag tag) {
+    final c = Color(tag.resolvedColorInt);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: c.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: c.withValues(alpha: 0.65), width: 0.7),
+      ),
+      child: Text(
+        tag.displayName,
+        style: TextStyle(fontSize: 9.8, fontWeight: FontWeight.w700, color: c),
+      ),
+    );
+  }
+
   int? _resolveS13ServiceYear(HourglassWorkspace ws) {
     if (_s13AllYears) return null;
     final avail = ws.territoryServiceYearsAvailable;
@@ -134,6 +159,10 @@ class _HourglassTerritoriesTabState
         tagFilter: _selectedTag,
         excludedTags: _excludedTags,
         addressTagFilter: _addressTagFilter,
+        recordTagFilter: _selectedRecordTag,
+        recordTagPendingOnly: _selectedRecordTag != null
+            ? _recordTagPendingOnly
+            : null,
         statusFilter: _statusFilter,
         searchQuery: _searchCtrl.text.trim(),
         sortBy: _sortBy,
@@ -244,74 +273,141 @@ class _HourglassTerritoriesTabState
 
     var selectedUserId = activePubs.first.id;
     var startDate = DateTime.now();
+    final selectedTags = <String>{};
+    final customTagCtrl = TextEditingController();
+    final tagOptions = <String>{
+      ..._presetRecordTags,
+      ...ws.availableTerritoryRecordTags,
+    }.toList();
 
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dCtx) => StatefulBuilder(
-        builder: (dCtx, setDState) => AlertDialog(
-          title: Text('Designar Território ${health.territory.number} (S-13)'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<int>(
-                initialValue: selectedUserId,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Publicador / Dirigente responsável',
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  for (final p in activePubs)
-                    DropdownMenuItem(
-                      value: p.id,
-                      child: Text(p.fullName, overflow: TextOverflow.ellipsis),
+    bool? ok;
+    try {
+      ok = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) => AlertDialog(
+            title: Text(
+              'Designar Território ${health.territory.number} (S-13)',
+            ),
+            content: SizedBox(
+              width: 400,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    DropdownButtonFormField<int>(
+                      initialValue: selectedUserId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Publicador / Dirigente responsável',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        for (final p in activePubs)
+                          DropdownMenuItem(
+                            value: p.id,
+                            child: Text(
+                              p.fullName,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDState(() => selectedUserId = v);
+                      },
                     ),
-                ],
-                onChanged: (v) {
-                  if (v != null) setDState(() => selectedUserId = v);
-                },
-              ),
-              const SizedBox(height: 12),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.date_range),
-                title: const Text('Data de retirada'),
-                subtitle: Text(
-                  '${startDate.day.toString().padLeft(2, '0')}/${startDate.month.toString().padLeft(2, '0')}/${startDate.year}',
+                    const SizedBox(height: 12),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.date_range),
+                      title: const Text('Data de retirada'),
+                      subtitle: Text(
+                        '${startDate.day.toString().padLeft(2, '0')}/${startDate.month.toString().padLeft(2, '0')}/${startDate.year}',
+                      ),
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: dCtx,
+                          initialDate: startDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (picked != null) setDState(() => startDate = picked);
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Etiquetas da designação (opcional · ex.: Campanha):',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final tg in tagOptions)
+                          FilterChip(
+                            label: Text(tg),
+                            selected: selectedTags.any(
+                              (s) => s.toLowerCase() == tg.toLowerCase(),
+                            ),
+                            onSelected: (on) {
+                              setDState(() {
+                                selectedTags.removeWhere(
+                                  (s) => s.toLowerCase() == tg.toLowerCase(),
+                                );
+                                if (on) selectedTags.add(tg);
+                              });
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: customTagCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Outra etiqueta (opcional)',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
                 ),
-                onTap: () async {
-                  final picked = await showDatePicker(
-                    context: dCtx,
-                    initialDate: startDate,
-                    firstDate: DateTime(2020),
-                    lastDate: DateTime(2035),
-                  );
-                  if (picked != null) setDState(() => startDate = picked);
-                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dCtx, true),
+                child: const Text('Confirmar Saída S-13'),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dCtx, false),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dCtx, true),
-              child: const Text('Confirmar Saída S-13'),
-            ),
-          ],
         ),
-      ),
-    );
-    if (ok == true) {
-      await ref
-          .read(hourglassRepositoryProvider)
-          .checkoutTerritory(
-            territoryId: health.territory.id,
-            userId: selectedUserId,
-            startDate: startDate,
-          );
+      );
+      if (ok == true) {
+        final extra = customTagCtrl.text.trim();
+        if (extra.isNotEmpty &&
+            !selectedTags.any((s) => s.toLowerCase() == extra.toLowerCase())) {
+          selectedTags.add(extra);
+        }
+        await ref
+            .read(hourglassRepositoryProvider)
+            .checkoutTerritory(
+              territoryId: health.territory.id,
+              userId: selectedUserId,
+              startDate: startDate,
+              tags: selectedTags.toList(),
+            );
+      }
+    } finally {
+      customTagCtrl.dispose();
     }
   }
 
@@ -372,114 +468,182 @@ class _HourglassTerritoriesTabState
     var startDate = rec.startDate ?? DateTime.now();
     var endDate = rec.endDate;
     var isOpen = rec.isActiveCheckout;
+    final selectedTags = List<String>.from(rec.tags);
+    final customTagCtrl = TextEditingController();
+    final tagOptions = <String>{
+      ..._presetRecordTags,
+      ...ws.availableTerritoryRecordTags,
+      ...rec.tags,
+    }.toList();
 
     String fmtIso(DateTime d) =>
         '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-    final action = await showDialog<String>(
-      context: context,
-      builder: (dCtx) => StatefulBuilder(
-        builder: (dCtx, setDState) => AlertDialog(
-          title: Text('Registro S-13 — ${territory.number}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<int>(
-                initialValue: pubs.any((p) => p.id == userId) ? userId : 0,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Dirigente / Congregação',
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  const DropdownMenuItem(
-                    value: 0,
-                    child: Text('Congregação / Geral'),
-                  ),
-                  for (final p in pubs)
-                    DropdownMenuItem(
-                      value: p.id,
-                      child: Text(p.fullName, overflow: TextOverflow.ellipsis),
+    try {
+      final action = await showDialog<String>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) => AlertDialog(
+            title: Text('Registro S-13 — ${territory.number}'),
+            content: SizedBox(
+              width: 400,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    DropdownButtonFormField<int>(
+                      initialValue: pubs.any((p) => p.id == userId)
+                          ? userId
+                          : 0,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Dirigente / Congregação',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        const DropdownMenuItem(
+                          value: 0,
+                          child: Text('Congregação / Geral'),
+                        ),
+                        for (final p in pubs)
+                          DropdownMenuItem(
+                            value: p.id,
+                            child: Text(
+                              p.fullName,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDState(() => userId = v);
+                      },
                     ),
-                ],
-                onChanged: (v) {
-                  if (v != null) setDState(() => userId = v);
-                },
-              ),
-              const SizedBox(height: 10),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Data de retirada'),
-                subtitle: Text(fmtIso(startDate)),
-                trailing: const Icon(Icons.calendar_today, size: 18),
-                onTap: () async {
-                  final p = await showDatePicker(
-                    context: dCtx,
-                    initialDate: startDate,
-                    firstDate: DateTime(2020),
-                    lastDate: DateTime(2035),
-                  );
-                  if (p != null) setDState(() => startDate = p);
-                },
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Território ainda em campo (em aberto)'),
-                value: isOpen,
-                onChanged: (v) => setDState(() {
-                  isOpen = v;
-                  if (!v && endDate == null) endDate = DateTime.now();
-                }),
-              ),
-              if (!isOpen)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Data de conclusão'),
-                  subtitle: Text(fmtIso(endDate ?? startDate)),
-                  trailing: const Icon(Icons.event_available, size: 18),
-                  onTap: () async {
-                    final p = await showDatePicker(
-                      context: dCtx,
-                      initialDate: endDate ?? startDate,
-                      firstDate: DateTime(2020),
-                      lastDate: DateTime(2035),
-                    );
-                    if (p != null) setDState(() => endDate = p);
-                  },
+                    const SizedBox(height: 10),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Data de retirada'),
+                      subtitle: Text(fmtIso(startDate)),
+                      trailing: const Icon(Icons.calendar_today, size: 18),
+                      onTap: () async {
+                        final p = await showDatePicker(
+                          context: dCtx,
+                          initialDate: startDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (p != null) setDState(() => startDate = p);
+                      },
+                    ),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Território ainda em campo (em aberto)',
+                      ),
+                      value: isOpen,
+                      onChanged: (v) => setDState(() {
+                        isOpen = v;
+                        if (!v && endDate == null) endDate = DateTime.now();
+                      }),
+                    ),
+                    if (!isOpen)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Data de conclusão'),
+                        subtitle: Text(fmtIso(endDate ?? startDate)),
+                        trailing: const Icon(Icons.event_available, size: 18),
+                        onTap: () async {
+                          final p = await showDatePicker(
+                            context: dCtx,
+                            initialDate: endDate ?? startDate,
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime(2035),
+                          );
+                          if (p != null) setDState(() => endDate = p);
+                        },
+                      ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Etiquetas da designação (ex.: Campanha):',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final tg in tagOptions)
+                          FilterChip(
+                            label: Text(tg),
+                            selected: selectedTags.any(
+                              (s) => s.toLowerCase() == tg.toLowerCase(),
+                            ),
+                            onSelected: (on) {
+                              setDState(() {
+                                selectedTags.removeWhere(
+                                  (s) => s.toLowerCase() == tg.toLowerCase(),
+                                );
+                                if (on) selectedTags.add(tg);
+                              });
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: customTagCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Nova etiqueta (opcional)',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
                 ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+                onPressed: () => Navigator.pop(dCtx, 'delete'),
+                child: const Text('Excluir'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx, 'cancel'),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dCtx, 'save'),
+                child: const Text('Salvar'),
+              ),
             ],
           ),
-          actions: [
-            TextButton(
-              style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
-              onPressed: () => Navigator.pop(dCtx, 'delete'),
-              child: const Text('Excluir'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dCtx, 'cancel'),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dCtx, 'save'),
-              child: const Text('Salvar'),
-            ),
-          ],
         ),
-      ),
-    );
-    if (action == 'delete') {
-      await ref.read(hourglassRepositoryProvider).deleteTerritoryRecord(rec.id);
-    } else if (action == 'save') {
-      final next = HourglassTerritoryRecord(
-        id: rec.id,
-        territoryId: rec.territoryId,
-        userId: userId,
-        start: fmtIso(startDate),
-        end: isOpen ? null : fmtIso(endDate ?? startDate),
-        tags: rec.tags,
-        raw: rec.raw,
       );
-      await ref.read(hourglassRepositoryProvider).upsertTerritoryRecord(next);
+      if (action == 'delete') {
+        await ref
+            .read(hourglassRepositoryProvider)
+            .deleteTerritoryRecord(rec.id);
+      } else if (action == 'save') {
+        final extra = customTagCtrl.text.trim();
+        if (extra.isNotEmpty &&
+            !selectedTags.any((s) => s.toLowerCase() == extra.toLowerCase())) {
+          selectedTags.add(extra);
+        }
+        final next = rec.copyWith(
+          userId: userId,
+          start: fmtIso(startDate),
+          end: isOpen ? null : fmtIso(endDate ?? startDate),
+          clearEnd: isOpen,
+          tags: selectedTags,
+        );
+        await ref.read(hourglassRepositoryProvider).upsertTerritoryRecord(next);
+      }
+    } finally {
+      customTagCtrl.dispose();
     }
   }
 
@@ -1220,11 +1384,16 @@ class _HourglassTerritoriesTabState
       ascending: _sortAscending,
     );
     final tagObjects = ws.availableTerritoryTagObjects;
+    final recordTagObjects = ws.availableTerritoryRecordTagObjects;
     final cityCensus = ws.buildCityAddressCensusStats();
     final addressTagOptions = ws.availableAddressTags;
     final addrsByTid = <int, List<HourglassTerritoryAddress>>{};
     for (final a in ws.territoryAddresses) {
       addrsByTid.putIfAbsent(a.territoryId, () => []).add(a);
+    }
+    final recsByTid = <int, List<HourglassTerritoryRecord>>{};
+    for (final r in ws.territoryRecords) {
+      recsByTid.putIfAbsent(r.territoryId, () => []).add(r);
     }
 
     final q = _searchCtrl.text.trim().toLowerCase();
@@ -1247,6 +1416,16 @@ class _HourglassTerritoriesTabState
           !addrs.any((a) => a.hasTag(_addressTagFilter!))) {
         return false;
       }
+      final recs = recsByTid[h.territory.id] ?? const [];
+      if (_selectedRecordTag != null) {
+        final hasRecTag = recs.any((r) => r.hasTag(_selectedRecordTag!));
+        if (_recordTagPendingOnly && (hasRecTag || h.territory.disabled)) {
+          return false;
+        }
+        if (!_recordTagPendingOnly && !hasRecTag) {
+          return false;
+        }
+      }
       if (q.isEmpty) return true;
       return h.territory.number.toLowerCase().contains(q) ||
           h.territory.locality.toLowerCase().contains(q) ||
@@ -1254,6 +1433,7 @@ class _HourglassTerritoriesTabState
           h.territory.tags.any((tg) => tg.toLowerCase().contains(q)) ||
           (h.currentHolderName?.toLowerCase().contains(q) ?? false) ||
           (h.lastHolderName?.toLowerCase().contains(q) ?? false) ||
+          recs.any((r) => r.tags.any((rt) => rt.toLowerCase().contains(q))) ||
           addrs.any(
             (a) =>
                 a.displayTitle.toLowerCase().contains(q) ||
@@ -1449,6 +1629,45 @@ class _HourglassTerritoriesTabState
                       _addressTagFilter?.toLowerCase() == addrTag.toLowerCase(),
                   onSelected: (sel) =>
                       setState(() => _addressTagFilter = sel ? addrTag : null),
+                ),
+              ],
+              for (final recTag in recordTagObjects) ...[
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  avatar: Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                      color: Color(recTag.resolvedColorInt),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  label: Text('S-13: ${recTag.displayName}'),
+                  selected:
+                      _selectedRecordTag?.toLowerCase() ==
+                      recTag.displayName.toLowerCase(),
+                  onSelected: (sel) => setState(() {
+                    _selectedRecordTag = sel ? recTag.displayName : null;
+                    if (!sel) _recordTagPendingOnly = false;
+                  }),
+                ),
+              ],
+              if (_selectedRecordTag != null) ...[
+                const SizedBox(width: 6),
+                FilterChip(
+                  avatar: Icon(
+                    _recordTagPendingOnly
+                        ? Icons.pending_actions
+                        : Icons.check_circle_outline,
+                    size: 15,
+                  ),
+                  label: Text(
+                    _recordTagPendingOnly
+                        ? 'Faltam ($_selectedRecordTag)'
+                        : 'Feitos ($_selectedRecordTag)',
+                  ),
+                  selected: _recordTagPendingOnly,
+                  onSelected: (v) => setState(() => _recordTagPendingOnly = v),
                 ),
               ],
             ],
@@ -1752,6 +1971,24 @@ class _HourglassTerritoriesTabState
                                           fontWeight: FontWeight.w500,
                                         ),
                                       ),
+                                      if ((h.activeCheckout?.tagObjects ??
+                                              h.lastRecord?.tagObjects ??
+                                              const [])
+                                          .isNotEmpty) ...[
+                                        const SizedBox(height: 3),
+                                        Wrap(
+                                          spacing: 4,
+                                          runSpacing: 3,
+                                          children: [
+                                            for (final recTag
+                                                in (h
+                                                        .activeCheckout
+                                                        ?.tagObjects ??
+                                                    h.lastRecord!.tagObjects))
+                                              _buildRecordTagPill(recTag),
+                                          ],
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -1891,10 +2128,17 @@ class _HourglassTerritoriesTabState
       tagFilter: _selectedTag,
       excludedTags: _excludedTags,
       addressTagFilter: _addressTagFilter,
+      recordTagFilter: _selectedRecordTag,
+      recordTagPendingOnly: _selectedRecordTag != null
+          ? _recordTagPendingOnly
+          : null,
       statusFilter: _statusFilter,
       searchQuery: _searchCtrl.text.trim(),
       sortBy: _sortBy,
       ascending: _sortAscending,
+      serviceYear: activeS13Sy,
+    );
+    final recordTagSummaries = ws.buildRecordTagCoverageSummaries(
       serviceYear: activeS13Sy,
     );
     final maxCycleCols = sheetRows.fold<int>(
@@ -2082,6 +2326,68 @@ class _HourglassTerritoriesTabState
           ),
         ),
         const SizedBox(height: 12),
+        if (recordTagSummaries.isNotEmpty) ...[
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Campanhas & Etiquetas de Designação S-13',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  const SizedBox(height: 2),
+                  const Text(
+                    'Identifique rapidamente o que já foi feito e os territórios que ainda precisam trabalhar em cada campanha ou visita.',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final summary in recordTagSummaries)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: _buildRecordTagPill(summary.tag),
+                      title: Text(
+                        '${summary.workedTerritoriesCount}/${summary.totalActiveTerritories} feitos (${(summary.progressRatio * 100).round()}%) · Faltam ${summary.pendingCount}',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: summary.pendingTerritories.isEmpty
+                          ? const Text(
+                              'Todos os territórios ativos concluídos!',
+                            )
+                          : Text(
+                              'Pendentes: ${summary.pendingTerritories.take(10).map((h) => h.territory.number).join(', ')}${summary.pendingCount > 10 ? ' (+${summary.pendingCount - 10})' : ''}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                      trailing: Wrap(
+                        spacing: 4,
+                        children: [
+                          TextButton(
+                            onPressed: () => setState(() {
+                              _selectedRecordTag = summary.tagName;
+                              _recordTagPendingOnly = false;
+                            }),
+                            child: const Text('Feitos'),
+                          ),
+                          if (summary.pendingCount > 0)
+                            TextButton(
+                              onPressed: () => setState(() {
+                                _selectedRecordTag = summary.tagName;
+                                _recordTagPendingOnly = true;
+                              }),
+                              child: const Text('Faltam'),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         Card(
           child: Padding(
             padding: const EdgeInsets.all(14),
@@ -2157,8 +2463,8 @@ class _HourglassTerritoriesTabState
                     child: DataTable(
                       columnSpacing: 16,
                       headingRowHeight: 38,
-                      dataRowMinHeight: 46,
-                      dataRowMaxHeight: 56,
+                      dataRowMinHeight: 50,
+                      dataRowMaxHeight: double.infinity,
                       columns: [
                         const DataColumn(label: Text('Terr.')),
                         const DataColumn(label: Text('Local / Região')),
@@ -2223,6 +2529,7 @@ class _HourglassTerritoriesTabState
                                                   MainAxisAlignment.center,
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
                                               children: [
                                                 Text(
                                                   ws.resolvePersonName(
@@ -2244,6 +2551,23 @@ class _HourglassTerritoriesTabState
                                                         : null,
                                                   ),
                                                 ),
+                                                if (recs[slot]
+                                                    .tagObjects
+                                                    .isNotEmpty) ...[
+                                                  const SizedBox(height: 2),
+                                                  Wrap(
+                                                    spacing: 3,
+                                                    runSpacing: 2,
+                                                    children: [
+                                                      for (final recTag
+                                                          in recs[slot]
+                                                              .tagObjects)
+                                                        _buildRecordTagPill(
+                                                          recTag,
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ],
                                               ],
                                             ),
                                           ),

@@ -432,6 +432,7 @@ class HourglassPublicationsState {
   final Map<String, String> thumbnailsBase64;
   final bool initialized;
   final bool coversSeeded;
+  final bool s28OutrosUpgraded;
 
   const HourglassPublicationsState({
     this.categories = const [],
@@ -440,6 +441,7 @@ class HourglassPublicationsState {
     this.thumbnailsBase64 = const {},
     this.initialized = false,
     this.coversSeeded = false,
+    this.s28OutrosUpgraded = false,
   });
 
   bool get isEmpty => categories.isEmpty && items.isEmpty && months.isEmpty;
@@ -769,7 +771,7 @@ class HourglassPublicationsState {
     final analyses = analyzeMonth(
       monthKey,
       onlyPresentInMonth: true,
-    ).where((a) => a.item.includeInS28 && !a.item.isOutros).toList();
+    ).where((a) => a.item.includeInS28).toList();
 
     final grouped =
         <
@@ -957,12 +959,17 @@ class HourglassPublicationsState {
         );
       }
     }
+    final hasOutrosUpgrade = json['fa_s28_include_outros_v1'] == true;
     final items = <HourglassPublicationItem>[];
     if (json['items'] is List) {
       for (final i in (json['items'] as List).whereType<Map>()) {
-        items.add(
-          HourglassPublicationItem.fromJson(Map<String, dynamic>.from(i)),
+        var item = HourglassPublicationItem.fromJson(
+          Map<String, dynamic>.from(i),
         );
+        if (!hasOutrosUpgrade) {
+          item = _upgradeLegacyOutrosItemForS28(item);
+        }
+        items.add(item);
       }
     }
     final months = <HourglassPublicationMonthReport>[];
@@ -999,12 +1006,48 @@ class HourglassPublicationsState {
           items.isNotEmpty ||
           months.isNotEmpty,
       coversSeeded: json['fa_seeded_pub_covers_v1'] == true,
+      s28OutrosUpgraded: hasOutrosUpgrade || items.isNotEmpty,
     );
+  }
+
+  static HourglassPublicationItem _upgradeLegacyOutrosItemForS28(
+    HourglassPublicationItem item,
+  ) {
+    if (item.id == 'pub_bibles_outros') {
+      final cleanRep = item.reportName.trim();
+      final nextRep = (cleanRep.isEmpty || cleanRep.toLowerCase() == 'outros')
+          ? '(bi-TCN) Bíblia em Ticuna (Outros)'
+          : cleanRep;
+      final nextLang = item.language.trim() == 'Ticuna (Outros)'
+          ? 'Ticuna'
+          : item.language;
+      return item.copyWith(
+        language: nextLang,
+        reportName: nextRep,
+        includeInS28: true,
+      );
+    }
+    if (item.id == 'pub_brochures_outros') {
+      final cleanRep = item.reportName.trim();
+      final nextRep = (cleanRep.isEmpty || cleanRep.toLowerCase() == 'outros')
+          ? 'Outras brochuras e livretos'
+          : cleanRep;
+      return item.copyWith(reportName: nextRep, includeInS28: true);
+    }
+    if (item.id == 'pub_tracts_outros') {
+      final cleanRep = item.reportName.trim();
+      final nextRep = (cleanRep.isEmpty || cleanRep.toLowerCase() == 'outros')
+          ? 'Outros folhetos'
+          : cleanRep;
+      return item.copyWith(reportName: nextRep, includeInS28: true);
+    }
+    return item;
   }
 
   Map<String, dynamic> toJson({bool includeThumbnails = true}) => {
     'initialized': initialized,
     if (coversSeeded) 'fa_seeded_pub_covers_v1': true,
+    if (s28OutrosUpgraded) 'fa_s28_include_outros_v1': true,
     'categories': [for (final c in categories) c.toJson()],
     'items': [for (final i in items) i.toJson()],
     'months': [for (final m in months) m.toJson()],
@@ -1019,6 +1062,7 @@ class HourglassPublicationsState {
     Map<String, String>? thumbnailsBase64,
     bool? initialized,
     bool? coversSeeded,
+    bool? s28OutrosUpgraded,
   }) {
     final sortedMonths = months != null
         ? (List<HourglassPublicationMonthReport>.from(months)
@@ -1031,6 +1075,7 @@ class HourglassPublicationsState {
       thumbnailsBase64: thumbnailsBase64 ?? this.thumbnailsBase64,
       initialized: initialized ?? this.initialized,
       coversSeeded: coversSeeded ?? this.coversSeeded,
+      s28OutrosUpgraded: s28OutrosUpgraded ?? this.s28OutrosUpgraded,
     );
   }
 }

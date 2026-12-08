@@ -530,9 +530,18 @@ void main() {
         for (final g in s28Sept.groupedRows)
           for (final r in g.rows) r.item.id,
       ];
-      expect(s28SeptIds, isNot(contains('pub_bibles_outros')));
-      expect(s28SeptIds, isNot(contains('pub_tracts_outros')));
+      final s28NovIds = [
+        for (final g in s28Nov.groupedRows)
+          for (final r in g.rows) r.item.id,
+      ];
+      expect(s28SeptIds, contains('pub_bibles_outros'));
+      expect(s28SeptIds, contains('pub_brochures_outros'));
+      expect(s28SeptIds, contains('pub_tracts_outros'));
       expect(s28SeptIds, contains('pub_jwcd10'));
+      expect(s28NovIds, contains('pub_bibles_outros'));
+      expect(s28NovIds, contains('pub_brochures_outros'));
+      expect(s28NovIds, contains('pub_tracts_outros'));
+      expect(s28NovIds.length, expectedNov.length);
       for (final g in s28Sept.groupedRows) {
         for (final r in g.rows) {
           expect(r.avgMonthly6m, greaterThanOrEqualTo(0));
@@ -1622,6 +1631,245 @@ void main() {
         await tester.drag(thumbsList, const Offset(0, -180));
         await tester.pumpAndSettle();
         expect(find.textContaining('lff-TCN'), findsWidgets);
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 100));
+      },
+    );
+
+    test('Upgrade legado de hourglass-publications-v1 inclui Bíblia em Ticuna, Outras brochuras e Outros folhetos no S-28', () {
+      final legacyJson = HourglassPublicationsSeed.createTicunaInitialState()
+          .toJson(includeThumbnails: false);
+      legacyJson.remove('fa_s28_include_outros_v1');
+      final rawItems = (legacyJson['items'] as List)
+          .cast<Map<String, dynamic>>()
+          .map((m) {
+            final copy = Map<String, dynamic>.from(m);
+            if (copy['id'] == 'pub_bibles_outros' ||
+                copy['id'] == 'pub_brochures_outros' ||
+                copy['id'] == 'pub_tracts_outros') {
+              copy['includeInS28'] = false;
+              copy['reportName'] = 'Outros';
+            }
+            return copy;
+          })
+          .toList();
+      legacyJson['items'] = rawItems;
+
+      final upgraded = HourglassPublicationsState.fromJson(legacyJson);
+      expect(upgraded.s28OutrosUpgraded, isTrue);
+      final s28Nov = upgraded.buildS28Summary('2026-11');
+      final rows = s28Nov.groupedRows.expand((g) => g.rows).toList();
+      final ids = rows.map((r) => r.item.id).toSet();
+      expect(ids, contains('pub_bibles_outros'));
+      expect(ids, contains('pub_brochures_outros'));
+      expect(ids, contains('pub_tracts_outros'));
+      expect(
+        rows
+            .firstWhere((r) => r.item.id == 'pub_bibles_outros')
+            .item
+            .s28DisplayLabel,
+        contains('Bíblia em Ticuna'),
+      );
+      expect(
+        rows
+            .firstWhere((r) => r.item.id == 'pub_tracts_outros')
+            .item
+            .s28DisplayLabel,
+        'Outros folhetos',
+      );
+    });
+
+    test('Etiquetas de designação S-13 (Campanha) aparecem no resumo, filtros feitos/faltam e PDF S-13 estilo SC', () async {
+      final ws = HourglassWorkspace(
+        congregation: const HourglassCongregation(
+          id: 1,
+          number: 154484,
+          name: 'Ticuna - Santo Antônio do Içá AM',
+        ),
+        publishers: [
+          const HourglassPublisher(
+            id: 10,
+            firstname: 'Eduardo',
+            lastname: 'Veiga',
+          ),
+          const HourglassPublisher(
+            id: 11,
+            firstname: 'Rondenei',
+            lastname: 'Araújo',
+          ),
+        ],
+        territories: [
+          HourglassTerritory(
+            id: 1,
+            number: 'B01',
+            locality: 'Betânia',
+            tags: const ['Betânia'],
+          ),
+          HourglassTerritory(
+            id: 2,
+            number: 'B02',
+            locality: 'Betânia',
+            tags: const ['Betânia'],
+          ),
+          HourglassTerritory(
+            id: 3,
+            number: 'B03',
+            locality: 'Betânia',
+            tags: const ['Betânia'],
+            disabled: true,
+          ),
+        ],
+        territoryRecords: [
+          HourglassTerritoryRecord.fromJson({
+            'id': 101,
+            'territory_id': 1,
+            'user_id': 10,
+            'start': '2026-04-25',
+            'end': '2026-04-25',
+            'tags': [
+              {'id': 501, 'name': 'Campanha', 'color': 'warning'},
+            ],
+          }),
+          HourglassTerritoryRecord(
+            id: 102,
+            territoryId: 2,
+            userId: 11,
+            start: '2026-05-02',
+            end: '2026-05-02',
+          ),
+        ],
+      );
+
+      expect(ws.availableTerritoryRecordTags, ['Campanha']);
+      final summaries = ws.buildRecordTagCoverageSummaries(serviceYear: 2026);
+      expect(summaries.length, 1);
+      expect(summaries.first.tagName, 'Campanha');
+      expect(summaries.first.workedTerritoriesCount, 1);
+      expect(summaries.first.totalActiveTerritories, 2);
+      expect(
+        summaries.first.pendingTerritories.map((h) => h.territory.number),
+        ['B02'],
+      );
+
+      final doneRows = ws.buildS13SheetRows(
+        serviceYear: 2026,
+        recordTagFilter: 'Campanha',
+        recordTagPendingOnly: false,
+      );
+      expect(doneRows.map((r) => r.health.territory.number), ['B01']);
+
+      final pendingRows = ws.buildS13SheetRows(
+        serviceYear: 2026,
+        recordTagFilter: 'Campanha',
+        recordTagPendingOnly: true,
+      );
+      expect(pendingRows.map((r) => r.health.territory.number), ['B02']);
+
+      final s13Pdf = await HourglassMapPdfService.generateS13SheetPdfBytes(
+        ws,
+        serviceYear: 2026,
+      );
+      expect(s13Pdf.length, greaterThan(1500));
+      expect(String.fromCharCodes(s13Pdf.take(4)), '%PDF');
+    });
+
+    testWidgets(
+      'Aba Territórios & S-13 exibe etiqueta Campanha na Folha S-13 e permite filtrar feitos/faltam sem overflow (390x844)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = HourglassRepository(db: db);
+
+        await repo.importBackupJson(
+          jsonEncode({
+            'congregation': {
+              'id': 1,
+              'number': 154484,
+              'name': 'Ticuna - Santo Antônio do Içá AM',
+            },
+            'publishers': [
+              {'id': 10, 'firstname': 'Eduardo', 'lastname': 'Veiga'},
+            ],
+            'territories': [
+              {
+                'id': 1,
+                'number': 'B01',
+                'locality': 'Betânia',
+                'tags': ['Betânia'],
+              },
+              {
+                'id': 2,
+                'number': 'B02',
+                'locality': 'Betânia',
+                'tags': ['Betânia'],
+              },
+            ],
+            'territoryRecords': [
+              {
+                'id': 1,
+                'territory_id': 1,
+                'user_id': 10,
+                'start': '2026-10-10',
+                'end': '2026-10-18',
+                'tags': ['Campanha'],
+              },
+            ],
+          }),
+          replace: true,
+        );
+
+        await tester.pumpWidget(_wrapHubScreen(db));
+        await tester.pumpAndSettle();
+
+        final terrTab = find.text('Territórios & S-13');
+        await tester.ensureVisible(terrTab);
+        await tester.tap(terrTab);
+        await tester.pumpAndSettle();
+
+        final s13Seg = find.text('Folha S-13 & Fechamento');
+        await tester.ensureVisible(s13Seg);
+        await tester.tap(s13Seg);
+        await tester.pumpAndSettle();
+
+        final downScrollable = find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .last;
+        final campaignCardTitle = find.text(
+          'Campanhas & Etiquetas de Designação S-13',
+        );
+        await tester.scrollUntilVisible(
+          campaignCardTitle,
+          200,
+          scrollable: downScrollable,
+        );
+        await tester.pumpAndSettle();
+
+        expect(campaignCardTitle, findsOneWidget);
+        expect(find.text('Campanha'), findsWidgets);
+        expect(find.textContaining('1/2 feitos'), findsOneWidget);
+
+        final faltamBtn = find.widgetWithText(TextButton, 'Faltam');
+        await tester.scrollUntilVisible(
+          faltamBtn,
+          150,
+          scrollable: downScrollable,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(faltamBtn);
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('B02'),
+          200,
+          scrollable: downScrollable,
+        );
+        expect(find.text('B02'), findsWidgets);
         expect(tester.takeException(), isNull);
 
         await tester.pumpWidget(const SizedBox());

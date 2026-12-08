@@ -34,6 +34,9 @@ class HourglassRepository {
   static const String categoryPublications = 'hourglass_publications';
   static const String categoryPubThumbs = 'hourglass_pub_thumbs';
 
+  static const String slicePubThumbsChunkPrefix = 'hourglass-pub-thumbs-p';
+  static const int maxThumbSliceChars = 700000;
+
   static const List<String> _allSliceIds = [
     sliceMetaId,
     slicePeopleId,
@@ -50,16 +53,25 @@ class HourglassRepository {
   HourglassRepository({required this.db});
 
   Stream<HourglassWorkspace> watchWorkspace() {
-    return (db.select(db.knowledgeNotes)
-          ..where((t) => t.id.isIn(_allSliceIds) & t.deletedAt.isNull()))
+    return (db.select(db.knowledgeNotes)..where(
+          (t) =>
+              (t.id.isIn(_allSliceIds) |
+                  t.id.like('$slicePubThumbsChunkPrefix%')) &
+              t.deletedAt.isNull(),
+        ))
         .watch()
         .map(_assembleFromRows);
   }
 
   Future<HourglassWorkspace> loadWorkspace() async {
-    final rows = await (db.select(
-      db.knowledgeNotes,
-    )..where((t) => t.id.isIn(_allSliceIds) & t.deletedAt.isNull())).get();
+    final rows =
+        await (db.select(db.knowledgeNotes)..where(
+              (t) =>
+                  (t.id.isIn(_allSliceIds) |
+                      t.id.like('$slicePubThumbsChunkPrefix%')) &
+                  t.deletedAt.isNull(),
+            ))
+            .get();
     return _assembleFromRows(rows);
   }
 
@@ -86,13 +98,29 @@ class HourglassRepository {
     final pubRow = byId[slicePublicationsId];
     final pubMap = decodeSlice(slicePublicationsId);
     final thumbMap = decodeSlice(slicePubThumbsId);
-    final coversSeeded = thumbMap['fa_seeded_pub_covers_v2'] == true;
+    var coversSeeded = thumbMap['fa_seeded_pub_covers_v2'] == true;
     final thumbs = <String, String>{};
-    if (thumbMap['thumbnailsBase64'] is Map) {
-      (thumbMap['thumbnailsBase64'] as Map).forEach((k, v) {
-        final s = v?.toString().trim() ?? '';
-        if (s.isNotEmpty) thumbs[k.toString()] = s;
-      });
+    void collectThumbsFrom(Map<String, dynamic> src) {
+      if (src['fa_seeded_pub_covers_v2'] == true) {
+        coversSeeded = true;
+      }
+      if (src['thumbnailsBase64'] is Map) {
+        (src['thumbnailsBase64'] as Map).forEach((k, v) {
+          final s = v?.toString().trim() ?? '';
+          if (s.isNotEmpty) thumbs[k.toString()] = s;
+        });
+      }
+    }
+
+    collectThumbsFrom(thumbMap);
+    final overflowThumbIds =
+        rows
+            .where((r) => r.id.startsWith(slicePubThumbsChunkPrefix))
+            .map((r) => r.id)
+            .toList()
+          ..sort();
+    for (final chunkId in overflowThumbIds) {
+      collectThumbsFrom(decodeSlice(chunkId));
     }
 
     final cong = meta['congregation'] is Map
@@ -1393,12 +1421,17 @@ class HourglassRepository {
 
   Future<void> clearWorkspace() async {
     final now = DateTime.now().toUtc();
+    final allSlicesToClear =
+        await (db.select(db.knowledgeNotes)..where(
+              (t) =>
+                  (t.id.isIn(_allSliceIds) |
+                      t.id.like('$slicePubThumbsChunkPrefix%')) &
+                  t.deletedAt.isNull(),
+            ))
+            .get();
     await db.transaction(() async {
-      for (final id in _allSliceIds) {
-        final existing = await (db.select(
-          db.knowledgeNotes,
-        )..where((t) => t.id.equals(id))).getSingleOrNull();
-        if (existing == null || existing.deletedAt != null) continue;
+      for (final existing in allSlicesToClear) {
+        final id = existing.id;
         final nextRev = existing.revision + 1;
         await (db.update(
           db.knowledgeNotes,
@@ -1420,9 +1453,10 @@ class HourglassRepository {
                 entityType: 'knowledge_notes',
                 entityId: id,
                 operation: 'DELETE',
-                payload: jsonEncode(
-                  SyncTimestamp.normalizeMapDates(row.toJson()),
-                ),
+                payload: jsonEncode({
+                  ...SyncTimestamp.normalizeMapDates(row.toJson()),
+                  '_base': SyncTimestamp.normalizeMapDates(existing.toJson()),
+                }),
                 createdAt: now,
                 status: const drift.Value('pending'),
               ),
@@ -1536,16 +1570,98 @@ class HourglassRepository {
   Future<void> _savePubThumbsSlice(
     Map<String, String> thumbs, {
     bool markCoversSeeded = false,
-  }) => _upsertSlice(
-    id: slicePubThumbsId,
-    category: categoryPubThumbs,
-    title: 'Hourglass Miniaturas de Publicações',
-    payload: {
-      'thumbnailsBase64': thumbs,
-      if (markCoversSeeded) 'fa_seeded_pub_covers_v1': true,
-      if (markCoversSeeded) 'fa_seeded_pub_covers_v2': true,
-    },
-  );
+  }) async {
+    final cleaned = <String, String>{};
+    final keys = thumbs.keys.toList()..sort();
+    for (final k in keys) {
+      final v = thumbs[k]?.trim() ?? '';
+      if (k.trim().isNotEmpty && v.isNotEmpty) {
+        cleaned[k] = v;
+      }
+    }
+
+    final chunks = <Map<String, String>>[];
+    var currentChunk = <String, String>{};
+    var currentChars = 64;
+    for (final entry in cleaned.entries) {
+      final entryChars = entry.key.length + entry.value.length + 12;
+      if (currentChunk.isNotEmpty &&
+          currentChars + entryChars > maxThumbSliceChars) {
+        chunks.add(currentChunk);
+        currentChunk = <String, String>{};
+        currentChars = 64;
+      }
+      currentChunk[entry.key] = entry.value;
+      currentChars += entryChars;
+    }
+    if (currentChunk.isNotEmpty || chunks.isEmpty) {
+      chunks.add(currentChunk);
+    }
+
+    await _upsertSlice(
+      id: slicePubThumbsId,
+      category: categoryPubThumbs,
+      title: 'Hourglass Miniaturas de Publicações',
+      payload: {
+        'thumbnailsBase64': chunks.first,
+        if (markCoversSeeded) 'fa_seeded_pub_covers_v1': true,
+        if (markCoversSeeded) 'fa_seeded_pub_covers_v2': true,
+      },
+    );
+
+    final activeOverflowIds = <String>{};
+    for (var i = 1; i < chunks.length; i++) {
+      final chunkId = '$slicePubThumbsChunkPrefix${i + 1}';
+      activeOverflowIds.add(chunkId);
+      await _upsertSlice(
+        id: chunkId,
+        category: categoryPubThumbs,
+        title: 'Hourglass Miniaturas (Parte ${i + 1})',
+        payload: {'thumbnailsBase64': chunks[i]},
+      );
+    }
+
+    final existingOverflow =
+        await (db.select(db.knowledgeNotes)..where(
+              (t) =>
+                  t.id.like('$slicePubThumbsChunkPrefix%') &
+                  t.deletedAt.isNull(),
+            ))
+            .get();
+    final now = DateTime.now().toUtc();
+    for (final oldChunk in existingOverflow) {
+      if (activeOverflowIds.contains(oldChunk.id)) continue;
+      final nextRev = oldChunk.revision + 1;
+      await (db.update(
+        db.knowledgeNotes,
+      )..where((t) => t.id.equals(oldChunk.id))).write(
+        KnowledgeNotesCompanion(
+          deletedAt: drift.Value(now),
+          updatedAt: drift.Value(now),
+          revision: drift.Value(nextRev),
+        ),
+      );
+      final updated = await (db.select(
+        db.knowledgeNotes,
+      )..where((t) => t.id.equals(oldChunk.id))).getSingle();
+      await db
+          .into(db.syncQueue)
+          .insert(
+            SyncQueueCompanion.insert(
+              id: _uuid.v4(),
+              entityType: 'knowledge_notes',
+              entityId: oldChunk.id,
+              operation: 'DELETE',
+              payload: jsonEncode({
+                ...SyncTimestamp.normalizeMapDates(updated.toJson()),
+                '_base': SyncTimestamp.normalizeMapDates(oldChunk.toJson()),
+              }),
+              createdAt: now,
+              status: const drift.Value('pending'),
+            ),
+          );
+    }
+  }
 
   Future<void> _saveStatsSlice(
     HourglassWorkspace ws, {
@@ -1659,9 +1775,10 @@ class HourglassRepository {
             entityType: 'knowledge_notes',
             entityId: id,
             operation: 'UPDATE',
-            payload: jsonEncode(
-              SyncTimestamp.normalizeMapDates(updated.toJson()),
-            ),
+            payload: jsonEncode({
+              ...SyncTimestamp.normalizeMapDates(updated.toJson()),
+              '_base': SyncTimestamp.normalizeMapDates(existing.toJson()),
+            }),
             createdAt: now,
             status: const drift.Value('pending'),
           ),

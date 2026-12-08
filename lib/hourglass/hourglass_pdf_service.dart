@@ -482,9 +482,9 @@ class HourglassPdfService {
                     _cell(health[i].territory.locality),
                     _cell(
                       health[i].activeCheckout != null
-                          ? 'Com ${health[i].currentHolderName ?? '-'} (${health[i].activeCheckout!.start})'
+                          ? 'Com ${health[i].currentHolderName ?? '-'} (${health[i].activeCheckout!.start})${health[i].activeCheckout!.tags.isNotEmpty ? ' · [${health[i].activeCheckout!.tags.join(', ')}]' : ''}'
                           : (health[i].daysSinceLastWorked != null
-                                ? '${health[i].healthStatus.label} (${health[i].daysSinceLastWorked}d)'
+                                ? '${health[i].healthStatus.label} (${health[i].daysSinceLastWorked}d)${health[i].lastRecord != null && health[i].lastRecord!.tags.isNotEmpty ? ' · [${health[i].lastRecord!.tags.join(', ')}]' : ''}'
                                 : health[i].healthStatus.label),
                     ),
                     _cell(

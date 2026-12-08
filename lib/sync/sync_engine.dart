@@ -1,3 +1,4 @@
+import 'hourglass_sync_merger.dart';
 import 'sync_conflict_resolver.dart';
 import 'synced_kv_bridge.dart';
 
@@ -196,11 +197,45 @@ class SyncEngine {
           conflicts: const <ConflictItem>[],
         );
       }
+      if (HourglassSyncMerger.isHourglassKnowledgeSlice(table, entityId)) {
+        final merged = HourglassSyncMerger.mergeRecords(
+          entityId: entityId,
+          localData: localData,
+          remoteData: remoteData,
+          baseData: baseData,
+        );
+        return (
+          hasConflict: false,
+          mergedData: merged,
+          mergedMatchesRemote: !SyncConflictResolver.recordsDifferNonAudit(
+            merged,
+            remoteData,
+          ),
+          conflicts: const <ConflictItem>[],
+        );
+      }
       return (
         hasConflict: true,
         mergedData: threeWay.mergedData,
         mergedMatchesRemote: false,
         conflicts: threeWay.conflicts,
+      );
+    }
+
+    if (HourglassSyncMerger.isHourglassKnowledgeSlice(table, entityId)) {
+      final merged = HourglassSyncMerger.mergeRecords(
+        entityId: entityId,
+        localData: localData,
+        remoteData: remoteData,
+      );
+      return (
+        hasConflict: false,
+        mergedData: merged,
+        mergedMatchesRemote: !SyncConflictResolver.recordsDifferNonAudit(
+          merged,
+          remoteData,
+        ),
+        conflicts: const <ConflictItem>[],
       );
     }
 

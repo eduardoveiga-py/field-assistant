@@ -1683,6 +1683,20 @@ class HourglassTerritoryTag {
     if (lowerName.contains('comér') || lowerName.contains('comer')) {
       return 0xFF0284C7;
     }
+    if (lowerName.contains('campanha') || lowerName.contains('especial')) {
+      return 0xFFB45309;
+    }
+    if (lowerName.contains('celebra') || lowerName.contains('memorial')) {
+      return 0xFF7C3AED;
+    }
+    if (lowerName.contains('congresso') || lowerName.contains('assembleia')) {
+      return 0xFF0284C7;
+    }
+    if (lowerName.contains('viajante') ||
+        lowerName.contains('superintendente') ||
+        lowerName.contains('visita')) {
+      return 0xFF0D9488;
+    }
     return 0xFF0D9488;
   }
 
@@ -2275,6 +2289,7 @@ class HourglassTerritoryRecord {
   final String start;
   final String? end;
   final List<String> tags;
+  final List<HourglassTerritoryTag>? _tagObjects;
   final Map<String, dynamic> raw;
 
   const HourglassTerritoryRecord({
@@ -2285,29 +2300,84 @@ class HourglassTerritoryRecord {
     this.end,
     this.tags = const [],
     this.raw = const {},
+  }) : _tagObjects = null;
+
+  const HourglassTerritoryRecord._withTagObjects(
+    this._tagObjects, {
+    required this.id,
+    required this.territoryId,
+    required this.userId,
+    required this.start,
+    this.end,
+    this.tags = const [],
+    this.raw = const {},
   });
 
+  List<HourglassTerritoryTag> get tagObjects =>
+      _tagObjects ??
+      [
+        for (final t in tags)
+          if (t.trim().isNotEmpty)
+            HourglassTerritoryTag(name: t.trim(), category: 'terrrec'),
+      ];
+
+  bool hasTag(String tagName) {
+    final target = tagName.trim().toLowerCase();
+    if (target.isEmpty) return true;
+    return tags.any((t) => t.toLowerCase() == target);
+  }
+
+  static List<HourglassTerritoryTag> _parseDynamicTagField(dynamic rawField) {
+    if (rawField == null) return const [];
+    if (rawField is List) {
+      return HourglassTagParser.parseTagObjects(rawField);
+    }
+    if (rawField is String && rawField.trim().isNotEmpty) {
+      final trimmed = rawField.trim();
+      if (trimmed.startsWith('[')) {
+        try {
+          final decoded = jsonDecode(trimmed);
+          if (decoded is List) {
+            return HourglassTagParser.parseTagObjects(decoded);
+          }
+        } catch (_) {}
+      }
+      return HourglassTagParser.parseTagObjects([trimmed]);
+    }
+    if (rawField is Map) {
+      return HourglassTagParser.parseTagObjects([rawField]);
+    }
+    return const [];
+  }
+
   factory HourglassTerritoryRecord.fromJson(Map<String, dynamic> json) {
-    final rawTags = json['tags'];
-    final tagsList = List<String>.from(
-      HourglassTagParser.parseTagNames(rawTags),
-    );
-    final extraRaw = json['fa_extra_tags'];
-    if (extraRaw != null) {
-      final seenLower = tagsList.map((e) => e.toLowerCase()).toSet();
-      for (final et in HourglassTagParser.parseTagNames(extraRaw)) {
-        if (seenLower.add(et.toLowerCase())) {
-          tagsList.add(et);
+    final parsedTags = <HourglassTerritoryTag>[];
+    final seenLower = <String>{};
+
+    void addAllTags(dynamic rawField) {
+      for (final t in _parseDynamicTagField(rawField)) {
+        final k = t.displayName.toLowerCase();
+        if (k.isNotEmpty && seenLower.add(k)) {
+          parsedTags.add(t);
         }
       }
     }
-    return HourglassTerritoryRecord(
+
+    addAllTags(json['tags']);
+    addAllTags(json['recordTags']);
+    addAllTags(json['record_tags']);
+    addAllTags(json['labels']);
+    addAllTags(json['tag']);
+    addAllTags(json['fa_extra_tags']);
+
+    return HourglassTerritoryRecord._withTagObjects(
+      parsedTags,
       id: (json['id'] as num?)?.toInt() ?? 0,
       territoryId: (json['territory_id'] as num?)?.toInt() ?? 0,
       userId: (json['user_id'] as num?)?.toInt() ?? 0,
       start: json['start']?.toString() ?? '',
       end: json['end']?.toString(),
-      tags: tagsList,
+      tags: [for (final t in parsedTags) t.displayName],
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -2319,7 +2389,12 @@ class HourglassTerritoryRecord {
     out['user_id'] = userId;
     out['start'] = start;
     out['end'] = (end == null || end!.trim().isEmpty) ? null : end;
-    out['tags'] = tags;
+    final objs = tagObjects;
+    final hadObjectTags =
+        (raw['tags'] is List && (raw['tags'] as List).any((e) => e is Map)) ||
+        objs.any((t) => t.id != null || t.color.isNotEmpty || t.raw != null);
+    out['tags'] = hadObjectTags ? objs.map((t) => t.toJson()).toList() : tags;
+    out.remove('fa_extra_tags');
     return out;
   }
 
@@ -2329,14 +2404,33 @@ class HourglassTerritoryRecord {
   DateTime? get endDate =>
       (end == null || end!.trim().isEmpty) ? null : DateTime.tryParse(end!);
 
-  HourglassTerritoryRecord copyWith({String? start, String? end, int? userId}) {
-    return HourglassTerritoryRecord(
+  HourglassTerritoryRecord copyWith({
+    String? start,
+    String? end,
+    bool clearEnd = false,
+    int? userId,
+    List<String>? tags,
+    List<HourglassTerritoryTag>? tagObjects,
+  }) {
+    final nextTagObjs =
+        tagObjects ??
+        (tags != null
+            ? HourglassTerritory._mergeUpdatedTagNames(this.tagObjects, tags)
+            : _tagObjects);
+    final nextTagNames = nextTagObjs != null
+        ? [
+            for (final t in nextTagObjs)
+              if (t.displayName.isNotEmpty) t.displayName,
+          ]
+        : (tags ?? this.tags);
+    return HourglassTerritoryRecord._withTagObjects(
+      nextTagObjs,
       id: id,
       territoryId: territoryId,
       userId: userId ?? this.userId,
       start: start ?? this.start,
-      end: end ?? this.end,
-      tags: tags,
+      end: clearEnd ? null : (end ?? this.end),
+      tags: nextTagNames,
       raw: raw,
     );
   }
@@ -2696,6 +2790,28 @@ class HourglassRegionClosingSummary {
       ? 0.0
       : (workedInPeriodCount / totalTerritories).clamp(0.0, 1.0);
   int get pendingCount => math.max(0, totalTerritories - workedInPeriodCount);
+}
+
+class HourglassRecordTagCoverageSummary {
+  final HourglassTerritoryTag tag;
+  final int totalActiveTerritories;
+  final int workedTerritoriesCount;
+  final int activeNowCount;
+  final List<HourglassTerritoryHealth> pendingTerritories;
+
+  const HourglassRecordTagCoverageSummary({
+    required this.tag,
+    required this.totalActiveTerritories,
+    required this.workedTerritoriesCount,
+    required this.activeNowCount,
+    required this.pendingTerritories,
+  });
+
+  String get tagName => tag.displayName;
+  int get pendingCount => pendingTerritories.length;
+  double get progressRatio => totalActiveTerritories > 0
+      ? (workedTerritoriesCount / totalActiveTerritories).clamp(0.0, 1.0)
+      : 0.0;
 }
 
 class HourglassS13SheetRow {
@@ -3969,6 +4085,109 @@ class HourglassWorkspace {
     return lower;
   }
 
+  /// Etiquetas utilizadas nas designações S-13 (`territoryRecords`), preservando cores do Hourglass.
+  List<HourglassTerritoryTag> get availableTerritoryRecordTagObjects {
+    final byLower = <String, HourglassTerritoryTag>{};
+    for (final r in territoryRecords) {
+      for (final t in r.tagObjects) {
+        final name = t.displayName;
+        if (name.isEmpty) continue;
+        final key = name.toLowerCase();
+        final prev = byLower[key];
+        if (prev == null || (prev.color.isEmpty && t.color.isNotEmpty)) {
+          byLower[key] = t;
+        }
+      }
+    }
+    final list = byLower.values.toList()
+      ..sort(
+        (a, b) =>
+            a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()),
+      );
+    return list;
+  }
+
+  List<String> get availableTerritoryRecordTags => [
+    for (final t in availableTerritoryRecordTagObjects) t.displayName,
+  ];
+
+  /// Resume quantos territórios ativos já receberam cada etiqueta de designação S-13
+  /// (ex.: `Campanha`, `Celebração`, `Congresso`, `Visita do Viajante`) e quais ainda faltam trabalhar.
+  List<HourglassRecordTagCoverageSummary> buildRecordTagCoverageSummaries({
+    DateTime? now,
+    int? serviceYear,
+    List<HourglassTerritoryHealth>? scopeHealth,
+  }) {
+    final refNow = now ?? DateTime.now();
+    final activeHealth = (scopeHealth ?? buildTerritoryHealthList(now: refNow))
+        .where((h) => !h.territory.disabled)
+        .toList();
+    if (activeHealth.isEmpty) return const [];
+
+    final syBounds = serviceYear != null
+        ? serviceYearBounds(serviceYear)
+        : null;
+    final currentSy = serviceYearOfDate(refNow);
+
+    bool matchesSy(HourglassTerritoryRecord r) {
+      if (syBounds == null) return true;
+      final syStart = syBounds.start;
+      final syEnd = syBounds.end;
+      final s = r.startDate;
+      final e = r.endDate;
+      if (e != null) {
+        final de = DateTime(e.year, e.month, e.day);
+        return !de.isBefore(syStart) && !de.isAfter(syEnd);
+      }
+      if (s != null) {
+        final ds = DateTime(s.year, s.month, s.day);
+        final startedInSy = !ds.isBefore(syStart) && !ds.isAfter(syEnd);
+        final carriedIntoCurrentSy =
+            serviceYear == currentSy && ds.isBefore(syStart);
+        return startedInSy || carriedIntoCurrentSy;
+      }
+      return false;
+    }
+
+    final scopedIds = {for (final h in activeHealth) h.territory.id};
+    final tagObjsByLower = <String, HourglassTerritoryTag>{};
+    final workedTidsByTag = <String, Set<int>>{};
+    final activeTidsByTag = <String, Set<int>>{};
+
+    for (final r in territoryRecords) {
+      if (!scopedIds.contains(r.territoryId) || !matchesSy(r)) continue;
+      for (final t in r.tagObjects) {
+        final key = t.displayName.toLowerCase();
+        if (key.isEmpty) continue;
+        final prev = tagObjsByLower[key];
+        if (prev == null || (prev.color.isEmpty && t.color.isNotEmpty)) {
+          tagObjsByLower[key] = t;
+        }
+        (workedTidsByTag[key] ??= <int>{}).add(r.territoryId);
+        if (r.isActiveCheckout) {
+          (activeTidsByTag[key] ??= <int>{}).add(r.territoryId);
+        }
+      }
+    }
+
+    if (tagObjsByLower.isEmpty) return const [];
+
+    final keys = tagObjsByLower.keys.toList()..sort();
+    return [
+      for (final k in keys)
+        HourglassRecordTagCoverageSummary(
+          tag: tagObjsByLower[k]!,
+          totalActiveTerritories: activeHealth.length,
+          workedTerritoriesCount: (workedTidsByTag[k] ?? const {}).length,
+          activeNowCount: (activeTidsByTag[k] ?? const {}).length,
+          pendingTerritories: [
+            for (final h in activeHealth)
+              if (!(workedTidsByTag[k] ?? const {}).contains(h.territory.id)) h,
+          ],
+        ),
+    ];
+  }
+
   /// Monta as linhas cronológicas da Folha S-13 Clássica para exibição e PDF oficial.
   /// Quando [serviceYear] é informado (01/set/(SY-1) a 31/ago/SY):
   /// - `Últ. Concl.` recebe a última data concluída estritamente anterior ao início do Ano de Serviço;
@@ -3978,6 +4197,8 @@ class HourglassWorkspace {
     String? tagFilter,
     Set<String> excludedTags = const {},
     String? addressTagFilter,
+    String? recordTagFilter,
+    bool? recordTagPendingOnly,
     HourglassTerritoryHealthStatus? statusFilter,
     String searchQuery = '',
     HourglassS13SortField sortBy = HourglassS13SortField.priorityNextToWork,
@@ -3996,6 +4217,7 @@ class HourglassWorkspace {
         if (t.trim().isNotEmpty) t.trim().toLowerCase(),
     };
     final addrTagLower = addressTagFilter?.trim().toLowerCase() ?? '';
+    final recTagLower = recordTagFilter?.trim().toLowerCase() ?? '';
     final recsByTid = <int, List<HourglassTerritoryRecord>>{};
     for (final r in territoryRecords) {
       recsByTid.putIfAbsent(r.territoryId, () => []).add(r);
@@ -4030,22 +4252,6 @@ class HourglassWorkspace {
       }
       if (statusFilter != null && h.healthStatus != statusFilter) {
         continue;
-      }
-      if (q.isNotEmpty) {
-        final matches =
-            h.territory.number.toLowerCase().contains(q) ||
-            h.territory.locality.toLowerCase().contains(q) ||
-            h.territory.notes.toLowerCase().contains(q) ||
-            h.territory.tags.any((tg) => tg.toLowerCase().contains(q)) ||
-            (h.effectiveResponsibleName?.toLowerCase().contains(q) ?? false) ||
-            addrs.any(
-              (a) =>
-                  a.displayTitle.toLowerCase().contains(q) ||
-                  a.notes.toLowerCase().contains(q) ||
-                  a.name.toLowerCase().contains(q) ||
-                  a.tags.any((at) => at.toLowerCase().contains(q)),
-            );
-        if (!matches) continue;
       }
 
       final allRecs = List<HourglassTerritoryRecord>.from(
@@ -4095,6 +4301,37 @@ class HourglassWorkspace {
             }
           }
         }
+      }
+
+      if (recTagLower.isNotEmpty) {
+        final hasRecTag = selectedRecs.any((r) => r.hasTag(recTagLower));
+        if (recordTagPendingOnly == true &&
+            (hasRecTag || h.territory.disabled)) {
+          continue;
+        }
+        if (recordTagPendingOnly != true && !hasRecTag) {
+          continue;
+        }
+      }
+
+      if (q.isNotEmpty) {
+        final matches =
+            h.territory.number.toLowerCase().contains(q) ||
+            h.territory.locality.toLowerCase().contains(q) ||
+            h.territory.notes.toLowerCase().contains(q) ||
+            h.territory.tags.any((tg) => tg.toLowerCase().contains(q)) ||
+            (h.effectiveResponsibleName?.toLowerCase().contains(q) ?? false) ||
+            allRecs.any(
+              (r) => r.tags.any((rt) => rt.toLowerCase().contains(q)),
+            ) ||
+            addrs.any(
+              (a) =>
+                  a.displayTitle.toLowerCase().contains(q) ||
+                  a.notes.toLowerCase().contains(q) ||
+                  a.name.toLowerCase().contains(q) ||
+                  a.tags.any((at) => at.toLowerCase().contains(q)),
+            );
+        if (!matches) continue;
       }
 
       final lastDone = ultConclDate != null

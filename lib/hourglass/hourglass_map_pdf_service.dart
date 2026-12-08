@@ -1227,13 +1227,16 @@ class HourglassMapPdfService {
     );
   }
 
-  /// Gera a Folha Clássica S-13-T em A4 Paisagem com painel de fechamento por região
-  /// e todos os ciclos trabalhados no Ano de Serviço selecionado (ou histórico completo).
+  /// Gera a Folha Clássica S-13-T em A4 Paisagem no estilo executivo do Relatório SC,
+  /// com faixa de KPIs, fechamento por região, resumo de campanhas/etiquetas e
+  /// todos os ciclos trabalhados no Ano de Serviço selecionado (com tags por designação).
   static Future<Uint8List> generateS13SheetPdfBytes(
     HourglassWorkspace ws, {
     String? tagFilter,
     Set<String> excludedTags = const {},
     String? addressTagFilter,
+    String? recordTagFilter,
+    bool? recordTagPendingOnly,
     HourglassTerritoryHealthStatus? statusFilter,
     String searchQuery = '',
     HourglassS13SortField sortBy = HourglassS13SortField.priorityNextToWork,
@@ -1250,6 +1253,8 @@ class HourglassMapPdfService {
       tagFilter: tagFilter,
       excludedTags: excludedTags,
       addressTagFilter: addressTagFilter,
+      recordTagFilter: recordTagFilter,
+      recordTagPendingOnly: recordTagPendingOnly,
       statusFilter: statusFilter,
       searchQuery: searchQuery,
       sortBy: sortBy,
@@ -1257,6 +1262,14 @@ class HourglassMapPdfService {
       serviceYear: serviceYear,
     );
     final regionSummaries = ws.buildRegionCoverageSummaries(now: now);
+    final scopedHealth = [for (final r in rows) r.health];
+    final recordTagSummaries = ws.buildRecordTagCoverageSummaries(
+      now: now,
+      serviceYear: serviceYear,
+      scopeHealth: recordTagFilter != null && recordTagFilter.trim().isNotEmpty
+          ? null
+          : (scopedHealth.isNotEmpty ? scopedHealth : null),
+    );
 
     final syLabel = serviceYear != null
         ? 'Ano de Serviço $serviceYear (Set/${serviceYear - 1}–Ago/$serviceYear)'
@@ -1267,12 +1280,16 @@ class HourglassMapPdfService {
     final filterDesc = [
       syLabel,
       if (tagFilter != null && tagFilter.trim().isNotEmpty)
-        'Filtro: $tagFilter'
+        'Região: $tagFilter'
       else
         'Todas as Regiões',
       if (excludedTags.isNotEmpty) 'Exceto: ${excludedTags.join(', ')}',
       if (addressTagFilter != null && addressTagFilter.trim().isNotEmpty)
         'End. tag: $addressTagFilter',
+      if (recordTagFilter != null && recordTagFilter.trim().isNotEmpty)
+        recordTagPendingOnly == true
+            ? 'Pendentes: $recordTagFilter'
+            : 'Campanha/Etiqueta: $recordTagFilter',
       if (statusFilter != null) statusFilter.label,
       'Ordem: ${sortBy.label} (${ascending ? 'Crescente' : 'Decrescente'})',
       if (searchQuery.trim().isNotEmpty) 'Busca: "${searchQuery.trim()}"',
@@ -1296,105 +1313,319 @@ class HourglassMapPdfService {
       ),
     );
 
-    final navy = PdfColor.fromInt(0xFF1B365D);
+    final navy = PdfColor.fromInt(0xFF0F2744);
+    final teal = PdfColor.fromInt(0xFF0D9488);
+    final indigo = PdfColor.fromInt(0xFF2563EB);
+    final amber = PdfColor.fromInt(0xFFB45309);
+    final crimson = PdfColor.fromInt(0xFFB91C1C);
     final slate = PdfColor.fromInt(0xFF475569);
     final border = PdfColor.fromInt(0xFFCBD5E1);
     final lightBg = PdfColor.fromInt(0xFFF8FAFC);
 
-    String fmtRec(HourglassTerritoryRecord? rec) {
-      if (rec == null) return '—';
+    final activeCardsCount = rows
+        .where((r) => !r.health.territory.disabled)
+        .length;
+    final assignedNowCount = rows
+        .where((r) => r.health.activeCheckout != null)
+        .length;
+    final neverWorkedCount = rows
+        .where(
+          (r) =>
+              r.health.healthStatus ==
+              HourglassTerritoryHealthStatus.neverWorked,
+        )
+        .length;
+    final overdue180Count = rows
+        .where(
+          (r) =>
+              r.health.healthStatus ==
+              HourglassTerritoryHealthStatus.overdueOver180d,
+        )
+        .length;
+    final workedInSelectionCount = rows
+        .where((r) => r.chronologicalRecords.isNotEmpty)
+        .length;
+    final coveragePct = activeCardsCount > 0
+        ? ((workedInSelectionCount / activeCardsCount) * 100).round()
+        : 0;
+    final totalCycles = rows.fold<int>(
+      0,
+      (sum, r) => sum + r.chronologicalRecords.length,
+    );
+    final taggedCycles = rows.fold<int>(
+      0,
+      (sum, r) =>
+          sum +
+          r.chronologicalRecords
+              .where((rec) => rec.tagObjects.isNotEmpty)
+              .length,
+    );
+    final overallSummary = regionSummaries.isNotEmpty
+        ? regionSummaries.first
+        : null;
+    final issuedStr =
+        '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}';
+
+    pw.Widget buildCycleCell(HourglassTerritoryRecord? rec, {int? cycleIndex}) {
+      if (rec == null) {
+        return _cell('—', fontSize: 7.4, color: slate);
+      }
       final holder = ws.resolvePersonName(rec.userId);
       final endTxt = rec.isActiveCheckout ? 'EM CAMPO' : (rec.end ?? '');
-      return '$holder\n${rec.start} → $endTxt';
-    }
-
-    pdf.addPage(
-      pw.MultiPage(
-        pageFormat: PdfPageFormat.a4.landscape,
-        margin: const pw.EdgeInsets.fromLTRB(24, 22, 24, 24),
-        footer: (ctx) => pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+      final prefix = cycleIndex != null ? '[C$cycleIndex] ' : '';
+      return pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 3.5),
+        child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          mainAxisSize: pw.MainAxisSize.min,
           children: [
             pw.Text(
-              'Folha S-13 Digital · $congLabel · $filterDesc',
-              style: pw.TextStyle(fontSize: 7.5, color: slate),
-            ),
-            pw.Text(
-              'Página ${ctx.pageNumber} de ${ctx.pagesCount}',
-              style: pw.TextStyle(fontSize: 7.5, color: slate),
-            ),
-          ],
-        ),
-        build: (ctx) => [
-          pw.Container(
-            padding: const pw.EdgeInsets.symmetric(
-              horizontal: 14,
-              vertical: 10,
-            ),
-            decoration: pw.BoxDecoration(
-              color: navy,
-              borderRadius: pw.BorderRadius.circular(5),
-            ),
-            child: pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(
-                      'REGISTRO DE DESIGNAÇÃO DE TERRITÓRIO (FOLHA S-13)',
-                      style: pw.TextStyle(
-                        fontSize: 9,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColor.fromInt(0xFF93C5FD),
-                      ),
-                    ),
-                    pw.Text(
-                      congLabel,
-                      style: pw.TextStyle(
-                        fontSize: 15,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.white,
-                      ),
-                    ),
-                  ],
-                ),
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.end,
-                  children: [
-                    pw.Text(
-                      filterDesc,
-                      style: pw.TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.white,
-                      ),
-                    ),
-                    pw.Text(
-                      '${rows.length} território(s) listados · Emitido em ${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}',
-                      style: pw.TextStyle(
-                        fontSize: 8,
-                        color: PdfColor.fromInt(0xFFDBEAFE),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          pw.SizedBox(height: 10),
-          if (regionSummaries.isNotEmpty) ...[
-            pw.Text(
-              'ACOMPANHAMENTO DE FECHAMENTO POR REGIÃO (ÚLTIMOS 180 DIAS)',
+              '$prefix$holder',
               style: pw.TextStyle(
-                fontSize: 8.5,
+                fontSize: 7.3,
                 fontWeight: pw.FontWeight.bold,
                 color: navy,
               ),
             ),
+            pw.SizedBox(height: 1),
+            pw.Text(
+              '${rec.start} → $endTxt',
+              style: pw.TextStyle(
+                fontSize: 6.9,
+                fontWeight: rec.isActiveCheckout
+                    ? pw.FontWeight.bold
+                    : pw.FontWeight.normal,
+                color: rec.isActiveCheckout ? indigo : slate,
+              ),
+            ),
+            if (rec.tagObjects.isNotEmpty) ...[
+              pw.SizedBox(height: 2.5),
+              pw.Wrap(
+                spacing: 2.5,
+                runSpacing: 2,
+                children: [
+                  for (final t in rec.tagObjects)
+                    if (t.displayName.trim().isNotEmpty)
+                      () {
+                        final c = _tagThemeColors(t);
+                        return pw.Container(
+                          padding: const pw.EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 1.2,
+                          ),
+                          decoration: pw.BoxDecoration(
+                            color: c.bg,
+                            border: pw.Border.all(color: c.border, width: 0.5),
+                            borderRadius: pw.BorderRadius.circular(6),
+                          ),
+                          child: pw.Text(
+                            t.displayName.trim(),
+                            style: pw.TextStyle(
+                              fontSize: 6.2,
+                              fontWeight: pw.FontWeight.bold,
+                              color: c.text,
+                            ),
+                          ),
+                        );
+                      }(),
+                ],
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    var sectionIndex = 1;
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4.landscape,
+        margin: const pw.EdgeInsets.fromLTRB(24, 22, 24, 26),
+        footer: (ctx) => pw.Container(
+          padding: const pw.EdgeInsets.only(top: 5),
+          decoration: pw.BoxDecoration(
+            border: pw.Border(top: pw.BorderSide(color: border, width: 0.5)),
+          ),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Expanded(
+                child: pw.Text(
+                  'Folha S-13 Oficial · $congLabel · $filterDesc · Emitido em $issuedStr',
+                  style: pw.TextStyle(fontSize: 7.4, color: slate),
+                ),
+              ),
+              pw.Text(
+                'Página ${ctx.pageNumber} de ${ctx.pagesCount}',
+                style: pw.TextStyle(
+                  fontSize: 7.5,
+                  fontWeight: pw.FontWeight.bold,
+                  color: navy,
+                ),
+              ),
+            ],
+          ),
+        ),
+        build: (ctx) => [
+          // Cabeçalho Executivo S-13 no padrão visual do Relatório SC
+          pw.Container(
+            padding: const pw.EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 11,
+            ),
+            decoration: pw.BoxDecoration(
+              color: navy,
+              borderRadius: pw.BorderRadius.circular(8),
+            ),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: pw.CrossAxisAlignment.center,
+              children: [
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: pw.BoxDecoration(
+                          color: PdfColor.fromInt(0xFF1E3A8A),
+                          borderRadius: pw.BorderRadius.circular(4),
+                        ),
+                        child: pw.Text(
+                          'REGISTRO DE DESIGNAÇÃO DE TERRITÓRIO (FOLHA S-13)',
+                          style: pw.TextStyle(
+                            fontSize: 7.6,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColor.fromInt(0xFF93C5FD),
+                          ),
+                        ),
+                      ),
+                      pw.SizedBox(height: 5),
+                      pw.Text(
+                        congLabel,
+                        style: pw.TextStyle(
+                          fontSize: 15,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.white,
+                        ),
+                      ),
+                      pw.SizedBox(height: 2),
+                      pw.Text(
+                        filterDesc,
+                        style: pw.TextStyle(
+                          fontSize: 7.8,
+                          color: PdfColor.fromInt(0xFFDBEAFE),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                pw.SizedBox(width: 10),
+                pw.Container(
+                  padding: const pw.EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: pw.BoxDecoration(
+                    color: PdfColor.fromInt(0xFF172554),
+                    borderRadius: pw.BorderRadius.circular(6),
+                    border: pw.Border.all(
+                      color: PdfColor.fromInt(0xFF3B82F6),
+                      width: 0.6,
+                    ),
+                  ),
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.end,
+                    children: [
+                      pw.Text(
+                        syLabel.toUpperCase(),
+                        style: pw.TextStyle(
+                          fontSize: 8.3,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.white,
+                        ),
+                      ),
+                      pw.SizedBox(height: 2),
+                      pw.Text(
+                        '${rows.length} cartões · $totalCycles ciclos · $issuedStr',
+                        style: pw.TextStyle(
+                          fontSize: 7.7,
+                          color: PdfColor.fromInt(0xFFDBEAFE),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          pw.SizedBox(height: 8),
+          // Faixa de KPI Cards (padrão SC)
+          pw.Row(
+            children: [
+              pw.Expanded(
+                child: _s13KpiCard(
+                  title: 'CARTÕES S-13 LISTADOS',
+                  value: '${rows.length} cartões',
+                  subtitle:
+                      '$assignedNowCount em campo · $neverWorkedCount nunca trab.',
+                  accent: navy,
+                  border: border,
+                ),
+              ),
+              pw.SizedBox(width: 7),
+              pw.Expanded(
+                child: _s13KpiCard(
+                  title: 'COBERTURA NO RECORTE',
+                  value: '$coveragePct%',
+                  subtitle:
+                      '$workedInSelectionCount de $activeCardsCount ativos trabalhados',
+                  accent: teal,
+                  border: border,
+                ),
+              ),
+              pw.SizedBox(width: 7),
+              pw.Expanded(
+                child: _s13KpiCard(
+                  title: 'DESIGNAÇÕES & ETIQUETAS',
+                  value: '$totalCycles ciclos',
+                  subtitle: taggedCycles > 0
+                      ? '$taggedCycles com etiqueta (${recordTagSummaries.map((s) => s.tagName).take(2).join(', ')})'
+                      : 'Sem etiquetas de campanha',
+                  accent: indigo,
+                  border: border,
+                ),
+              ),
+              pw.SizedBox(width: 7),
+              pw.Expanded(
+                child: _s13KpiCard(
+                  title: 'ALERTA & GIRO MÉDIO',
+                  value: '$overdue180Count >180d',
+                  subtitle: overallSummary?.avgCycleDays != null
+                      ? 'Giro médio ${overallSummary!.avgCycleDays!.round()} dias'
+                      : 'Sem média de giro',
+                  accent: overdue180Count > 0 ? crimson : amber,
+                  border: border,
+                ),
+              ),
+            ],
+          ),
+          pw.SizedBox(height: 10),
+          if (regionSummaries.isNotEmpty) ...[
+            _s13SectionHeader(
+              badge: '${sectionIndex++}',
+              title:
+                  'ACOMPANHAMENTO DE FECHAMENTO POR REGIÃO (ÚLTIMOS 180 DIAS)',
+              accent: indigo,
+              border: border,
+            ),
             pw.SizedBox(height: 4),
             pw.Table(
-              border: pw.TableBorder.all(color: border, width: 0.5),
+              border: pw.TableBorder.all(color: border, width: 0.6),
               children: [
                 pw.TableRow(
                   decoration: pw.BoxDecoration(color: navy),
@@ -1432,7 +1663,7 @@ class HourglassMapPdfService {
                     return pw.TableRow(
                       decoration: pw.BoxDecoration(
                         color: i == 0
-                            ? PdfColor.fromInt(0xFFE0F2FE)
+                            ? PdfColor.fromInt(0xFFEFF6FF)
                             : (i.isOdd ? lightBg : PdfColors.white),
                       ),
                       children: [
@@ -1442,10 +1673,14 @@ class HourglassMapPdfService {
                         _cell(
                           '${(rs.closingProgressRatio * 100).round()}%',
                           bold: true,
+                          color: rs.closingProgressRatio >= 0.8 ? teal : navy,
                         ),
                         _cell('${rs.assignedNowCount}'),
                         _cell('${rs.neverWorkedCount}'),
-                        _cell('${rs.overdueOver180dCount}'),
+                        _cell(
+                          '${rs.overdueOver180dCount}',
+                          color: rs.overdueOver180dCount > 0 ? crimson : null,
+                        ),
                         _cell(
                           rs.avgCycleDays != null
                               ? '${rs.avgCycleDays!.round()} dias'
@@ -1456,10 +1691,122 @@ class HourglassMapPdfService {
                   }(),
               ],
             ),
-            pw.SizedBox(height: 12),
+            pw.SizedBox(height: 10),
           ],
+          if (recordTagSummaries.isNotEmpty) ...[
+            _s13SectionHeader(
+              badge: '${sectionIndex++}',
+              title: 'CAMPANHAS & ETIQUETAS DE DESIGNAÇÃO S-13 (FEITOS VS PENDENTES)',
+              subtitle: 'Resumo automático das etiquetas aplicadas nas saídas/devoluções S-13 para controle de campanhas e visitas.',
+              accent: amber,
+              border: border,
+            ),
+            pw.SizedBox(height: 4),
+            pw.Table(
+              border: pw.TableBorder.all(color: border, width: 0.6),
+              columnWidths: const {
+                0: pw.FlexColumnWidth(1.2),
+                1: pw.FixedColumnWidth(58),
+                2: pw.FixedColumnWidth(58),
+                3: pw.FixedColumnWidth(62),
+                4: pw.FlexColumnWidth(2.6),
+              },
+              children: [
+                pw.TableRow(
+                  decoration: pw.BoxDecoration(color: navy),
+                  children: [
+                    _cell(
+                      'Etiqueta / Campanha',
+                      bold: true,
+                      color: PdfColors.white,
+                    ),
+                    _cell('Feitos', bold: true, color: PdfColors.white),
+                    _cell('Em Campo', bold: true, color: PdfColors.white),
+                    _cell('Faltam', bold: true, color: PdfColors.white),
+                    _cell(
+                      'Territórios que ainda precisam trabalhar',
+                      bold: true,
+                      color: PdfColors.white,
+                    ),
+                  ],
+                ),
+                for (var i = 0; i < recordTagSummaries.length; i++)
+                  () {
+                    final summary = recordTagSummaries[i];
+                    final pendingNums = summary.pendingTerritories
+                        .map((h) => h.territory.number)
+                        .toList();
+                    final pendingPreview = pendingNums.isEmpty
+                        ? 'Todos os territórios ativos concluídos!'
+                        : (pendingNums.length <= 18
+                              ? pendingNums.join(', ')
+                              : '${pendingNums.take(18).join(', ')} (+${pendingNums.length - 18} outros)');
+                    final c = _tagThemeColors(summary.tag);
+                    return pw.TableRow(
+                      decoration: pw.BoxDecoration(
+                        color: i.isOdd ? lightBg : PdfColors.white,
+                      ),
+                      children: [
+                        pw.Padding(
+                          padding: const pw.EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 4,
+                          ),
+                          child: pw.Container(
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: pw.BoxDecoration(
+                              color: c.bg,
+                              border: pw.Border.all(
+                                color: c.border,
+                                width: 0.55,
+                              ),
+                              borderRadius: pw.BorderRadius.circular(6),
+                            ),
+                            child: pw.Text(
+                              summary.tagName,
+                              style: pw.TextStyle(
+                                fontSize: 7.4,
+                                fontWeight: pw.FontWeight.bold,
+                                color: c.text,
+                              ),
+                            ),
+                          ),
+                        ),
+                        _cell(
+                          '${summary.workedTerritoriesCount}/${summary.totalActiveTerritories} (${(summary.progressRatio * 100).round()}%)',
+                          bold: true,
+                          color: teal,
+                        ),
+                        _cell('${summary.activeNowCount}'),
+                        _cell(
+                          '${summary.pendingCount}',
+                          bold: true,
+                          color: summary.pendingCount > 0 ? amber : teal,
+                        ),
+                        _cell(
+                          pendingPreview,
+                          fontSize: 7.4,
+                          color: summary.pendingCount == 0 ? teal : slate,
+                        ),
+                      ],
+                    );
+                  }(),
+              ],
+            ),
+            pw.SizedBox(height: 10),
+          ],
+          _s13SectionHeader(
+            badge: 'S-13',
+            title: 'CARTÃO DE REGISTRO DE DESIGNAÇÃO DE TERRITÓRIO ($syLabel)',
+            accent: navy,
+            border: border,
+          ),
+          pw.SizedBox(height: 4),
           pw.Table(
-            border: pw.TableBorder.all(color: border, width: 0.5),
+            border: pw.TableBorder.all(color: border, width: 0.6),
             columnWidths: <int, pw.TableColumnWidth>{
               0: const pw.FixedColumnWidth(46),
               1: const pw.FlexColumnWidth(1.15),
@@ -1492,15 +1839,10 @@ class HourglassMapPdfService {
                   final row = rows[i];
                   final recs = row.chronologicalRecords;
                   final stColor = switch (row.health.healthStatus) {
-                    HourglassTerritoryHealthStatus.assigned => PdfColor.fromInt(
-                      0xFF1D4ED8,
-                    ),
-                    HourglassTerritoryHealthStatus.overdueOver180d =>
-                      PdfColor.fromInt(0xFFB91C1C),
-                    HourglassTerritoryHealthStatus.neverWorked =>
-                      PdfColor.fromInt(0xFFB45309),
-                    HourglassTerritoryHealthStatus.recentUnder90d =>
-                      PdfColor.fromInt(0xFF15803D),
+                    HourglassTerritoryHealthStatus.assigned => indigo,
+                    HourglassTerritoryHealthStatus.overdueOver180d => crimson,
+                    HourglassTerritoryHealthStatus.neverWorked => amber,
+                    HourglassTerritoryHealthStatus.recentUnder90d => teal,
                     _ => slate,
                   };
                   final rowCount = math.max(
@@ -1531,7 +1873,7 @@ class HourglassMapPdfService {
                                 ? row.health.territory.number
                                 : '${row.health.territory.number} (cont.)',
                             bold: isFirst,
-                            color: isFirst ? null : slate,
+                            color: isFirst ? navy : slate,
                             fontSize: isFirst ? 8.0 : 7.0,
                           ),
                           _cell(
@@ -1551,13 +1893,11 @@ class HourglassMapPdfService {
                                 : '',
                           ),
                           for (var slot = 0; slot < cells.length; slot++)
-                            _cell(
-                              cells[slot] == null
-                                  ? '—'
-                                  : (chunk > 0
-                                        ? '[C${offset + slot + 1}] ${fmtRec(cells[slot])}'
-                                        : fmtRec(cells[slot])),
-                              fontSize: 7.2,
+                            buildCycleCell(
+                              cells[slot],
+                              cycleIndex: chunk > 0
+                                  ? (offset + slot + 1)
+                                  : null,
                             ),
                           _cell(
                             isFirst
@@ -1587,6 +1927,126 @@ class HourglassMapPdfService {
     return pdf.save();
   }
 
+  static pw.Widget _s13SectionHeader({
+    required String badge,
+    required String title,
+    String? subtitle,
+    required PdfColor accent,
+    required PdfColor border,
+  }) {
+    return pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        pw.Container(
+          padding: const pw.EdgeInsets.only(bottom: 3.5),
+          decoration: pw.BoxDecoration(
+            border: pw.Border(bottom: pw.BorderSide(color: border, width: 0.7)),
+          ),
+          child: pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
+            children: [
+              pw.Container(
+                padding: const pw.EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: 2,
+                ),
+                decoration: pw.BoxDecoration(
+                  color: accent,
+                  borderRadius: pw.BorderRadius.circular(3.5),
+                ),
+                child: pw.Text(
+                  badge,
+                  style: pw.TextStyle(
+                    fontSize: 7.3,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColors.white,
+                  ),
+                ),
+              ),
+              pw.SizedBox(width: 6),
+              pw.Expanded(
+                child: pw.Text(
+                  title,
+                  style: pw.TextStyle(
+                    fontSize: 9.2,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColor.fromInt(0xFF0F2744),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (subtitle != null && subtitle.trim().isNotEmpty) ...[
+          pw.SizedBox(height: 2.5),
+          pw.Text(
+            subtitle,
+            style: pw.TextStyle(
+              fontSize: 7.4,
+              color: PdfColor.fromInt(0xFF475569),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  static pw.Widget _s13KpiCard({
+    required String title,
+    required String value,
+    required String subtitle,
+    required PdfColor accent,
+    required PdfColor border,
+  }) {
+    return pw.Container(
+      padding: const pw.EdgeInsets.fromLTRB(8, 6, 8, 6),
+      decoration: pw.BoxDecoration(
+        color: PdfColors.white,
+        borderRadius: pw.BorderRadius.circular(6),
+        border: pw.Border.all(color: border, width: 0.6),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Container(
+            height: 2.2,
+            width: 28,
+            decoration: pw.BoxDecoration(
+              color: accent,
+              borderRadius: pw.BorderRadius.circular(2),
+            ),
+          ),
+          pw.SizedBox(height: 4),
+          pw.Text(
+            title,
+            style: pw.TextStyle(
+              fontSize: 6.7,
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColor.fromInt(0xFF64748B),
+            ),
+          ),
+          pw.SizedBox(height: 2),
+          pw.Text(
+            value,
+            style: pw.TextStyle(
+              fontSize: 11.8,
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColor.fromInt(0xFF0F2744),
+            ),
+          ),
+          pw.SizedBox(height: 1.5),
+          pw.Text(
+            subtitle,
+            style: pw.TextStyle(
+              fontSize: 6.9,
+              color: PdfColor.fromInt(0xFF475569),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   static pw.Widget _cell(
     String text, {
     bool bold = false,
@@ -1611,6 +2071,36 @@ class HourglassMapPdfService {
   ) {
     final nameLower = tag.displayName.toLowerCase();
     final colLower = tag.color.toLowerCase().trim();
+    if (nameLower.contains('campanha') || nameLower.contains('especial')) {
+      return (
+        bg: PdfColor.fromInt(0xFFFEF3C7),
+        border: PdfColor.fromInt(0xFFD97706),
+        text: PdfColor.fromInt(0xFF92400E),
+      );
+    }
+    if (nameLower.contains('celebra') || nameLower.contains('memorial')) {
+      return (
+        bg: PdfColor.fromInt(0xFFEDE9FE),
+        border: PdfColor.fromInt(0xFF8B5CF6),
+        text: PdfColor.fromInt(0xFF5B21B6),
+      );
+    }
+    if (nameLower.contains('congresso') || nameLower.contains('assembleia')) {
+      return (
+        bg: PdfColor.fromInt(0xFFDBEAFE),
+        border: PdfColor.fromInt(0xFF3B82F6),
+        text: PdfColor.fromInt(0xFF1E40AF),
+      );
+    }
+    if (nameLower.contains('viajante') ||
+        nameLower.contains('superintendente') ||
+        nameLower.contains('visita')) {
+      return (
+        bg: PdfColor.fromInt(0xFFCCFBF1),
+        border: PdfColor.fromInt(0xFF14B8A6),
+        text: PdfColor.fromInt(0xFF115E59),
+      );
+    }
     if (nameLower.contains('ticuna') || nameLower.contains('nativ')) {
       return (
         bg: PdfColor.fromInt(0xFFFEF3C7),

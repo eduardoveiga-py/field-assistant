@@ -59,12 +59,12 @@ class HourglassPublicationsSeed {
         id: 'pub_bibles_outros',
         code: 'bi-TCN',
         orderCode: 'bi-TCN',
-        language: 'Ticuna (Outros)',
-        reportName: 'Outros',
-        fullName: 'Bíblia (comprada) — Outros',
+        language: 'Ticuna',
+        reportName: '(bi-TCN) Bíblia em Ticuna (Outros)',
+        fullName: 'Bíblia em Ticuna (comprada) — Outros',
         categoryId: 'bibles',
         isOutros: true,
-        includeInS28: false,
+        includeInS28: true,
         sortOrder: 90,
       ),
 
@@ -157,11 +157,11 @@ class HourglassPublicationsSeed {
         code: 'outros-broch',
         orderCode: 'Outros',
         language: 'Ticuna',
-        reportName: 'Outros',
+        reportName: 'Outras brochuras e livretos',
         fullName: 'Outras brochuras e livretos',
         categoryId: 'brochures',
         isOutros: true,
-        includeInS28: false,
+        includeInS28: true,
         sortOrder: 90,
       ),
 
@@ -253,11 +253,11 @@ class HourglassPublicationsSeed {
         code: 'outros-folhetos',
         orderCode: 'Outros',
         language: 'Ticuna',
-        reportName: 'Outros',
+        reportName: 'Outros folhetos',
         fullName: 'Outros folhetos em estoque',
         categoryId: 'tracts',
         isOutros: true,
-        includeInS28: false,
+        includeInS28: true,
         sortOrder: 90,
       ),
 
@@ -743,6 +743,7 @@ class HourglassPublicationsSeed {
       months: reports,
       thumbnailsBase64: existingThumbnails,
       initialized: true,
+      s28OutrosUpgraded: true,
     );
   }
 }

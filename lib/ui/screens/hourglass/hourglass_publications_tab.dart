@@ -153,7 +153,7 @@ class _HourglassPublicationsTabState
 
   Future<String?> _compressPublicationThumbnail(Uint8List rawBytes) async {
     if (rawBytes.isEmpty) return null;
-    for (final width in const [160, 128, 96, 64]) {
+    for (final width in const [144, 112, 84, 64]) {
       try {
         final codec = await ui.instantiateImageCodec(
           rawBytes,
@@ -166,7 +166,7 @@ class _HourglassPublicationsTabState
         codec.dispose();
         if (byteData == null) continue;
         final pngBytes = byteData.buffer.asUint8List();
-        if (pngBytes.lengthInBytes <= 48 * 1024 || width == 64) {
+        if (pngBytes.lengthInBytes <= 24 * 1024 || width == 64) {
           return base64Encode(pngBytes);
         }
       } catch (e, st) {
@@ -1163,8 +1163,9 @@ class _HourglassPublicationsTabState
     final aggregates = state.buildMonthlyAggregates();
 
     final nonOutros = analyses.where((a) => !a.item.isOutros).toList();
+    final s28Items = analyses.where((a) => a.item.includeInS28).toList();
     final totalStockAll = analyses.fold<int>(0, (s, a) => s + a.closingStock);
-    final totalStockS28 = nonOutros.fold<int>(0, (s, a) => s + a.closingStock);
+    final totalStockS28 = s28Items.fold<int>(0, (s, a) => s + a.closingStock);
     final totalOut12m = allAnalyses12m.fold<int>(
       0,
       (s, a) => s + a.totalOutgoing12m,
@@ -2912,7 +2913,7 @@ class _HourglassPublicationsTabState
               ? preset.categoryId
               : cats.first.id);
     var isOutros = existing?.isOutros ?? false;
-    var includeS28 = existing?.includeInS28 ?? !isOutros;
+    var includeS28 = existing?.includeInS28 ?? true;
     final initStockCtrl = TextEditingController(text: '0');
     String? pendingCustomThumbB64;
 
@@ -3010,11 +3011,10 @@ class _HourglassPublicationsTabState
                     SwitchListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('Linha "Outros" (só Inventário)'),
+                      title: const Text('Agrupamento "Outros"'),
                       value: isOutros,
                       onChanged: (v) => setDState(() {
                         isOutros = v;
-                        if (v) includeS28 = false;
                       }),
                     ),
                     SwitchListTile(

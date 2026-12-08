@@ -357,9 +357,10 @@ class FieldScheduleManager {
               entityType: 'knowledge_notes',
               entityId: id,
               operation: 'DELETE',
-              payload: jsonEncode(
-                SyncTimestamp.normalizeMapDates(updated.toJson()),
-              ),
+              payload: jsonEncode({
+                ...SyncTimestamp.normalizeMapDates(updated.toJson()),
+                '_base': SyncTimestamp.normalizeMapDates(existing.toJson()),
+              }),
               createdAt: now,
               status: const drift.Value('pending'),
             ),
@@ -653,9 +654,10 @@ class FieldScheduleManager {
             entityType: 'knowledge_notes',
             entityId: id,
             operation: 'UPDATE',
-            payload: jsonEncode(
-              SyncTimestamp.normalizeMapDates(updated.toJson()),
-            ),
+            payload: jsonEncode({
+              ...SyncTimestamp.normalizeMapDates(updated.toJson()),
+              '_base': SyncTimestamp.normalizeMapDates(existing.toJson()),
+            }),
             createdAt: now,
             status: const drift.Value('pending'),
           ),
