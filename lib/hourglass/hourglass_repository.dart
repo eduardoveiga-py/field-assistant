@@ -129,14 +129,28 @@ class HourglassRepository {
           )
         : const HourglassCongregation();
 
+    final isTicunaCong =
+        cong.number == 154484 && !cong.name.toLowerCase().contains('teste');
+    final rules = HourglassRulesConfig.fromJson(
+      meta['rules'] is Map
+          ? Map<String, dynamic>.from(meta['rules'] as Map)
+          : null,
+    );
+
     HourglassPublicationsState publicationsState;
     if (pubRow != null && pubMap.isNotEmpty) {
       publicationsState = HourglassPublicationsState.fromJson(
         pubMap,
         thumbsOverride: thumbs.isNotEmpty ? thumbs : null,
       ).copyWith(coversSeeded: coversSeeded);
-    } else if (cong.number == 154484 &&
-        !cong.name.toLowerCase().contains('teste')) {
+      if (isTicunaCong &&
+          publicationsState.initialized &&
+          !publicationsState.dec2025Reconciled) {
+        publicationsState = HourglassPublicationsSeed.reconcileDec2025IfNeeded(
+          publicationsState,
+        );
+      }
+    } else if (isTicunaCong) {
       publicationsState = HourglassPublicationsSeed.createTicunaInitialState(
         existingThumbnails: thumbs,
       ).copyWith(coversSeeded: coversSeeded);
@@ -166,8 +180,6 @@ class HourglassRepository {
       people['publishers'],
       HourglassPublisher.fromJson,
     );
-    final isTicunaCong =
-        cong.number == 154484 && !cong.name.toLowerCase().contains('teste');
     final alreadySeededPubTags = people['fa_seeded_pub_tags_v1'] == true;
     final effectivePublishers =
         (isTicunaCong && !alreadySeededPubTags && decodedPublishers.isNotEmpty)
@@ -178,14 +190,26 @@ class HourglassRepository {
       HourglassAttendanceRow.fromJson,
     );
     final statsAlreadySeeded = stats['fa_attendance_sheet_v2'] == true;
+    final statsV3Reconciled = stats['fa_attendance_sheet_v3'] == true;
     final applySheet =
         isTicunaCong && !statsAlreadySeeded && decodedAttendance.isNotEmpty;
-    final effectiveAttendance = applySheet
+    var effectiveAttendance = applySheet
         ? HourglassAttendanceSheetParser.applyDefaultTicunaSheet(
             decodedAttendance,
             publishers: effectivePublishers,
           )
         : decodedAttendance;
+    if (isTicunaCong &&
+        !applySheet &&
+        !statsV3Reconciled &&
+        effectiveAttendance.isNotEmpty) {
+      effectiveAttendance =
+          HourglassAttendanceSheetParser.reconcileChannelMajorityAndPreJuneWhatsapp(
+            effectiveAttendance,
+            whatsappStartMonth: rules.whatsappStartMonth,
+            requireNativeMajority: rules.requireNativeMajorityInRemote,
+          );
+    }
 
     return HourglassWorkspace(
       congregation: cong,
@@ -224,6 +248,7 @@ class HourglassRepository {
         HourglassTerritoryAddress.fromJson,
       ),
       publications: publicationsState,
+      rules: rules,
       attendanceSheetSeeded: statsAlreadySeeded,
       publisherTagsSeeded: alreadySeededPubTags,
       cityCensusSepOctSeeded: meta['fa_city_census_sep_oct_2026_v1'] == true,
@@ -284,6 +309,7 @@ class HourglassRepository {
           'userPrivileges': workspace.userPrivileges,
           'lastImportedAt': workspace.lastImportedAt?.toUtc().toIso8601String(),
           'lastExportedAt': workspace.lastExportedAt?.toUtc().toIso8601String(),
+          if (!workspace.rules.isDefault) 'rules': workspace.rules.toJson(),
           if (workspace.cityCensusSepOctSeeded)
             'fa_city_census_sep_oct_2026_v1': true,
         },
@@ -312,6 +338,10 @@ class HourglassRepository {
               .map((m) => m.toJson())
               .toList(),
           if (keepAttendanceStamp) 'fa_attendance_sheet_v2': true,
+          if (keepAttendanceStamp ||
+              (workspace.congregation.number == 154484 &&
+                  workspace.attendance.isNotEmpty))
+            'fa_attendance_sheet_v3': true,
         },
       );
       await _upsertSlice(
@@ -365,11 +395,12 @@ class HourglassRepository {
     String rawJson, {
     bool replace = false,
   }) async {
-    final incoming = HourglassPortService.parseBackupJson(rawJson);
     final current = await loadWorkspace();
-    var next = replace || current.isEmpty
-        ? incoming
-        : HourglassPortService.mergeWorkspaces(current, incoming);
+    var next = HourglassPortService.applyJsonImport(
+      current,
+      rawJson,
+      replace: replace,
+    );
     final isTicunaCong =
         next.congregation.number == 154484 &&
         !next.congregation.name.toLowerCase().contains('teste');
@@ -394,7 +425,7 @@ class HourglassRepository {
         );
       }
     }
-    if (incoming.attendance.any((a) => a.channels.hasAnyData)) {
+    if (next.attendance.any((a) => a.channels.hasAnyData)) {
       next = next.copyWith(attendanceSheetSeeded: true);
     }
     await saveWorkspace(
@@ -421,6 +452,7 @@ class HourglassRepository {
         'userPrivileges': next.userPrivileges,
         'lastImportedAt': next.lastImportedAt?.toUtc().toIso8601String(),
         'lastExportedAt': next.lastExportedAt?.toUtc().toIso8601String(),
+        if (!next.rules.isDefault) 'rules': next.rules.toJson(),
         if (next.cityCensusSepOctSeeded) 'fa_city_census_sep_oct_2026_v1': true,
       },
     );
@@ -1538,6 +1570,8 @@ class HourglassRepository {
         'userPrivileges': ws.userPrivileges,
         'lastImportedAt': ws.lastImportedAt?.toUtc().toIso8601String(),
         'lastExportedAt': ws.lastExportedAt?.toUtc().toIso8601String(),
+        if (!ws.rules.isDefault) 'rules': ws.rules.toJson(),
+        if (ws.cityCensusSepOctSeeded) 'fa_city_census_sep_oct_2026_v1': true,
       },
     );
     return target;
@@ -1555,6 +1589,7 @@ class HourglassRepository {
       'userPrivileges': ws.userPrivileges,
       'lastImportedAt': ws.lastImportedAt?.toUtc().toIso8601String(),
       'lastExportedAt': ws.lastExportedAt?.toUtc().toIso8601String(),
+      if (!ws.rules.isDefault) 'rules': ws.rules.toJson(),
       if (ws.cityCensusSepOctSeeded) 'fa_city_census_sep_oct_2026_v1': true,
     },
   );
@@ -1681,6 +1716,9 @@ class HourglassRepository {
         'reports': ws.reports.map((r) => r.toJson()).toList(),
         'monthlyTotals': ws.monthlyTotals.map((m) => m.toJson()).toList(),
         if (keepStamp) 'fa_attendance_sheet_v2': true,
+        if (keepStamp ||
+            (ws.congregation.number == 154484 && ws.attendance.isNotEmpty))
+          'fa_attendance_sheet_v3': true,
       },
     );
   }

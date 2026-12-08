@@ -4,11 +4,11 @@ import 'hourglass_publications.dart';
 /// cobrindo os 12 meses de Dezembro/2025 até Novembro/2026.
 ///
 /// Regras garantidas pelos dados:
-/// - Todas as chegadas informadas de Dez/2025 a Nov/2026 são registradas exatamente nos seus meses;
+/// - Fechamento de Dezembro/2025 alinhado ao Relatório Movimento Mensal de Publicações (Dez/2025);
+/// - Todas as chegadas informadas de Jan/2026 a Nov/2026 são registradas nos seus meses;
 /// - Todos os saldos de Setembro/2026 batem exatamente com o S-28 de Setembro/2026;
 /// - Todos os saldos de Novembro/2026 batem exatamente com o Relatório de Inventário de Novembro/2026;
-/// - As chegadas de Nov/2026 (T-dth, T-fam, T-sfr) formam o total de 200 un. do mês (não são somadas a saldo prévio);
-/// - Saídas mensais diluídas com variação sazonal (campanhas, viagens, férias) e ajustes explícitos de recontagem física quando houve divergência entre o S-28 de Set/26 e a contagem de Nov/26.
+/// - Saídas mensais diluídas com variação sazonal e ajustes explícitos de recontagem física preservados fora da média mensal.
 class HourglassPublicationsSeed {
   static const List<String> seedMonthKeys = [
     '2025-12',
@@ -91,6 +91,17 @@ class HourglassPublicationsSeed {
       ),
 
       // Brochuras e livretos
+      HourglassPublicationItem(
+        id: 'pub_fg',
+        code: 'fg',
+        orderCode: 'fg-TCN',
+        language: 'Ticuna',
+        reportName: '(fg) Boas Notícias de Deus para Você!',
+        fullName: 'Boas Notícias de Deus para Você!',
+        categoryId: 'brochures',
+        includeInS28: true,
+        sortOrder: 0,
+      ),
       HourglassPublicationItem(
         id: 'pub_hf',
         code: 'hf',
@@ -254,11 +265,12 @@ class HourglassPublicationsSeed {
         orderCode: 'Outros',
         language: 'Ticuna',
         reportName: 'Outros folhetos',
-        fullName: 'Outros folhetos em estoque',
+        fullName: 'Outros folhetos em estoque (T-30 a T-37)',
         categoryId: 'tracts',
         isOutros: true,
         includeInS28: true,
         sortOrder: 90,
+        notes: 'Base Dez/2025 JW Hub (13.768 un.): T-30 (1200), T-31 (1400), T-32 (2600), T-33 (1500), T-34 (1200), T-35 (1225), T-36 (2143), T-37 (2500).',
       ),
 
       // Revistas para o público
@@ -383,6 +395,10 @@ class HourglassPublicationsSeed {
       required int septClosing,
       required List<int> decToSeptOutflows,
       List<int> decToSeptArrivals = const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      int? decClosing,
+      int janAdjustment = 0,
+      int febAdjustment = 0,
+      int mayAdjustment = 0,
       int septAdjustment = 0,
       int? novClosing,
       int octOut = 0,
@@ -395,7 +411,11 @@ class HourglassPublicationsSeed {
       assert(decToSeptArrivals.length == 10);
       final sumArr = decToSeptArrivals.fold<int>(0, (s, v) => s + v);
       final sumOut = decToSeptOutflows.fold<int>(0, (s, v) => s + v);
-      var running = septClosing + sumOut - sumArr - septAdjustment;
+      final totalAdj =
+          janAdjustment + febAdjustment + mayAdjustment + septAdjustment;
+      var running = decClosing != null
+          ? (decClosing + decToSeptOutflows[0] - decToSeptArrivals[0])
+          : (septClosing + sumOut - sumArr - totalAdj);
       assert(running >= 0, 'Negative initial opening for $pubId: $running');
 
       for (var i = 0; i < 10; i++) {
@@ -403,7 +423,11 @@ class HourglassPublicationsSeed {
         final opening = running;
         final arr = decToSeptArrivals[i];
         final out = decToSeptOutflows[i];
-        final adj = i == 9 ? septAdjustment : 0;
+        final adj =
+            (i == 1 ? janAdjustment : 0) +
+            (i == 2 ? febAdjustment : 0) +
+            (i == 5 ? mayAdjustment : 0) +
+            (i == 9 ? septAdjustment : 0);
         final closing = opening + arr - out + adj;
         assert(closing >= 0, 'Negative closing in $mk for $pubId: $closing');
         linesByMonth[mk]![pubId] = HourglassPublicationMonthlyLine(
@@ -413,12 +437,14 @@ class HourglassPublicationsSeed {
           closingStock: closing,
           recountAdjustment: adj != 0 ? adj : null,
           outgoingOverride: out,
-          isSimulated: true,
-          note: (i == 8 && augNote != null)
-              ? augNote
-              : (adj != 0
-                    ? 'Ajuste de contagem de Set/2026 (${adj > 0 ? '+' : ''}$adj un.) preservado fora da média mensal.'
-                    : null),
+          isSimulated: i != 0 || decClosing == null,
+          note: (i == 0 && decClosing != null)
+              ? 'Contagem oficial do Movimento Mensal JW Hub (Dezembro/2025).'
+              : ((i == 8 && augNote != null)
+                    ? augNote
+                    : (adj != 0
+                          ? 'Ajuste físico de inventário em $mk (${adj > 0 ? '+' : ''}$adj un.) preservado fora da média mensal.'
+                          : null)),
         );
         running = closing;
       }
@@ -461,8 +487,8 @@ class HourglassPublicationsSeed {
     addSeries(
       pubId: 'pub_bibles_outros',
       septClosing: 2,
-      decToSeptArrivals: [10, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      decToSeptOutflows: [2, 1, 1, 1, 2, 1, 1, 1, 1, 1],
+      decToSeptArrivals: [0, 10, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptOutflows: [1, 1, 1, 1, 2, 1, 1, 1, 1, 1],
       novClosing: 1,
       octOut: 1,
       novOut: 0,
@@ -472,7 +498,7 @@ class HourglassPublicationsSeed {
     addSeries(
       pubId: 'pub_lfb',
       septClosing: 42,
-      decToSeptArrivals: [40, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptArrivals: [0, 40, 0, 0, 0, 0, 0, 0, 0, 0],
       decToSeptOutflows: [5, 2, 3, 4, 2, 3, 2, 2, 2, 2],
       novClosing: 52,
       octOut: 2,
@@ -480,18 +506,54 @@ class HourglassPublicationsSeed {
     );
     addSeries(
       pubId: 'pub_lff',
+      decClosing: 54,
       septClosing: 40,
-      decToSeptOutflows: [3, 2, 2, 3, 2, 3, 2, 4, 3, 3],
+      decToSeptOutflows: [3, 2, 1, 2, 1, 2, 1, 1, 2, 2],
       novClosing: 20,
       octOut: 11,
       novOut: 9,
     );
 
     // Brochuras e livretos
+    // (fg) presente no inventário de Dez/2025 (5 un.) e zerado ao longo do início de 2026
+    linesByMonth['2025-12']!['pub_fg'] = const HourglassPublicationMonthlyLine(
+      publicationId: 'pub_fg',
+      openingStock: 7,
+      received: 0,
+      closingStock: 5,
+      outgoingOverride: 2,
+      isSimulated: false,
+      note: 'Contagem oficial do Movimento Mensal JW Hub (Dezembro/2025).',
+    );
+    linesByMonth['2026-01']!['pub_fg'] = const HourglassPublicationMonthlyLine(
+      publicationId: 'pub_fg',
+      closingStock: 3,
+      outgoingOverride: 2,
+      isSimulated: true,
+    );
+    linesByMonth['2026-02']!['pub_fg'] = const HourglassPublicationMonthlyLine(
+      publicationId: 'pub_fg',
+      closingStock: 2,
+      outgoingOverride: 1,
+      isSimulated: true,
+    );
+    linesByMonth['2026-03']!['pub_fg'] = const HourglassPublicationMonthlyLine(
+      publicationId: 'pub_fg',
+      closingStock: 1,
+      outgoingOverride: 1,
+      isSimulated: true,
+    );
+    linesByMonth['2026-04']!['pub_fg'] = const HourglassPublicationMonthlyLine(
+      publicationId: 'pub_fg',
+      closingStock: 0,
+      outgoingOverride: 1,
+      isSimulated: true,
+    );
+
     addSeries(
       pubId: 'pub_hf',
       septClosing: 252,
-      decToSeptArrivals: [84, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptArrivals: [0, 84, 0, 0, 0, 0, 0, 0, 0, 0],
       decToSeptOutflows: [14, 9, 11, 16, 12, 8, 10, 12, 9, 8],
       novClosing: 263,
       octOut: 9,
@@ -499,18 +561,20 @@ class HourglassPublicationsSeed {
     );
     addSeries(
       pubId: 'pub_ld',
+      decClosing: 19,
       septClosing: 59,
-      decToSeptArrivals: [68, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      decToSeptOutflows: [10, 6, 7, 9, 8, 6, 8, 7, 6, 6],
+      decToSeptArrivals: [0, 68, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptOutflows: [6, 3, 3, 4, 3, 3, 3, 3, 3, 3],
       novClosing: 46,
       octOut: 7,
       novOut: 6,
     );
     addSeries(
       pubId: 'pub_lffi',
+      decClosing: 96,
       septClosing: 1854,
-      decToSeptArrivals: [1190, 0, 0, 0, 1100, 0, 0, 0, 100, 0],
-      decToSeptOutflows: [140, 88, 76, 115, 132, 92, 85, 96, 82, 80],
+      decToSeptArrivals: [0, 1190, 0, 0, 1100, 0, 0, 0, 100, 0],
+      decToSeptOutflows: [72, 70, 68, 74, 72, 70, 68, 72, 70, 68],
       novClosing: 1766,
       octOut: 46,
       novOut: 42,
@@ -519,7 +583,7 @@ class HourglassPublicationsSeed {
     addSeries(
       pubId: 'pub_ll',
       septClosing: 122,
-      decToSeptArrivals: [136, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptArrivals: [0, 136, 0, 0, 0, 0, 0, 0, 0, 0],
       decToSeptOutflows: [18, 11, 14, 19, 15, 12, 13, 16, 12, 11],
       novClosing: 454,
       octOut: 12,
@@ -527,9 +591,10 @@ class HourglassPublicationsSeed {
     );
     addSeries(
       pubId: 'pub_lmd',
+      decClosing: 10,
       septClosing: 8,
-      decToSeptArrivals: [5, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      decToSeptOutflows: [2, 1, 1, 2, 1, 1, 1, 1, 1, 1],
+      decToSeptArrivals: [0, 5, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptOutflows: [2, 1, 1, 1, 1, 1, 0, 1, 0, 1],
       novClosing: 12,
       octOut: 1,
       novOut: 1,
@@ -555,7 +620,7 @@ class HourglassPublicationsSeed {
     addSeries(
       pubId: 'pub_jwcd1',
       septClosing: 418,
-      decToSeptArrivals: [500, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptArrivals: [0, 500, 0, 0, 0, 0, 0, 0, 0, 0],
       decToSeptOutflows: [38, 22, 26, 41, 30, 24, 28, 34, 25, 29],
       novClosing: 350,
       octOut: 36,
@@ -564,7 +629,7 @@ class HourglassPublicationsSeed {
     addSeries(
       pubId: 'pub_jwcd4',
       septClosing: 440,
-      decToSeptArrivals: [500, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptArrivals: [0, 500, 0, 0, 0, 0, 0, 0, 0, 0],
       decToSeptOutflows: [14, 6, 8, 12, 9, 6, 5, 8, 6, 6],
       novClosing: 440,
       octOut: 0,
@@ -572,26 +637,31 @@ class HourglassPublicationsSeed {
     );
     addSeries(
       pubId: 'pub_jwcd9',
+      decClosing: 0,
       septClosing: 440,
-      decToSeptArrivals: [500, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      decToSeptOutflows: [32, 18, 22, 34, 26, 20, 24, 30, 21, 23],
+      decToSeptArrivals: [0, 500, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptOutflows: [8, 8, 7, 8, 7, 6, 6, 7, 6, 5],
       novClosing: 700,
       octOut: 24,
       novOut: 22,
     );
-    // Presente até Setembro/2026 no S-28; descontinuado no envio de Novembro
+    // Presente em Dez/25 (487) e até Setembro/2026 no S-28; descontinuado no envio de Novembro
     addSeries(
       pubId: 'pub_jwcd10',
+      decClosing: 487,
       septClosing: 880,
-      decToSeptOutflows: [26, 15, 18, 28, 22, 16, 19, 25, 18, 20],
+      janAdjustment: 500,
+      decToSeptOutflows: [26, 12, 11, 14, 12, 11, 11, 13, 12, 11],
     );
 
     // Folhetos
     addSeries(
       pubId: 'pub_inv',
+      decClosing: 278,
       septClosing: 1460,
-      decToSeptArrivals: [500, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      decToSeptOutflows: [140, 82, 95, 260, 120, 74, 88, 115, 90, 96],
+      decToSeptArrivals: [0, 500, 0, 0, 0, 0, 0, 0, 0, 0],
+      febAdjustment: 1702,
+      decToSeptOutflows: [95, 82, 95, 260, 120, 74, 88, 115, 90, 96],
       novClosing: 1700,
       octOut: 95,
       novOut: 105,
@@ -610,7 +680,9 @@ class HourglassPublicationsSeed {
     }
     addSeries(
       pubId: 'pub_tracts_outros',
+      decClosing: 13768,
       septClosing: 17120,
+      mayAdjustment: 5852,
       decToSeptOutflows: [320, 210, 240, 390, 280, 225, 260, 340, 270, 285],
       novClosing: 16475,
       octOut: 335,
@@ -620,18 +692,21 @@ class HourglassPublicationsSeed {
     // Revistas para o público
     addSeries(
       pubId: 'pub_g18_2',
+      decClosing: 632,
       septClosing: 1250,
       decToSeptArrivals: [0, 0, 0, 0, 800, 0, 0, 0, 0, 0],
-      decToSeptOutflows: [52, 34, 38, 64, 58, 42, 46, 56, 40, 44],
+      decToSeptOutflows: [24, 18, 20, 24, 22, 18, 20, 22, 18, 20],
       novClosing: 1350,
       octOut: 42,
       novOut: 38,
     );
     addSeries(
       pubId: 'pub_g18_3',
+      decClosing: 0,
       septClosing: 800,
-      decToSeptArrivals: [800, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      decToSeptOutflows: [46, 28, 32, 54, 42, 36, 39, 48, 34, 37],
+      decToSeptArrivals: [0, 800, 0, 0, 0, 0, 0, 0, 0, 0],
+      febAdjustment: 120,
+      decToSeptOutflows: [20, 12, 14, 16, 14, 12, 14, 12, 14, 12],
       novClosing: 700,
       octOut: 52,
       novOut: 48,
@@ -644,7 +719,7 @@ class HourglassPublicationsSeed {
     addSeries(
       pubId: 'pub_g22_1',
       septClosing: 590,
-      decToSeptArrivals: [800, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptArrivals: [0, 800, 0, 0, 0, 0, 0, 0, 0, 0],
       decToSeptOutflows: [42, 26, 30, 48, 36, 29, 33, 44, 31, 34],
       novClosing: 968,
       octOut: 34,
@@ -661,7 +736,7 @@ class HourglassPublicationsSeed {
     addSeries(
       pubId: 'pub_wp19_1',
       septClosing: 828,
-      decToSeptArrivals: [800, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptArrivals: [0, 800, 0, 0, 0, 0, 0, 0, 0, 0],
       decToSeptOutflows: [28, 18, 22, 36, 26, 20, 24, 30, 22, 24],
       novClosing: 800,
       octOut: 15,
@@ -669,8 +744,10 @@ class HourglassPublicationsSeed {
     );
     addSeries(
       pubId: 'pub_wp19_2',
+      decClosing: 566,
       septClosing: 1138,
       decToSeptArrivals: [0, 0, 400, 0, 0, 0, 0, 0, 0, 0],
+      febAdjustment: 660,
       decToSeptOutflows: [64, 42, 48, 74, 58, 46, 52, 66, 49, 53],
       novClosing: 866,
       octOut: 142,
@@ -678,20 +755,20 @@ class HourglassPublicationsSeed {
     );
     addSeries(
       pubId: 'pub_wp20_2',
+      decClosing: 4022,
       septClosing: 3043,
-      decToSeptOutflows: [44, 30, 34, 50, 38, 33, 41, 46, 36, 39],
+      decToSeptOutflows: [115, 98, 104, 128, 110, 96, 108, 122, 104, 109],
       novClosing: 2952,
       octOut: 49,
       novOut: 42,
     );
     addSeries(
       pubId: 'pub_wp21_1',
+      decClosing: 54,
       septClosing: 86,
-      decToSeptArrivals: [800, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      // Ritmo realístico compatível com wp21.2/wp19.1 (~18/mês); caixa fechada (+866)
-      // não contabilizada em Set/26 foi reencontrada na contagem física de Nov/26 (916).
-      decToSeptOutflows: [24, 16, 18, 26, 20, 16, 17, 21, 16, 18],
-      septAdjustment: -866,
+      decToSeptArrivals: [0, 800, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptOutflows: [20, 16, 18, 26, 20, 16, 17, 21, 16, 18],
+      septAdjustment: -600,
       novClosing: 916,
       octOut: 18,
       novOut: 18,
@@ -699,7 +776,7 @@ class HourglassPublicationsSeed {
     addSeries(
       pubId: 'pub_wp21_2',
       septClosing: 844,
-      decToSeptArrivals: [800, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      decToSeptArrivals: [0, 800, 0, 0, 0, 0, 0, 0, 0, 0],
       decToSeptOutflows: [32, 20, 24, 38, 28, 22, 26, 34, 24, 26],
       novClosing: 836,
       octOut: 4,
@@ -718,20 +795,23 @@ class HourglassPublicationsSeed {
     final reports = <HourglassPublicationMonthReport>[];
     for (var i = 0; i < seedMonthKeys.length; i++) {
       final mk = seedMonthKeys[i];
+      final isRealDec = mk == '2025-12';
       final isFinalNov = mk == '2026-11';
       final isUncountedOct = mk == '2026-10';
       reports.add(
         HourglassPublicationMonthReport(
           month: mk,
           isCounted: !isUncountedOct,
-          isSimulated: !isFinalNov,
+          isSimulated: !isFinalNov && !isRealDec,
           studyWatchtowerRequested: 0,
           workbookRequested: 0,
           notes: isUncountedOct
               ? 'Outubro/2026 não teve contagem enviada; saídas diluídas com base no histórico anual.'
-              : (isFinalNov
-                    ? 'Contagem oficial do Relatório de Inventário de Novembro/2026 + chegadas (T-dth, T-fam, T-sfr).'
-                    : 'Série histórica diluída a partir das chegadas de 12 meses e saldos reais de Set/26 e Nov/26.'),
+              : (isRealDec
+                    ? 'Contagem oficial do Movimento Mensal JW Hub de Dezembro/2025.'
+                    : (isFinalNov
+                          ? 'Contagem oficial do Relatório de Inventário de Novembro/2026 + chegadas (T-dth, T-fam, T-sfr).'
+                          : 'Série histórica diluída a partir do inventário de Dez/25, chegadas de 2026 e saldos reais de Set/26 e Nov/26.')),
           linesByPubId: linesByMonth[mk] ?? const {},
         ),
       );
@@ -744,6 +824,63 @@ class HourglassPublicationsSeed {
       thumbnailsBase64: existingThumbnails,
       initialized: true,
       s28OutrosUpgraded: true,
+      dec2025Reconciled: true,
+    );
+  }
+
+  /// Atualiza de forma não destrutiva bases já salvas com o inventário oficial de Dezembro/2025
+  /// (sem alterar Set/2026, Out/2026, Nov/2026 nem meses editados manualmente após Nov/2026).
+  static HourglassPublicationsState reconcileDec2025IfNeeded(
+    HourglassPublicationsState current,
+  ) {
+    if (!current.initialized || current.dec2025Reconciled) return current;
+    final ref = createTicunaInitialState();
+    final refItemsById = {for (final i in ref.items) i.id: i};
+    final existingIds = {for (final i in current.items) i.id};
+    final nextItems = List<HourglassPublicationItem>.from(current.items);
+    if (!existingIds.contains('pub_fg') && refItemsById.containsKey('pub_fg')) {
+      nextItems.add(refItemsById['pub_fg']!);
+    }
+    if (refItemsById['pub_tracts_outros'] != null) {
+      final idx = nextItems.indexWhere((i) => i.id == 'pub_tracts_outros');
+      if (idx >= 0 && (nextItems[idx].notes ?? '').trim().isEmpty) {
+        nextItems[idx] = nextItems[idx].copyWith(
+          notes: refItemsById['pub_tracts_outros']!.notes,
+        );
+      }
+    }
+
+    final refMonthsByKey = {for (final m in ref.months) m.month: m};
+    final curMonthsByKey = {for (final m in current.months) m.month: m};
+    final nextMonthsMap = <String, HourglassPublicationMonthReport>{
+      for (final m in current.months) m.month: m,
+    };
+
+    for (final mk in const [
+      '2025-12',
+      '2026-01',
+      '2026-02',
+      '2026-03',
+      '2026-04',
+      '2026-05',
+      '2026-06',
+      '2026-07',
+      '2026-08',
+    ]) {
+      final refM = refMonthsByKey[mk];
+      if (refM == null) continue;
+      final curM = curMonthsByKey[mk];
+      if (mk == '2025-12' || curM == null || curM.isSimulated) {
+        nextMonthsMap[mk] = refM;
+      }
+    }
+
+    final nextMonths = nextMonthsMap.values.toList()
+      ..sort((a, b) => a.month.compareTo(b.month));
+    return current.copyWith(
+      items: nextItems,
+      months: nextMonths,
+      dec2025Reconciled: true,
     );
   }
 }

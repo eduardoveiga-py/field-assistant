@@ -815,6 +815,82 @@ void main() {
       expect((metaMap['fsGroups'] as List).length, 2);
       expect((metaMap['addresses'] as List).length, 2);
       expect(metaMap['fa_city_census_sep_oct_2026_v1'], isTrue);
+
+      final metaRulesRes = HourglassSyncMerger.mergeRecords(
+        entityId: HourglassRepository.sliceMetaId,
+        localData: {
+          'content': jsonEncode({
+            'rules': {
+              'scReportTitle':
+                  'RELATÓRIO VISITA DO SUPERINTENDENTE DE CIRCUITO',
+              'whatsappStartMonth': '2026-06',
+            },
+          }),
+          'updatedAt': tLocal.toIso8601String(),
+        },
+        remoteData: {
+          'content': jsonEncode({'congregationName': 'Ticuna Remoto'}),
+          'updatedAt': tRemote.toIso8601String(),
+        },
+      );
+      final metaRulesMap =
+          jsonDecode(metaRulesRes['content'] as String) as Map<String, dynamic>;
+      expect(
+        (metaRulesMap['rules'] as Map)['scReportTitle'],
+        'RELATÓRIO VISITA DO SUPERINTENDENTE DE CIRCUITO',
+      );
+
+      final statsV3Res = HourglassSyncMerger.mergeRecords(
+        entityId: HourglassRepository.sliceStatsId,
+        localData: {
+          'content': jsonEncode({'fa_attendance_sheet_v3': true}),
+          'updatedAt': tLocal.toIso8601String(),
+        },
+        remoteData: {
+          'content': jsonEncode({'fa_attendance_sheet_v2': true}),
+          'updatedAt': tRemote.toIso8601String(),
+        },
+      );
+      final statsV3Map =
+          jsonDecode(statsV3Res['content'] as String) as Map<String, dynamic>;
+      expect(statsV3Map['fa_attendance_sheet_v3'], isTrue);
+
+      final pubDec25 = HourglassSyncMerger.mergeRecords(
+        entityId: HourglassRepository.slicePublicationsId,
+        localData: {
+          'content': jsonEncode({
+            'initialized': true,
+            'fa_dec2025_inventory_v1': true,
+            'months': [
+              {
+                'month': '2025-12',
+                'lines': [
+                  {'publicationId': 'pub_lff', 'closingStock': 54},
+                  {'publicationId': 'pub_fg', 'closingStock': 5},
+                ],
+              },
+            ],
+          }),
+          'updatedAt': tLocal.toIso8601String(),
+        },
+        remoteData: {
+          'content': jsonEncode({
+            'initialized': true,
+            'months': [
+              {
+                'month': '2026-11',
+                'lines': [
+                  {'publicationId': 'pub_lff', 'closingStock': 77},
+                ],
+              },
+            ],
+          }),
+          'updatedAt': tRemote.toIso8601String(),
+        },
+      );
+      final pubDec25Map =
+          jsonDecode(pubDec25['content'] as String) as Map<String, dynamic>;
+      expect(pubDec25Map['fa_dec2025_inventory_v1'], isTrue);
     });
   });
 }

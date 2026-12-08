@@ -382,33 +382,58 @@ void main() {
   );
 
   group('Publicações (Base 12 meses Ticuna, Estoque, S-28 Idêntico JW Hub & Miniaturas)', () {
-    test('Base inicial Ticuna Dez/25–Nov/26 bate 100% Set/26 (S-28) e Nov/26 (Inventário) e chegadas', () async {
+    test('Base inicial Ticuna Dez/25–Nov/26 bate 100% Dez/25 (JW Hub), Set/26 (S-28), Nov/26 (Inventário) e chegadas', () async {
       final seeded = HourglassPublicationsSeed.createTicunaInitialState();
 
       expect(seeded.availableMonthKeys.length, 12);
       expect(seeded.availableMonthKeys.first, '2025-12');
       expect(seeded.availableMonthKeys.last, '2026-11');
 
-      // 1. Chegadas de Dezembro/2025
+      // 1. Fechamento exato do Inventário de Dezembro/2025 (Movimento Mensal JW Hub)
       final dec = seeded.monthReportFor('2025-12')!;
-      expect(dec.linesByPubId['pub_lmd']!.received, 5);
-      expect(dec.linesByPubId['pub_lfb']!.received, 40);
-      expect(dec.linesByPubId['pub_wp19_1']!.received, 800);
-      expect(dec.linesByPubId['pub_wp21_1']!.received, 800);
-      expect(dec.linesByPubId['pub_wp21_2']!.received, 800);
-      expect(dec.linesByPubId['pub_bibles_outros']!.received, 10);
-      expect(dec.linesByPubId['pub_jwcd9']!.received, 500);
-      expect(dec.linesByPubId['pub_jwcd4']!.received, 500);
-      expect(dec.linesByPubId['pub_jwcd1']!.received, 500);
-      expect(dec.linesByPubId['pub_inv']!.received, 500);
-      expect(dec.linesByPubId['pub_g18_3']!.received, 800);
-      expect(dec.linesByPubId['pub_g22_1']!.received, 800);
-      expect(dec.linesByPubId['pub_ld']!.received, 68);
-      expect(dec.linesByPubId['pub_ll']!.received, 136);
-      expect(dec.linesByPubId['pub_lffi']!.received, 1190);
-      expect(dec.linesByPubId['pub_hf']!.received, 84);
+      final expectedDec = <String, int>{
+        'pub_lff': 54,
+        'pub_fg': 5,
+        'pub_ld': 19,
+        'pub_lffi': 96,
+        'pub_lmd': 10,
+        'pub_jwcd9': 0,
+        'pub_jwcd10': 487,
+        'pub_inv': 278,
+        'pub_tracts_outros': 13768,
+        'pub_g18_2': 632,
+        'pub_g18_3': 0,
+        'pub_wp19_2': 566,
+        'pub_wp20_2': 4022,
+        'pub_wp21_1': 54,
+      };
+      expectedDec.forEach((id, qty) {
+        expect(
+          dec.linesByPubId[id]?.closingStock,
+          qty,
+          reason: 'Dez/25 divergente para $id',
+        );
+      });
 
-      // 2. Chegadas Fev, Abr, Jun, Nov 2026
+      // 2. Chegadas registradas a partir de Jan/2026 + Fev, Abr, Jun, Ago, Nov 2026
+      final jan = seeded.monthReportFor('2026-01')!;
+      expect(jan.linesByPubId['pub_lmd']!.received, 5);
+      expect(jan.linesByPubId['pub_lfb']!.received, 40);
+      expect(jan.linesByPubId['pub_wp19_1']!.received, 800);
+      expect(jan.linesByPubId['pub_wp21_1']!.received, 800);
+      expect(jan.linesByPubId['pub_wp21_2']!.received, 800);
+      expect(jan.linesByPubId['pub_bibles_outros']!.received, 10);
+      expect(jan.linesByPubId['pub_jwcd9']!.received, 500);
+      expect(jan.linesByPubId['pub_jwcd4']!.received, 500);
+      expect(jan.linesByPubId['pub_jwcd1']!.received, 500);
+      expect(jan.linesByPubId['pub_inv']!.received, 500);
+      expect(jan.linesByPubId['pub_g18_3']!.received, 800);
+      expect(jan.linesByPubId['pub_g22_1']!.received, 800);
+      expect(jan.linesByPubId['pub_ld']!.received, 68);
+      expect(jan.linesByPubId['pub_ll']!.received, 136);
+      expect(jan.linesByPubId['pub_lffi']!.received, 1190);
+      expect(jan.linesByPubId['pub_hf']!.received, 84);
+
       expect(
         seeded.monthReportFor('2026-02')!.linesByPubId['pub_wp19_2']!.received,
         400,
@@ -1618,7 +1643,7 @@ void main() {
 
         expect(find.text('Central de Miniaturas & Capas'), findsOneWidget);
         expect(find.text('Enviar Foto do Logo'), findsOneWidget);
-        expect(find.textContaining('de 28 com capa própria'), findsWidgets);
+        expect(find.textContaining('de 29 com capa própria'), findsWidgets);
         expect(tester.takeException(), isNull);
 
         final thumbsList = find.byKey(const ValueKey('pub_thumbs_list'));
@@ -1870,6 +1895,405 @@ void main() {
           scrollable: downScrollable,
         );
         expect(find.text('B02'), findsWidgets);
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 100));
+      },
+    );
+
+    test('Auditoria SC Report vs S-88, WhatsApp >=2026-06 com maioria nativa, Inventário Dec/2025, Patch/Rules JSON e Sugestão Espacial', () async {
+      // 1. Reconciliação de canais: antes de 2026-06 sem WhatsApp; >= 2026-06 Zoom & WA maioria nativa; totais S-88 intactos.
+      final apr = HourglassAttendanceRow.fromWeeklyCounts(
+        month: '2026-04',
+        midweekWeeks: [24, 26, 22, 25, null],
+        weekendWeeks: [30, 32, 28, 34, null],
+        channels: HourglassAttendanceChannels.fromWeekly(
+          mwNativosWeeks: [12, 14, 10, 12, null],
+          weNativosWeeks: [14, 16, 12, 16, null],
+          mwHallTotalWeeks: [10, 10, 8, 10, null],
+          mwHallNativosWeeks: [4, 4, 2, 4, null],
+          mwZoomTotalWeeks: [10, 12, 10, 10, null],
+          mwZoomNativosWeeks: [4, 6, 4, 4, null],
+          mwWhatsappTotalWeeks: [4, 4, 4, 5, null],
+          mwWhatsappNativosWeeks: [4, 4, 4, 4, null],
+          weHallTotalWeeks: [12, 12, 10, 14, null],
+          weHallNativosWeeks: [6, 6, 4, 6, null],
+          weZoomTotalWeeks: [12, 14, 12, 14, null],
+          weZoomNativosWeeks: [5, 7, 5, 7, null],
+          weWhatsappTotalWeeks: [6, 6, 6, 6, null],
+          weWhatsappNativosWeeks: [3, 3, 3, 3, null],
+        ),
+      );
+      final jun = HourglassAttendanceRow.fromWeeklyCounts(
+        month: '2026-06',
+        midweekWeeks: [39, 36, 40, 41, null],
+        weekendWeeks: [67, 52, 44, 41, null],
+        channels: HourglassAttendanceChannels.fromWeekly(
+          mwNativosWeeks: [12, 12, 12, 11, null],
+          weNativosWeeks: [28, 14, 14, 12, null],
+          mwHallTotalWeeks: [18, 14, 16, 17, null],
+          mwHallNativosWeeks: [5, 4, 4, 4, null],
+          mwZoomTotalWeeks: [13, 14, 16, 14, null],
+          mwZoomNativosWeeks: [5, 6, 6, 5, null],
+          mwWhatsappTotalWeeks: [8, 8, 8, 10, null],
+          mwWhatsappNativosWeeks: [2, 2, 2, 2, null],
+          weHallTotalWeeks: [26, 22, 18, 17, null],
+          weHallNativosWeeks: [6, 4, 4, 4, null],
+          weZoomTotalWeeks: [20, 18, 14, 12, null],
+          weZoomNativosWeeks: [19, 8, 7, 5, null],
+          weWhatsappTotalWeeks: [21, 12, 12, 12, null],
+          weWhatsappNativosWeeks: [3, 2, 3, 3, null],
+        ),
+      );
+
+      final reconciled =
+          HourglassAttendanceSheetParser.reconcileChannelMajorityAndPreJuneWhatsapp(
+            [apr, jun],
+          );
+      final aprRec = reconciled.firstWhere((r) => r.month == '2026-04');
+      final junRec = reconciled.firstWhere((r) => r.month == '2026-06');
+
+      // Pre-June WhatsApp zerado/removido (consolidado no Zoom) & S-88 intacto
+      expect(aprRec.mwWeeks, apr.mwWeeks);
+      expect(aprRec.weWeeks, apr.weWeeks);
+      expect(aprRec.resolvedWeWhatsappTotalAvg, isNull);
+      expect(aprRec.resolvedMwWhatsappTotalAvg, isNull);
+      expect(aprRec.resolvedWeZoomTotalAvg, closeTo(19.0, 0.01));
+      expect(aprRec.resolvedWeekendNativesAvg, closeTo(14.5, 0.01));
+
+      // Zoom & WA pós-junho mantêm maioria nativa e somas idênticas ao S-88/Nativos
+      for (var i = 0; i < 4; i++) {
+        final zTot = junRec.channels.weZoomTotalWeeks[i]!;
+        final zNat = junRec.channels.weZoomNativosWeeks[i]!;
+        final wTot = junRec.channels.weWhatsappTotalWeeks[i]!;
+        final wNat = junRec.channels.weWhatsappNativosWeeks[i]!;
+        expect(zNat * 2, greaterThan(zTot));
+        expect(wNat * 2, greaterThan(wTot));
+        expect(
+          (junRec.channels.weHallNativosWeeks[i] ?? 0) + zNat + wNat,
+          jun.channels.weNativosWeeks[i],
+        );
+      }
+      expect(junRec.weWeeks, jun.weWeeks);
+
+      // 2. Canonical S-88 vs SC Report com base histórica 23.8 / 6 + regras JSON
+      final sheetWithCap =
+          HourglassAttendanceSheetParser.applyDefaultTicunaSheet([jun]);
+      final junDefault = sheetWithCap.firstWhere((r) => r.month == '2026-06');
+      // Garante que 07/06/2026 não sofre truncamento artificial em 12
+      expect(junDefault.resolvedWeekendNativesAvg, greaterThan(12.0));
+
+      final wsBase = HourglassWorkspace(
+        publishers: [
+          for (var i = 1; i <= 18; i++)
+            HourglassPublisher(
+              id: i,
+              firstname: 'Pub',
+              lastname: '$i',
+              pioneerId: i <= 2 ? 1 : null,
+              status: 'Active',
+              tags: i <= 6 ? ['Ticuna'] : ['Brasileiro'],
+            ),
+        ],
+        monthlyTotals: [
+          HourglassMonthlyTotal(
+            month: '2026-06',
+            pub: const HourglassMonthlyTierStat(active: 24, count: 22),
+            reg: const HourglassMonthlyTierStat(active: 2, count: 2),
+            spec: const HourglassMonthlyTierStat(active: 2, count: 2),
+          ),
+          HourglassMonthlyTotal(
+            month: '2026-11',
+            pub: const HourglassMonthlyTierStat(active: 16, count: 15),
+            reg: const HourglassMonthlyTierStat(active: 2, count: 2),
+            spec: const HourglassMonthlyTierStat(active: 2, count: 2),
+          ),
+        ],
+        attendance: [junRec],
+        territories: [
+          HourglassTerritory(
+            id: 1,
+            number: 'C01',
+            locality: 'Centro',
+            tags: ['Cidade'],
+            boundariesJson: HourglassTerritory.encodeMultiPolygonJson([
+              const [
+                GeoPointLatLng(-3.1200, -67.9450),
+                GeoPointLatLng(-3.1200, -67.9400),
+                GeoPointLatLng(-3.1150, -67.9400),
+                GeoPointLatLng(-3.1150, -67.9450),
+              ],
+            ]),
+          ),
+          HourglassTerritory(
+            id: 2,
+            number: 'B01',
+            locality: 'Betânia',
+            tags: ['Betânia'],
+            boundariesJson: HourglassTerritory.encodeMultiPolygonJson([
+              const [
+                GeoPointLatLng(-3.1400, -67.9600),
+                GeoPointLatLng(-3.1400, -67.9550),
+                GeoPointLatLng(-3.1350, -67.9550),
+                GeoPointLatLng(-3.1350, -67.9600),
+              ],
+            ]),
+          ),
+        ],
+      );
+
+      final sc = wsBase.buildCircuitOverseerSummary(
+        startMonthKey: '2026-06',
+        endMonthKey: '2026-11',
+      );
+      expect(sc.activePublishersCount, 18);
+      expect(sc.avgPeriodRosterTotal, 28.0);
+      // Visitantes = Sábado (51) - Base do período (28) = 23 (e não 51 - 18 = 33)
+      expect(sc.estimatedNonPublisherWeekendVisitors, closeTo(23.0, 0.1));
+
+      final pdfBytes =
+          await HourglassPdfService.generateCircuitOverseerVisitPdfBytes(
+            wsBase,
+            startMonthKey: '2026-06',
+            endMonthKey: '2026-11',
+          );
+      expect(pdfBytes.length, greaterThan(2000));
+      expect(
+        wsBase.rules.effectiveScReportTitle,
+        'RELATÓRIO VISITA DO SUPERINTENDENTE DE CIRCUITO',
+      );
+
+      // 3. Inventário Dec/2025 preserva 2026-09 (S-28) e 2026-11 (atual)
+      final seedPreDec25 = HourglassPublicationsState(
+        initialized: true,
+        dec2025Reconciled: false,
+        items: HourglassPublicationsSeed.createTicunaInitialState().items
+            .where((i) => i.id != 'pub_fg')
+            .toList(),
+        months: const [
+          HourglassPublicationMonthReport(
+            month: '2025-12',
+            linesByPubId: {
+              'pub_lff': HourglassPublicationMonthlyLine(
+                publicationId: 'pub_lff',
+                received: 1,
+                closingStock: 10,
+              ),
+            },
+          ),
+          HourglassPublicationMonthReport(
+            month: '2026-09',
+            linesByPubId: {
+              'pub_lff': HourglassPublicationMonthlyLine(
+                publicationId: 'pub_lff',
+                closingStock: 99,
+              ),
+            },
+          ),
+          HourglassPublicationMonthReport(
+            month: '2026-11',
+            linesByPubId: {
+              'pub_lff': HourglassPublicationMonthlyLine(
+                publicationId: 'pub_lff',
+                closingStock: 77,
+              ),
+            },
+          ),
+        ],
+      );
+      final decRec = HourglassPublicationsSeed.reconcileDec2025IfNeeded(
+        seedPreDec25,
+      );
+      expect(decRec.dec2025Reconciled, isTrue);
+      expect(decRec.items.any((i) => i.id == 'pub_fg'), isTrue);
+      final decMonth = decRec.months.firstWhere((m) => m.month == '2025-12');
+      expect(decMonth.linesByPubId['pub_lff']?.closingStock, 54);
+      expect(decMonth.linesByPubId['pub_fg']?.closingStock, 5);
+      expect(decMonth.linesByPubId['pub_ld']?.closingStock, 19);
+      expect(decMonth.linesByPubId['pub_lffi']?.closingStock, 96);
+      expect(decMonth.linesByPubId['pub_lmd']?.closingStock, 10);
+      expect(decMonth.linesByPubId['pub_jwcd9']?.closingStock, 0);
+      expect(decMonth.linesByPubId['pub_jwcd10']?.closingStock, 487);
+      expect(decMonth.linesByPubId['pub_inv']?.closingStock, 278);
+      expect(decMonth.linesByPubId['pub_tracts_outros']?.closingStock, 13768);
+      expect(decMonth.linesByPubId['pub_g18_2']?.closingStock, 632);
+      expect(decMonth.linesByPubId['pub_g18_3']?.closingStock, 0);
+      expect(decMonth.linesByPubId['pub_wp19_2']?.closingStock, 566);
+      expect(decMonth.linesByPubId['pub_wp20_2']?.closingStock, 4022);
+      expect(decMonth.linesByPubId['pub_wp21_1']?.closingStock, 54);
+      expect(
+        decRec.months
+            .firstWhere((m) => m.month == '2026-09')
+            .linesByPubId['pub_lff']
+            ?.closingStock,
+        99,
+      );
+      expect(
+        decRec.months
+            .firstWhere((m) => m.month == '2026-11')
+            .linesByPubId['pub_lff']
+            ?.closingStock,
+        77,
+      );
+
+      // 4. Patch JSON universal + Rules Engine + Sugestão espacial
+      final patched = HourglassPortService.applyJsonImport(
+        wsBase,
+        jsonEncode({
+          'rules': {
+            'scReportTitle': 'RELATÓRIO CUSTOMIZADO DE VISITA',
+            'regularPioneerAnnualQuota': 450,
+            'whatsappStartMonth': '2026-06',
+            'scCustomNotes': 'Nota automática via JSON',
+          },
+          'territoryAddressPatches': [
+            {
+              'line1': 'Rua Nova Centro, 45',
+              'city': 'Santo Antônio do Içá',
+              'lat': -3.1175,
+              'lon': -67.9425,
+            },
+          ],
+        }),
+      );
+      expect(
+        patched.rules.effectiveScReportTitle,
+        'RELATÓRIO CUSTOMIZADO DE VISITA',
+      );
+      expect(patched.rules.regularPioneerAnnualQuota, 450);
+      expect(patched.territoryAddresses.length, 1);
+      expect(patched.territoryAddresses.first.territoryId, 1);
+
+      final matches = patched.recommendTerritoriesForLocation(
+        latitude: -3.1175,
+        longitude: -67.9425,
+      );
+      expect(matches.first.territory.number, 'C01');
+      expect(matches.first.isInsidePolygon, isTrue);
+    });
+
+    testWidgets(
+      'Widget Hub (390x844): Cadastrar Novo Endereço com sugestão por localização e Editor/Exclusão S-13',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = HourglassRepository(db: db);
+        await repo.importBackupJson(
+          jsonEncode({
+            'congregation': {'id': 1, 'number': 154484, 'name': 'Ticuna'},
+            'publishers': [
+              {'id': 10, 'firstname': 'Eduardo', 'lastname': 'Veiga'},
+            ],
+            'territories': [
+              {
+                'id': 1,
+                'number': 'C01',
+                'locality': 'Centro',
+                'tags': ['Cidade'],
+                'boundaries': HourglassTerritory.encodeMultiPolygonJson([
+                  const [
+                    GeoPointLatLng(-3.1200, -67.9450),
+                    GeoPointLatLng(-3.1200, -67.9400),
+                    GeoPointLatLng(-3.1150, -67.9400),
+                    GeoPointLatLng(-3.1150, -67.9450),
+                  ],
+                ]),
+              },
+            ],
+            'territoryRecords': [
+              {
+                'id': 1,
+                'territory_id': 1,
+                'user_id': 10,
+                'start': '2026-10-10',
+                'end': '2026-10-18',
+                'tags': ['Campanha'],
+              },
+            ],
+          }),
+          replace: true,
+        );
+
+        await tester.pumpWidget(_wrapHubScreen(db));
+        await tester.pumpAndSettle();
+
+        final terrTab = find.text('Territórios & S-13');
+        await tester.ensureVisible(terrTab);
+        await tester.tap(terrTab);
+        await tester.pumpAndSettle();
+
+        // 1. Abre Cadastrar Novo Endereço, preenche rua + lat/lon dentro do polígono de C01 e insere na sugestão
+        final addAddrBtn = find.text('End.').first;
+        await tester.ensureVisible(addAddrBtn);
+        await tester.tap(addAddrBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Cadastrar Novo Endereço + Sugestão'), findsOneWidget);
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Rua / Endereço *'),
+          'Av. Getúlio Vargas, 88',
+        );
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Latitude'),
+          '-3.1175',
+        );
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Longitude'),
+          '-67.9425',
+        );
+        await tester.pumpAndSettle();
+
+        final insertSugBtn = find.text('Inserir na sugestão (C01)');
+        expect(insertSugBtn, findsOneWidget);
+        await tester.ensureVisible(insertSugBtn);
+        await tester.tap(insertSugBtn);
+        await tester.pumpAndSettle();
+
+        final afterInsert = await repo.loadWorkspace();
+        expect(
+          afterInsert.territoryAddresses.any(
+            (a) =>
+                a.territoryId == 1 &&
+                a.line1.contains('Av. Getúlio Vargas, 88'),
+          ),
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+
+        // Aguarda eventual SnackBar inferior desaparecer antes de tocar no chip inferior do cartão
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+
+        // 2. Abre Histórico / Editor S-13 e aciona o diálogo de edição + exclusão
+        final s13Chip = find.text('1 S-13 · Editar').first;
+        await tester.ensureVisible(s13Chip);
+        await tester.pumpAndSettle();
+        await tester.tap(s13Chip);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Histórico S-13 · C01'), findsOneWidget);
+        await tester.tap(find.byTooltip('Editar ou excluir este S-13').first);
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Editar Registro S-13'), findsOneWidget);
+        await tester.tap(find.widgetWithText(TextButton, 'Excluir'));
+        await tester.pumpAndSettle();
+        expect(find.text('Excluir registro S-13?'), findsOneWidget);
+        await tester.tap(
+          find.widgetWithText(FilledButton, 'Confirmar Exclusão'),
+        );
+        await tester.pumpAndSettle();
+
+        final afterDelete = await repo.loadWorkspace();
+        expect(afterDelete.territoryRecords, isEmpty);
         expect(tester.takeException(), isNull);
 
         await tester.pumpWidget(const SizedBox());

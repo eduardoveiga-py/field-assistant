@@ -330,6 +330,10 @@ class HourglassSyncMerger {
         remote['fa_s28_include_outros_v1'] == true) {
       base['fa_s28_include_outros_v1'] = true;
     }
+    if (local['fa_dec2025_inventory_v1'] == true ||
+        remote['fa_dec2025_inventory_v1'] == true) {
+      base['fa_dec2025_inventory_v1'] = true;
+    }
     return base;
   }
 
@@ -455,6 +459,9 @@ class HourglassSyncMerger {
       if (local['fa_attendance_sheet_v2'] == true ||
           remote['fa_attendance_sheet_v2'] == true)
         'fa_attendance_sheet_v2': true,
+      if (local['fa_attendance_sheet_v3'] == true ||
+          remote['fa_attendance_sheet_v3'] == true)
+        'fa_attendance_sheet_v3': true,
     };
   }
 

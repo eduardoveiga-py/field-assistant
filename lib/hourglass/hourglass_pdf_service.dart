@@ -797,7 +797,7 @@ class HourglassPdfService {
                           borderRadius: pw.BorderRadius.circular(4),
                         ),
                         child: pw.Text(
-                          'DOSSIÊ VISITA DO SUPERINTENDENTE DE CIRCUITO',
+                          ws.rules.effectiveScReportTitle,
                           style: pw.TextStyle(
                             fontSize: 7.6,
                             fontWeight: pw.FontWeight.bold,
@@ -1174,11 +1174,8 @@ class HourglassPdfService {
                         padding: tblPad,
                       ),
                       _cell(
-                        deltaPctStr(
-                          cmp.avgSpecialHoursCurrent,
-                          cmp.avgSpecialHoursPrevious,
-                        ),
-                        fontSize: 8,
+                        '${deltaPctStr(cmp.avgSpecialHoursCurrent, cmp.avgSpecialHoursPrevious)} h · ${deltaPctStr(cmp.avgSpecialStudiesCurrent, cmp.avgSpecialStudiesPrevious)} est',
+                        fontSize: 7.4,
                         padding: tblPad,
                       ),
                     ],
@@ -1541,9 +1538,9 @@ class HourglassPdfService {
                   children: [
                     _cell('MÉDIA', bold: true, fontSize: 7.5, padding: tblPad),
                     _cell(
-                      '${(sc.recentTotals.fold<int>(0, (s, m) => s + m.grandTotalReportedCount) / s1Count).toStringAsFixed(1)} pub/m',
+                      '${(sc.recentTotals.fold<int>(0, (s, m) => s + m.grandTotalReportedCount) / s1Count).toStringAsFixed(1)} rel. / ${(sc.recentTotals.fold<int>(0, (s, m) => s + (m.grandRosterActiveCount > 0 ? m.grandRosterActiveCount : sc.activePublishersCount)) / s1Count).toStringAsFixed(1)} base',
                       bold: true,
-                      fontSize: 7.4,
+                      fontSize: 7.1,
                       padding: tblPad,
                     ),
                     _cell(
@@ -1580,7 +1577,7 @@ class HourglassPdfService {
               subtitle:
                   'Obs.: Total (% sobre Base Ativa mensal) · Apenas Nativos (% sobre ${sc.nativeTotalCount} nativos Ticunas cadastrados). '
                   'Retenção Quinta÷Sábado: ${sc.midweekToWeekendRetentionPct != null ? '${sc.midweekToWeekendRetentionPct!.round()}%' : '—'} · '
-                  'Visitantes/Estudantes est. Sábado (acima da base): ${sc.estimatedNonPublisherWeekendVisitors != null ? '${sc.estimatedNonPublisherWeekendVisitors! >= 0 ? '+' : ''}${sc.estimatedNonPublisherWeekendVisitors!.round()}' : '—'}.',
+                  'Visitantes/Estudantes est. Sábado (acima da base média ${fmtAttNum(sc.avgPeriodRosterTotal)}): ${sc.estimatedNonPublisherWeekendVisitors != null ? '${sc.estimatedNonPublisherWeekendVisitors! >= 0 ? '+' : ''}${sc.estimatedNonPublisherWeekendVisitors!.round()}' : '—'}.',
               accent: teal,
               border: border,
             ),
@@ -1698,7 +1695,6 @@ class HourglassPdfService {
                   for (var i = 0; i < sc.recentAttendance.length; i++)
                     () {
                       final a = sc.recentAttendance[i];
-                      final ch = a.channels;
                       final base =
                           attByMonth[a.month] ?? sc.activePublishersCount;
                       final mwPct = base > 0
@@ -1755,13 +1751,19 @@ class HourglassPdfService {
                             padding: tblPad,
                           ),
                           _cell(
-                            fmtNativeCell(ch.mwNativosAvg, sc.nativeTotalCount),
+                            fmtNativeCell(
+                              a.resolvedMidweekNativesAvg,
+                              sc.nativeTotalCount,
+                            ),
                             fontSize: 7.3,
                             padding: tblPad,
                           ),
                           _cell(
-                            fmtNativeCell(ch.weNativosAvg, sc.nativeTotalCount),
-                            bold: ch.weNativosAvg != null,
+                            fmtNativeCell(
+                              a.resolvedWeekendNativesAvg,
+                              sc.nativeTotalCount,
+                            ),
+                            bold: a.resolvedWeekendNativesAvg != null,
                             fontSize: 7.3,
                             padding: tblPad,
                           ),
@@ -1787,7 +1789,7 @@ class HourglassPdfService {
                         padding: tblPad,
                       ),
                       _cell(
-                        '${sc.activePublishersCount} / ${sc.nativeTotalCount}',
+                        '${fmtAttNum(sc.avgPeriodRosterTotal > 0 ? sc.avgPeriodRosterTotal : sc.activePublishersCount.toDouble())} / ${sc.nativeTotalCount}',
                         bold: true,
                         fontSize: 7.2,
                         padding: tblPad,
@@ -1904,9 +1906,8 @@ class HourglassPdfService {
                 for (var i = 0; i < sc.recentAttendance.length; i++)
                   () {
                     final a = sc.recentAttendance[i];
-                    final ch = a.channels;
-                    final remTot = ch.weRemoteTotalAvg;
-                    final remNat = ch.weRemoteNativosAvg;
+                    final remTot = a.resolvedWeRemoteTotalAvg;
+                    final remNat = a.resolvedWeRemoteNativosAvg;
                     final remShare = (remTot != null && a.weAvg > 0)
                         ? '${((remTot / a.weAvg) * 100).round()}%'
                         : null;
@@ -1925,27 +1926,33 @@ class HourglassPdfService {
                           padding: tblPad,
                         ),
                         _cell(
-                          fmtRemotePair(ch.mwZoomTotalAvg, ch.mwZoomNativosAvg),
-                          fontSize: 7.3,
-                          padding: tblPad,
-                        ),
-                        _cell(
-                          fmtRemotePair(ch.weZoomTotalAvg, ch.weZoomNativosAvg),
-                          fontSize: 7.3,
-                          padding: tblPad,
-                        ),
-                        _cell(
                           fmtRemotePair(
-                            ch.mwWhatsappTotalAvg,
-                            ch.mwWhatsappNativosAvg,
+                            a.resolvedMwZoomTotalAvg,
+                            a.resolvedMwZoomNativosAvg,
                           ),
                           fontSize: 7.3,
                           padding: tblPad,
                         ),
                         _cell(
                           fmtRemotePair(
-                            ch.weWhatsappTotalAvg,
-                            ch.weWhatsappNativosAvg,
+                            a.resolvedWeZoomTotalAvg,
+                            a.resolvedWeZoomNativosAvg,
+                          ),
+                          fontSize: 7.3,
+                          padding: tblPad,
+                        ),
+                        _cell(
+                          fmtRemotePair(
+                            a.resolvedMwWhatsappTotalAvg,
+                            a.resolvedMwWhatsappNativosAvg,
+                          ),
+                          fontSize: 7.3,
+                          padding: tblPad,
+                        ),
+                        _cell(
+                          fmtRemotePair(
+                            a.resolvedWeWhatsappTotalAvg,
+                            a.resolvedWeWhatsappNativosAvg,
                           ),
                           fontSize: 7.3,
                           padding: tblPad,
@@ -2844,6 +2851,17 @@ class HourglassPdfService {
                 '• [${a.category}] ${a.title} — ${a.detail}',
                 style: const pw.TextStyle(fontSize: 8),
               ),
+            if (ws.rules.scCustomNotes.trim().isNotEmpty) ...[
+              pw.SizedBox(height: 4),
+              pw.Text(
+                '• Observações do Relatório: ${ws.rules.scCustomNotes.trim()}',
+                style: pw.TextStyle(
+                  fontSize: 8,
+                  fontWeight: pw.FontWeight.bold,
+                  color: navy,
+                ),
+              ),
+            ],
           ],
         ],
       ),

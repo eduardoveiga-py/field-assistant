@@ -82,15 +82,50 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
       final pasted = await showDialog<String>(
         context: context,
         builder: (dCtx) => AlertDialog(
-          title: const Text('Colar JSON Exportado do Hourglass'),
+          title: const Text('Colar JSON · Hourglass ou Ajuste / Regra'),
           content: SizedBox(
-            width: 520,
-            child: TextField(
-              controller: ctrl,
-              maxLines: 12,
-              decoration: const InputDecoration(
-                hintText: '{"congregation": ..., "publishers": [...], ...}',
-                border: OutlineInputBorder(),
+            width: 540,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Aceita backup completo do Hourglass, slices parciais (attendance, reports, S-13) ou JSON de ajustes pontuais / regras. Modelos rápidos:',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final entry
+                          in HourglassPortService.quickJsonTemplates.entries)
+                        ActionChip(
+                          label: Text(
+                            entry.key,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          onPressed: () {
+                            ctrl.text = entry.value;
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: ctrl,
+                    maxLines: 12,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
+                    decoration: const InputDecoration(
+                      hintText: '{"congregation": ..., "publishers": [...]} ou {"rules": {...}}',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -115,20 +150,20 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
   }
 
   Future<void> _previewAndCommitImport(String rawJson) async {
+    final repo = ref.read(hourglassRepositoryProvider);
+    final current = await repo.loadWorkspace();
     final HourglassWorkspace incoming;
+    final HourglassImportDiff diff;
     try {
       incoming = HourglassPortService.parseBackupJson(rawJson);
+      diff = HourglassPortService.computeDiffFromJson(current, rawJson);
     } on FormatException catch (e) {
       _showError(e.message);
       return;
     }
-
-    final repo = ref.read(hourglassRepositoryProvider);
-    final current = await repo.loadWorkspace();
-    final diff = HourglassPortService.computeDiff(current, incoming);
     if (!mounted) return;
 
-    var replaceMode = current.isEmpty;
+    var replaceMode = !diff.isPatchOnly && current.isEmpty;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dCtx) => StatefulBuilder(
@@ -138,7 +173,11 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
               const Icon(Icons.sync_alt_rounded, color: AppTheme.primaryBlue),
               const SizedBox(width: 8),
               Expanded(
-                child: Text('Prévia Hourglass — ${diff.congregationTitle}'),
+                child: Text(
+                  diff.isPatchOnly
+                      ? 'Prévia de Ajuste / Regra JSON'
+                      : 'Prévia Hourglass — ${diff.congregationTitle}',
+                ),
               ),
             ],
           ),
@@ -148,36 +187,46 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Dados reconhecidos neste backup:',
+                  diff.isPatchOnly
+                      ? 'Ajustes pontuais reconhecidos:'
+                      : 'Dados reconhecidos neste arquivo:',
                   style: Theme.of(dCtx).textTheme.titleSmall,
                 ),
                 const SizedBox(height: 8),
-                _diffLine(
-                  Icons.people_outline,
-                  'Publicadores',
-                  '${incoming.publishers.length} total (+${diff.publishersAdded} novos, ${diff.publishersUpdated} atualizados)',
-                ),
-                _diffLine(
-                  Icons.map_outlined,
-                  'Territórios',
-                  '${incoming.territories.length} total (+${diff.territoriesAdded} novos)',
-                ),
-                _diffLine(
-                  Icons.assignment_turned_in_outlined,
-                  'Registros S-13',
-                  '${incoming.territoryRecords.length} total (+${diff.territoryRecordsAdded} novos)',
-                ),
-                _diffLine(
-                  Icons.home_outlined,
-                  'Endereços / DNC',
-                  '${incoming.territoryAddresses.length} total (+${diff.territoryAddressesAdded} novos)',
-                ),
-                _diffLine(
-                  Icons.assessment_outlined,
-                  'Relatórios & Assistência',
-                  '${incoming.reports.length} relatórios · ${incoming.attendance.length} meses',
-                ),
-                if (!current.isEmpty) ...[
+                if (diff.patchOpsCount > 0 || diff.hasRulesPatch)
+                  _diffLine(
+                    Icons.tune_rounded,
+                    'Ajustes & Regras',
+                    '${diff.patchOpsCount} alteração(ões)${diff.hasRulesPatch ? ' · inclui regras do app/SC' : ''}',
+                  ),
+                if (!diff.isPatchOnly) ...[
+                  _diffLine(
+                    Icons.people_outline,
+                    'Publicadores',
+                    '${incoming.publishers.length} total (+${diff.publishersAdded} novos, ${diff.publishersUpdated} atualizados)',
+                  ),
+                  _diffLine(
+                    Icons.map_outlined,
+                    'Territórios',
+                    '${incoming.territories.length} total (+${diff.territoriesAdded} novos)',
+                  ),
+                  _diffLine(
+                    Icons.assignment_turned_in_outlined,
+                    'Registros S-13',
+                    '${incoming.territoryRecords.length} total (+${diff.territoryRecordsAdded} novos)',
+                  ),
+                  _diffLine(
+                    Icons.home_outlined,
+                    'Endereços / DNC',
+                    '${incoming.territoryAddresses.length} total (+${diff.territoryAddressesAdded} novos)',
+                  ),
+                  _diffLine(
+                    Icons.assessment_outlined,
+                    'Relatórios & Assistência',
+                    '${incoming.reports.length} relatórios · ${incoming.attendance.length} meses',
+                  ),
+                ],
+                if (!current.isEmpty && !diff.isPatchOnly) ...[
                   const Divider(height: 20),
                   ListTile(
                     dense: true,
@@ -218,7 +267,7 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
             ),
             FilledButton.icon(
               icon: const Icon(Icons.download_done),
-              label: const Text('Importar e Sincronizar'),
+              label: const Text('Aplicar e Sincronizar'),
               onPressed: () => Navigator.pop(dCtx, true),
             ),
           ],
@@ -229,12 +278,17 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
 
     setState(() => _busy = true);
     try {
-      await repo.importBackupJson(rawJson, replace: replaceMode);
+      final applied = await repo.importBackupJson(
+        rawJson,
+        replace: replaceMode,
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Hourglass importado (${incoming.publishers.length} publicadores, ${incoming.territories.length} territórios)!',
+              diff.isPatchOnly
+                  ? 'Ajustes/Regras JSON aplicados (${diff.patchOpsCount} item(ns)) e enviados para sincronização!'
+                  : 'Hourglass importado (${applied.publishers.length} publicadores, ${applied.territories.length} territórios)!',
             ),
           ),
         );
@@ -737,12 +791,12 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Alimentar este App a partir do Hourglass',
+                  'Alimentar este App, aplicar Ajustes Pontuais ou Regras JSON',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  'Exporte um arquivo JSON no Hourglass e importe abaixo para atualizar assistência, relatórios S-1/S-21, grupos, dirigentes e territórios S-13 sem interferir nas suas anotações e revisitas pessoais.',
+                  'Exporte um arquivo JSON no Hourglass ou cole um pacote parcial/patch JSON abaixo (`rules`, `attendancePatches`, `publisherPatches`, `publicationInventoryPatch`, `territoryAddressPatches`) sem alterar outros módulos.',
                 ),
                 const SizedBox(height: 12),
                 Wrap(

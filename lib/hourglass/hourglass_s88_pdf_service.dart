@@ -92,71 +92,6 @@ class HourglassS88PdfService {
     return v.toStringAsFixed(1).replaceAll('.', ',');
   }
 
-  /// Calcula as somas semanais e totais de Nativos a partir do breakdown por canal
-  /// (`Salão + Zoom + WhatsApp`) ou do campo `mwNativosWeeks` / `mwNativosAvg`.
-  static ({int? totalNativos, double? avgNativos}) _resolveNativos(
-    HourglassAttendanceRow row, {
-    required bool isWeekend,
-    required int meetingsCount,
-  }) {
-    final ch = row.channels;
-    final s88Weeks = isWeekend ? row.weWeeks : row.mwWeeks;
-    final sideHasWeeks = s88Weeks.any((e) => e != null && e > 0);
-    final directWeeks = isWeekend ? ch.weNativosWeeks : ch.mwNativosWeeks;
-    final hallWeeks = isWeekend ? ch.weHallNativosWeeks : ch.mwHallNativosWeeks;
-    final zoomWeeks = isWeekend ? ch.weZoomNativosWeeks : ch.mwZoomNativosWeeks;
-    final waWeeks = isWeekend
-        ? ch.weWhatsappNativosWeeks
-        : ch.mwWhatsappNativosWeeks;
-
-    var weekSum = 0;
-    var weekCount = 0;
-    for (var i = 0; i < 5; i++) {
-      if (sideHasWeeks &&
-          (i >= s88Weeks.length || s88Weeks[i] == null || s88Weeks[i]! <= 0)) {
-        continue;
-      }
-      final h = hallWeeks[i];
-      final z = zoomWeeks[i];
-      final w = waWeeks[i];
-      if (h != null || z != null || w != null) {
-        final combined = (h ?? 0) + (z ?? 0) + (w ?? 0);
-        weekSum += combined;
-        weekCount++;
-      } else if (directWeeks[i] != null) {
-        weekSum += directWeeks[i]!;
-        weekCount++;
-      }
-    }
-    if (weekCount > 0) {
-      final denom = (meetingsCount > 0 && weekCount > meetingsCount)
-          ? meetingsCount
-          : weekCount;
-      return (totalNativos: weekSum, avgNativos: weekSum / denom);
-    }
-
-    final scalarNat = isWeekend ? ch.weNativosAvg : ch.mwNativosAvg;
-    if (scalarNat != null) {
-      final estTot = meetingsCount > 0
-          ? (scalarNat * meetingsCount).round()
-          : scalarNat.round();
-      return (totalNativos: estTot, avgNativos: scalarNat);
-    }
-
-    // Fallback se houver escalares por canal sem lista semanal
-    final hSc = isWeekend ? ch.weHallNativos : ch.mwHallNativos;
-    final zSc = isWeekend ? ch.weZoomNativos : ch.mwZoomNativos;
-    final wSc = isWeekend ? ch.weWhatsappNativos : ch.mwWhatsappNativos;
-    if (hSc != null || zSc != null || wSc != null) {
-      final sumAvg = ((hSc ?? 0) + (zSc ?? 0) + (wSc ?? 0)).toDouble();
-      final estTot = meetingsCount > 0
-          ? (sumAvg * meetingsCount).round()
-          : sumAvg.round();
-      return (totalNativos: estTot, avgNativos: sumAvg);
-    }
-    return (totalNativos: null, avgNativos: null);
-  }
-
   /// Monta os 12 meses (`Setembro`..`Agosto`) de um [serviceYear] para Quinta ou Sábado.
   static HourglassS88YearTableData buildYearTable(
     HourglassWorkspace ws, {
@@ -229,12 +164,7 @@ class HourglassS88PdfService {
         continue;
       }
 
-      final effMeetingsForDiv = effCount > 0 ? effCount : 1;
-      final nat = _resolveNativos(
-        row,
-        isWeekend: isWeekend,
-        meetingsCount: effMeetingsForDiv,
-      );
+      final nat = row.resolvedNativesSummary(isWeekend: isWeekend);
 
       weeklyAvgSum += effAvg;
       reportedMonths++;

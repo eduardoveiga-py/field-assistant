@@ -10,6 +10,8 @@ import '../../../hourglass/hourglass_map_pdf_service.dart';
 import '../../../hourglass/hourglass_map_projection.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../reports/binary_file_saver.dart';
+import '../../../territory/geocoding_service.dart';
+import '../../../territory/geolocation_helper.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
 import '../../providers.dart';
 import 'hourglass_geojson_map_dialog.dart';
@@ -280,10 +282,11 @@ class _HourglassTerritoriesTabState
       ...ws.availableTerritoryRecordTags,
     }.toList();
 
-    bool? ok;
-    try {
-      ok = await showDialog<bool>(
-        context: context,
+    var extraCustomTag = '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => _DialogControllersScope(
+        disposables: [customTagCtrl],
         builder: (dCtx) => StatefulBuilder(
           builder: (dCtx, setDState) => AlertDialog(
             title: Text(
@@ -384,30 +387,32 @@ class _HourglassTerritoriesTabState
                 child: const Text('Cancelar'),
               ),
               FilledButton(
-                onPressed: () => Navigator.pop(dCtx, true),
+                onPressed: () {
+                  extraCustomTag = customTagCtrl.text.trim();
+                  Navigator.pop(dCtx, true);
+                },
                 child: const Text('Confirmar Saída S-13'),
               ),
             ],
           ),
         ),
-      );
-      if (ok == true) {
-        final extra = customTagCtrl.text.trim();
-        if (extra.isNotEmpty &&
-            !selectedTags.any((s) => s.toLowerCase() == extra.toLowerCase())) {
-          selectedTags.add(extra);
-        }
-        await ref
-            .read(hourglassRepositoryProvider)
-            .checkoutTerritory(
-              territoryId: health.territory.id,
-              userId: selectedUserId,
-              startDate: startDate,
-              tags: selectedTags.toList(),
-            );
+      ),
+    );
+    if (ok == true) {
+      if (extraCustomTag.isNotEmpty &&
+          !selectedTags.any(
+            (s) => s.toLowerCase() == extraCustomTag.toLowerCase(),
+          )) {
+        selectedTags.add(extraCustomTag);
       }
-    } finally {
-      customTagCtrl.dispose();
+      await ref
+          .read(hourglassRepositoryProvider)
+          .checkoutTerritory(
+            territoryId: health.territory.id,
+            userId: selectedUserId,
+            startDate: startDate,
+            tags: selectedTags.toList(),
+          );
     }
   }
 
@@ -479,12 +484,14 @@ class _HourglassTerritoriesTabState
     String fmtIso(DateTime d) =>
         '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-    try {
-      final action = await showDialog<String>(
-        context: context,
+    var extraCustomTag = '';
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dCtx) => _DialogControllersScope(
+        disposables: [customTagCtrl],
         builder: (dCtx) => StatefulBuilder(
           builder: (dCtx, setDState) => AlertDialog(
-            title: Text('Registro S-13 — ${territory.number}'),
+            title: Text('Editar Registro S-13 — ${territory.number}'),
             content: SizedBox(
               width: 400,
               child: SingleChildScrollView(
@@ -616,35 +623,720 @@ class _HourglassTerritoriesTabState
                 child: const Text('Cancelar'),
               ),
               FilledButton(
-                onPressed: () => Navigator.pop(dCtx, 'save'),
+                onPressed: () {
+                  extraCustomTag = customTagCtrl.text.trim();
+                  Navigator.pop(dCtx, 'save');
+                },
                 child: const Text('Salvar'),
               ),
             ],
           ),
         ),
+      ),
+    );
+    if (action == 'delete') {
+      if (!mounted) return;
+      final confirmDel = await showDialog<bool>(
+        context: context,
+        builder: (cCtx) => AlertDialog(
+          title: const Text('Excluir registro S-13?'),
+          content: Text(
+            'Remover a saída de ${ws.resolvePersonName(rec.userId)} (${rec.start}) do cartão ${territory.number}?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(cCtx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+              onPressed: () => Navigator.pop(cCtx, true),
+              child: const Text('Confirmar Exclusão'),
+            ),
+          ],
+        ),
       );
-      if (action == 'delete') {
+      if (confirmDel == true) {
         await ref
             .read(hourglassRepositoryProvider)
             .deleteTerritoryRecord(rec.id);
-      } else if (action == 'save') {
-        final extra = customTagCtrl.text.trim();
-        if (extra.isNotEmpty &&
-            !selectedTags.any((s) => s.toLowerCase() == extra.toLowerCase())) {
-          selectedTags.add(extra);
-        }
-        final next = rec.copyWith(
-          userId: userId,
-          start: fmtIso(startDate),
-          end: isOpen ? null : fmtIso(endDate ?? startDate),
-          clearEnd: isOpen,
-          tags: selectedTags,
-        );
-        await ref.read(hourglassRepositoryProvider).upsertTerritoryRecord(next);
       }
-    } finally {
-      customTagCtrl.dispose();
+    } else if (action == 'save') {
+      if (extraCustomTag.isNotEmpty &&
+          !selectedTags.any(
+            (s) => s.toLowerCase() == extraCustomTag.toLowerCase(),
+          )) {
+        selectedTags.add(extraCustomTag);
+      }
+      final next = rec.copyWith(
+        userId: userId,
+        start: fmtIso(startDate),
+        end: isOpen ? null : fmtIso(endDate ?? startDate),
+        clearEnd: isOpen,
+        tags: selectedTags,
+      );
+      await ref.read(hourglassRepositoryProvider).upsertTerritoryRecord(next);
     }
+  }
+
+  Future<void> _showS13HistorySheet(
+    HourglassWorkspace ws,
+    HourglassTerritoryHealth health,
+  ) async {
+    final recs =
+        ws.territoryRecords
+            .where((r) => r.territoryId == health.territory.id)
+            .toList()
+          ..sort((a, b) {
+            final sa = a.startDate ?? DateTime(1900);
+            final sb = b.startDate ?? DateTime(1900);
+            final cmp = sb.compareTo(sa);
+            return cmp != 0 ? cmp : b.id.compareTo(a.id);
+          });
+
+    await showDialog<void>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.assignment_outlined, color: AppTheme.primaryBlue),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Histórico S-13 · ${health.territory.number}',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Toque no lápis para alterar dirigente, datas, status ou etiquetas, ou na lixeira para excluir.',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                const SizedBox(height: 10),
+                if (recs.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      'Nenhum registro S-13 lançado neste cartão ainda.',
+                    ),
+                  )
+                else
+                  for (final r in recs)
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        dense: true,
+                        title: Text(
+                          ws.resolvePersonName(r.userId),
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${r.start} → ${r.isActiveCheckout ? 'Em campo (aberto)' : (r.end ?? '')}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: r.isActiveCheckout
+                                    ? AppTheme.primaryBlue
+                                    : null,
+                              ),
+                            ),
+                            if (r.tagObjects.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 4,
+                                runSpacing: 3,
+                                children: [
+                                  for (final t in r.tagObjects)
+                                    _buildRecordTagPill(t),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                        trailing: IconButton(
+                          tooltip: 'Editar ou excluir este S-13',
+                          icon: const Icon(Icons.edit_outlined, size: 20),
+                          onPressed: () async {
+                            Navigator.pop(dCtx);
+                            await _showEditS13RecordDialog(
+                              ws,
+                              health.territory,
+                              r,
+                            );
+                          },
+                        ),
+                        onTap: () async {
+                          Navigator.pop(dCtx);
+                          await _showEditS13RecordDialog(
+                            ws,
+                            health.territory,
+                            r,
+                          );
+                        },
+                      ),
+                    ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx),
+            child: const Text('Fechar'),
+          ),
+          if (!health.territory.disabled)
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.add, size: 17),
+              label: const Text('Nova Saída S-13'),
+              onPressed: () async {
+                Navigator.pop(dCtx);
+                await _showCheckoutDialog(ws, health);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showSmartNewAddressDialog(HourglassWorkspace ws) async {
+    final activeTerritories = ws.territories.where((t) => !t.disabled).toList()
+      ..sort(
+        (a, b) => HourglassWorkspace.compareNaturalTerritoryNumber(
+          a.number,
+          b.number,
+        ),
+      );
+    if (activeTerritories.isEmpty) {
+      _showSnack(
+        'Cadastre ou importe territórios antes de adicionar endereços.',
+        isError: true,
+      );
+      return;
+    }
+
+    final line1Ctrl = TextEditingController();
+    final line2Ctrl = TextEditingController();
+    final cityCtrl = TextEditingController(text: 'Santo Antônio do Içá');
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final langCtrl = TextEditingController(text: 'Ticuna');
+    final notesCtrl = TextEditingController();
+    final latCtrl = TextEditingController();
+    final lonCtrl = TextEditingController();
+
+    var isDnc = false;
+    var locating = false;
+    var geocoding = false;
+    var matches = <HourglassTerritoryMatch>[];
+    int? manualTerritoryId = activeTerritories.first.id;
+    String statusHint =
+        'Informe a localização (GPS ou endereço) para o app sugerir o melhor cartão.';
+
+    void recomputeMatches() {
+      final lat = double.tryParse(latCtrl.text.trim().replaceAll(',', '.'));
+      final lon = double.tryParse(lonCtrl.text.trim().replaceAll(',', '.'));
+      if (lat != null && lon != null && lat.abs() <= 90 && lon.abs() <= 180) {
+        matches = ws.recommendTerritoriesForLocation(
+          latitude: lat,
+          longitude: lon,
+          limit: 5,
+        );
+        if (matches.isNotEmpty) {
+          manualTerritoryId = matches.first.territory.id;
+          statusHint =
+              'Melhor cartão encontrado: ${matches.first.territory.number} (${matches.first.reasonLabel}).';
+        } else {
+          statusHint = 'Nenhum polígono/coordenada próximo encontrado — escolha um cartão manualmente.';
+        }
+      } else {
+        matches = const [];
+      }
+    }
+
+    var draftLine1 = '';
+    var draftLine2 = '';
+    var draftCity = 'Santo Antônio do Içá';
+    var draftName = '';
+    var draftPhone = '';
+    var draftLang = 'Ticuna';
+    var draftNotes = '';
+    var draftLat = '';
+    var draftLon = '';
+
+    void captureDraft() {
+      draftLine1 = line1Ctrl.text.trim();
+      draftLine2 = line2Ctrl.text.trim();
+      draftCity = cityCtrl.text.trim();
+      draftName = nameCtrl.text.trim();
+      draftPhone = phoneCtrl.text.trim();
+      draftLang = langCtrl.text.trim();
+      draftNotes = notesCtrl.text.trim();
+      draftLat = latCtrl.text.trim();
+      draftLon = lonCtrl.text.trim();
+    }
+
+    final saveMode = await showDialog<String>(
+      context: context,
+      builder: (dCtx) => _DialogControllersScope(
+        disposables: [
+          line1Ctrl,
+          line2Ctrl,
+          cityCtrl,
+          nameCtrl,
+          phoneCtrl,
+          langCtrl,
+          notesCtrl,
+          latCtrl,
+          lonCtrl,
+        ],
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) {
+            final bestMatch = matches.isNotEmpty ? matches.first : null;
+            final chosenTerritory =
+                activeTerritories
+                    .where((t) => t.id == manualTerritoryId)
+                    .firstOrNull ??
+                activeTerritories.first;
+            final usesSuggested =
+                bestMatch != null &&
+                bestMatch.territory.id == chosenTerritory.id;
+
+            return AlertDialog(
+              title: const Row(
+                children: [
+                  Icon(Icons.add_location_alt, color: Color(0xFF0D9488)),
+                  SizedBox(width: 8),
+                  Expanded(child: Text('Cadastrar Novo Endereço + Sugestão')),
+                ],
+              ),
+              content: SizedBox(
+                width: 470,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      TextField(
+                        controller: line1Ctrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Rua / Endereço *',
+                          hintText: 'Ex.: Rua Principal, 145',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: line2Ctrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Complemento / Ref.',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: cityCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Cidade / Bairro',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          OutlinedButton.icon(
+                            icon: locating
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.my_location, size: 16),
+                            label: const Text('Usar Meu GPS'),
+                            onPressed: locating
+                                ? null
+                                : () async {
+                                    setDState(() => locating = true);
+                                    final res =
+                                        await GeolocationHelper.getCurrentLocationWithStatus();
+                                    if (!dCtx.mounted) return;
+                                    setDState(() {
+                                      locating = false;
+                                      if (res.isSuccess) {
+                                        latCtrl.text = res.coordinates!.latitude
+                                            .toStringAsFixed(6);
+                                        lonCtrl.text = res
+                                            .coordinates!
+                                            .longitude
+                                            .toStringAsFixed(6);
+                                        recomputeMatches();
+                                      } else {
+                                        statusHint = res.userMessage;
+                                      }
+                                    });
+                                    if (res.isSuccess &&
+                                        line1Ctrl.text.trim().isEmpty) {
+                                      final db = ref.read(databaseProvider);
+                                      final rev =
+                                          await GeocodingService.reverseGeocode(
+                                            res.coordinates!.latitude,
+                                            res.coordinates!.longitude,
+                                            db: db,
+                                          );
+                                      if (dCtx.mounted && rev != null) {
+                                        setDState(() {
+                                          if (line1Ctrl.text.trim().isEmpty &&
+                                              rev.streetAndNumber
+                                                  .trim()
+                                                  .isNotEmpty) {
+                                            line1Ctrl.text = rev.streetAndNumber
+                                                .trim();
+                                          }
+                                          if (rev.city != null &&
+                                              rev.city!.trim().isNotEmpty) {
+                                            cityCtrl.text = rev.city!.trim();
+                                          }
+                                        });
+                                      }
+                                    }
+                                  },
+                          ),
+                          OutlinedButton.icon(
+                            icon: geocoding
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.search_outlined, size: 16),
+                            label: const Text('Localizar Rua'),
+                            onPressed: geocoding
+                                ? null
+                                : () async {
+                                    final query = [
+                                      line1Ctrl.text.trim(),
+                                      cityCtrl.text.trim(),
+                                      'AM, Brasil',
+                                    ].where((s) => s.isNotEmpty).join(', ');
+                                    if (query.trim().isEmpty) return;
+                                    setDState(() => geocoding = true);
+                                    final db = ref.read(databaseProvider);
+                                    final geo =
+                                        await GeocodingService.geocodeAddress(
+                                          query,
+                                          db: db,
+                                        );
+                                    if (!dCtx.mounted) return;
+                                    setDState(() {
+                                      geocoding = false;
+                                      if (geo != null) {
+                                        latCtrl.text = geo.latitude
+                                            .toStringAsFixed(6);
+                                        lonCtrl.text = geo.longitude
+                                            .toStringAsFixed(6);
+                                        recomputeMatches();
+                                      } else {
+                                        statusHint = 'Endereço não localizado no mapa — use GPS ou informe Lat/Lon manualmente.';
+                                      }
+                                    });
+                                  },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: latCtrl,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    signed: true,
+                                    decimal: true,
+                                  ),
+                              onChanged: (_) => setDState(recomputeMatches),
+                              decoration: const InputDecoration(
+                                labelText: 'Latitude',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: lonCtrl,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    signed: true,
+                                    decimal: true,
+                                  ),
+                              onChanged: (_) => setDState(recomputeMatches),
+                              decoration: const InputDecoration(
+                                labelText: 'Longitude',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: bestMatch != null
+                              ? const Color(0xFF0D9488).withValues(alpha: 0.12)
+                              : Colors.grey.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: bestMatch != null
+                                ? const Color(0xFF0D9488).withValues(alpha: 0.6)
+                                : Theme.of(dCtx).dividerColor,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              bestMatch != null
+                                  ? 'Sugestão automática: ${bestMatch.territory.number}${bestMatch.territory.locality.isNotEmpty ? ' · ${bestMatch.territory.locality}' : ''}'
+                                  : 'Sugestão de Cartão por Localização',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                                color: bestMatch != null
+                                    ? const Color(0xFF0F766E)
+                                    : null,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              statusHint,
+                              style: const TextStyle(fontSize: 11.8),
+                            ),
+                            if (matches.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  for (final m in matches)
+                                    ChoiceChip(
+                                      label: Text(
+                                        '${m.territory.number} · ${m.isInsidePolygon ? 'Dentro' : '${m.distanceMeters.round()}m'}',
+                                        style: const TextStyle(fontSize: 11.5),
+                                      ),
+                                      selected:
+                                          manualTerritoryId == m.territory.id,
+                                      onSelected: (_) => setDState(
+                                        () =>
+                                            manualTerritoryId = m.territory.id,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<int>(
+                        initialValue: chosenTerritory.id,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Ou selecione outro cartão manualmente',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        items: [
+                          for (final t in activeTerritories)
+                            DropdownMenuItem(
+                              value: t.id,
+                              child: Text(
+                                '${t.number}${t.locality.isNotEmpty ? ' — ${t.locality}' : ''}${t.tags.isNotEmpty ? ' (${t.tags.first})' : ''}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setDState(() => manualTerritoryId = v);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: nameCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Morador / Contato',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: langCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Idioma',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: phoneCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Telefone',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: SwitchListTile.adaptive(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text(
+                                'Não bater',
+                                style: TextStyle(fontSize: 12.5),
+                              ),
+                              value: isDnc,
+                              onChanged: (v) => setDState(() => isDnc = v),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: notesCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Observações',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dCtx),
+                  child: const Text('Cancelar'),
+                ),
+                if (bestMatch != null && !usesSuggested)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.auto_awesome, size: 16),
+                    label: Text(
+                      'Inserir na sugestão (${bestMatch.territory.number})',
+                    ),
+                    onPressed: () {
+                      captureDraft();
+                      Navigator.pop(dCtx, 'suggested');
+                    },
+                  ),
+                FilledButton.icon(
+                  icon: Icon(
+                    usesSuggested ? Icons.auto_awesome : Icons.add_home_work,
+                    size: 16,
+                  ),
+                  label: Text(
+                    usesSuggested
+                        ? 'Inserir na sugestão (${bestMatch.territory.number})'
+                        : 'Inserir em ${chosenTerritory.number}',
+                  ),
+                  onPressed: () {
+                    captureDraft();
+                    Navigator.pop(dCtx, 'chosen');
+                  },
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+
+    if (saveMode == null) return;
+    if (draftLine1.isEmpty && draftName.isEmpty && draftNotes.isEmpty) {
+      _showSnack(
+        'Informe pelo menos a rua ou descrição do endereço.',
+        isError: true,
+      );
+      return;
+    }
+
+    final targetTid = (saveMode == 'suggested' && matches.isNotEmpty)
+        ? matches.first.territory.id
+        : (manualTerritoryId ?? activeTerritories.first.id);
+    final targetT = activeTerritories.firstWhere((t) => t.id == targetTid);
+    final maxSort = ws.territoryAddresses
+        .where((a) => a.territoryId == targetTid)
+        .fold<int>(0, (prev, e) => e.sortOrder > prev ? e.sortOrder : prev);
+
+    final lat = double.tryParse(draftLat.replaceAll(',', '.'));
+    final lon = double.tryParse(draftLon.replaceAll(',', '.'));
+
+    final nextAddr = HourglassTerritoryAddress(
+      id: 0,
+      territoryId: targetTid,
+      sortOrder: maxSort + 1,
+      line1: draftLine1,
+      line2: draftLine2,
+      city: draftCity,
+      name: draftName,
+      phone: draftPhone,
+      lang: draftLang,
+      notes: draftNotes,
+      dnc: isDnc,
+      latitude: lat,
+      longitude: lon,
+      raw: HourglassTerritoryAddress.stampAddedRaw(const {}, DateTime.now()),
+    );
+    await ref
+        .read(hourglassRepositoryProvider)
+        .upsertTerritoryAddress(nextAddr);
+    _showSnack(
+      'Endereço inserido no cartão ${targetT.number} e agendado para sincronização!',
+    );
   }
 
   Future<void> _showExcludeTagsPicker(
@@ -1486,6 +2178,12 @@ class _HourglassTerritoriesTabState
                 ),
               ),
               const SizedBox(width: 8),
+              FilledButton.tonalIcon(
+                onPressed: () => _showSmartNewAddressDialog(ws),
+                icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+                label: const Text('End.'),
+              ),
+              const SizedBox(width: 6),
               FilledButton.icon(
                 onPressed: () => _showAddEditTerritoryDialog(ws),
                 icon: const Icon(Icons.add, size: 18),
@@ -2018,10 +2716,16 @@ class _HourglassTerritoriesTabState
                               runSpacing: 6,
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                Chip(
-                                  avatar: const Icon(Icons.history, size: 15),
-                                  label: Text('${h.totalCheckoutsCount} S-13'),
+                                ActionChip(
+                                  avatar: const Icon(
+                                    Icons.edit_note_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    '${h.totalCheckoutsCount} S-13 · Editar',
+                                  ),
                                   visualDensity: VisualDensity.compact,
+                                  onPressed: () => _showS13HistorySheet(ws, h),
                                 ),
                                 Chip(
                                   avatar: Icon(
@@ -2531,14 +3235,29 @@ class _HourglassTerritoriesTabState
                                                   CrossAxisAlignment.start,
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
-                                                Text(
-                                                  ws.resolvePersonName(
-                                                    recs[slot].userId,
-                                                  ),
-                                                  style: const TextStyle(
-                                                    fontSize: 11.5,
-                                                    fontWeight: FontWeight.w600,
-                                                  ),
+                                                Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Flexible(
+                                                      child: Text(
+                                                        ws.resolvePersonName(
+                                                          recs[slot].userId,
+                                                        ),
+                                                        style: const TextStyle(
+                                                          fontSize: 11.5,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                    const Icon(
+                                                      Icons.edit_outlined,
+                                                      size: 12,
+                                                      color: Colors.grey,
+                                                    ),
+                                                  ],
                                                 ),
                                                 Text(
                                                   '${recs[slot].start} → ${recs[slot].isActiveCheckout ? 'EM CAMPO' : (recs[slot].end ?? '')}',
@@ -2574,19 +3293,37 @@ class _HourglassTerritoriesTabState
                                         )
                                       : const DataCell(Text('—')),
                                 DataCell(
-                                  row.health.activeCheckout != null
-                                      ? TextButton(
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (row.health.activeCheckout != null)
+                                        TextButton(
                                           onPressed: () =>
                                               _showReturnDialog(row.health),
                                           child: const Text('Devolver'),
                                         )
-                                      : TextButton(
+                                      else
+                                        TextButton(
                                           onPressed: () => _showCheckoutDialog(
                                             ws,
                                             row.health,
                                           ),
                                           child: const Text('+ Saída'),
                                         ),
+                                      IconButton(
+                                        tooltip:
+                                            'Editar / Excluir registros S-13',
+                                        icon: const Icon(
+                                          Icons.edit_note_outlined,
+                                          size: 19,
+                                        ),
+                                        onPressed: () => _showS13HistorySheet(
+                                          ws,
+                                          row.health,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ],
                             );
@@ -2849,4 +3586,31 @@ class _HourglassTerritoriesTabState
       ),
     );
   }
+}
+
+class _DialogControllersScope extends StatefulWidget {
+  final List<ChangeNotifier> disposables;
+  final WidgetBuilder builder;
+
+  const _DialogControllersScope({
+    required this.disposables,
+    required this.builder,
+  });
+
+  @override
+  State<_DialogControllersScope> createState() =>
+      _DialogControllersScopeState();
+}
+
+class _DialogControllersScopeState extends State<_DialogControllersScope> {
+  @override
+  void dispose() {
+    for (final d in widget.disposables) {
+      d.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
 }

@@ -433,6 +433,7 @@ class HourglassPublicationsState {
   final bool initialized;
   final bool coversSeeded;
   final bool s28OutrosUpgraded;
+  final bool dec2025Reconciled;
 
   const HourglassPublicationsState({
     this.categories = const [],
@@ -442,6 +443,7 @@ class HourglassPublicationsState {
     this.initialized = false,
     this.coversSeeded = false,
     this.s28OutrosUpgraded = false,
+    this.dec2025Reconciled = false,
   });
 
   bool get isEmpty => categories.isEmpty && items.isEmpty && months.isEmpty;
@@ -1007,6 +1009,7 @@ class HourglassPublicationsState {
           months.isNotEmpty,
       coversSeeded: json['fa_seeded_pub_covers_v1'] == true,
       s28OutrosUpgraded: hasOutrosUpgrade || items.isNotEmpty,
+      dec2025Reconciled: json['fa_dec2025_inventory_v1'] == true,
     );
   }
 
@@ -1048,6 +1051,7 @@ class HourglassPublicationsState {
     'initialized': initialized,
     if (coversSeeded) 'fa_seeded_pub_covers_v1': true,
     if (s28OutrosUpgraded) 'fa_s28_include_outros_v1': true,
+    if (dec2025Reconciled) 'fa_dec2025_inventory_v1': true,
     'categories': [for (final c in categories) c.toJson()],
     'items': [for (final i in items) i.toJson()],
     'months': [for (final m in months) m.toJson()],
@@ -1063,6 +1067,7 @@ class HourglassPublicationsState {
     bool? initialized,
     bool? coversSeeded,
     bool? s28OutrosUpgraded,
+    bool? dec2025Reconciled,
   }) {
     final sortedMonths = months != null
         ? (List<HourglassPublicationMonthReport>.from(months)
@@ -1076,6 +1081,7 @@ class HourglassPublicationsState {
       initialized: initialized ?? this.initialized,
       coversSeeded: coversSeeded ?? this.coversSeeded,
       s28OutrosUpgraded: s28OutrosUpgraded ?? this.s28OutrosUpgraded,
+      dec2025Reconciled: dec2025Reconciled ?? this.dec2025Reconciled,
     );
   }
 }

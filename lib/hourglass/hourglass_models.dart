@@ -1020,6 +1020,180 @@ class HourglassAttendanceRow {
     return const HourglassAttendanceChannels();
   }
 
+  /// Resolve total e média semanal oficial de Nativos para Quinta ou Sábado
+  /// usando sempre a soma de canais válidos (`Salão + Zoom + WhatsApp`) com fallback
+  /// em `mwNativosW`/`weNativosW` e máscara estrita nas semanas com reunião (`S-88`).
+  ({int? totalNativos, double? avgNativos}) resolvedNativesSummary({
+    required bool isWeekend,
+  }) {
+    final ch = channels;
+    final s88Weeks = isWeekend ? weWeeks : mwWeeks;
+    final sideHasWeeks = s88Weeks.any((e) => e != null && e > 0);
+    final rawCount = isWeekend ? weCount : mwCount;
+    final nonNullS88Count = s88Weeks
+        .whereType<int>()
+        .where((v) => v > 0)
+        .length;
+    final meetingsCount = rawCount > 0
+        ? rawCount
+        : (nonNullS88Count > 0 ? nonNullS88Count : 0);
+
+    final directWeeks = isWeekend ? ch.weNativosWeeks : ch.mwNativosWeeks;
+    final hallWeeks = isWeekend ? ch.weHallNativosWeeks : ch.mwHallNativosWeeks;
+    final zoomWeeks = isWeekend ? ch.weZoomNativosWeeks : ch.mwZoomNativosWeeks;
+    final waWeeks = isWeekend
+        ? ch.weWhatsappNativosWeeks
+        : ch.mwWhatsappNativosWeeks;
+
+    var weekSum = 0;
+    var weekCount = 0;
+    for (var i = 0; i < 5; i++) {
+      if (sideHasWeeks &&
+          (i >= s88Weeks.length || s88Weeks[i] == null || s88Weeks[i]! <= 0)) {
+        continue;
+      }
+      final h = hallWeeks[i];
+      final z = zoomWeeks[i];
+      final w = waWeeks[i];
+      if (h != null || z != null || w != null) {
+        weekSum += (h ?? 0) + (z ?? 0) + (w ?? 0);
+        weekCount++;
+      } else if (directWeeks[i] != null) {
+        weekSum += directWeeks[i]!;
+        weekCount++;
+      }
+    }
+    if (weekCount > 0) {
+      final denom = (meetingsCount > 0 && weekCount > meetingsCount)
+          ? meetingsCount
+          : weekCount;
+      return (totalNativos: weekSum, avgNativos: weekSum / denom);
+    }
+
+    final scalarNat = isWeekend ? ch.weNativosAvg : ch.mwNativosAvg;
+    if (scalarNat != null) {
+      final estTot = meetingsCount > 0
+          ? (scalarNat * meetingsCount).round()
+          : scalarNat.round();
+      return (totalNativos: estTot, avgNativos: scalarNat);
+    }
+
+    final hSc = isWeekend ? ch.weHallNativos : ch.mwHallNativos;
+    final zSc = isWeekend ? ch.weZoomNativos : ch.mwZoomNativos;
+    final wSc = isWeekend ? ch.weWhatsappNativos : ch.mwWhatsappNativos;
+    if (hSc != null || zSc != null || wSc != null) {
+      final sumAvg = ((hSc ?? 0) + (zSc ?? 0) + (wSc ?? 0)).toDouble();
+      final estTot = meetingsCount > 0
+          ? (sumAvg * meetingsCount).round()
+          : sumAvg.round();
+      return (totalNativos: estTot, avgNativos: sumAvg);
+    }
+    return (totalNativos: null, avgNativos: null);
+  }
+
+  /// Calcula a média semanal de um canal específico (`Zoom`, `WhatsApp`, `Salão`)
+  /// ignorando slots de semana em que não houve reunião no S-88.
+  double? resolvedChannelWeekAvg(
+    List<int?> channelWeeks,
+    int? scalarFallback, {
+    required bool isWeekend,
+  }) {
+    final s88Weeks = isWeekend ? weWeeks : mwWeeks;
+    final sideHasWeeks = s88Weeks.any((e) => e != null && e > 0);
+    final vals = <int>[];
+    for (var i = 0; i < 5; i++) {
+      if (sideHasWeeks &&
+          (i >= s88Weeks.length || s88Weeks[i] == null || s88Weeks[i]! <= 0)) {
+        continue;
+      }
+      final v = i < channelWeeks.length ? channelWeeks[i] : null;
+      if (v != null && v >= 0) {
+        vals.add(v);
+      }
+    }
+    if (vals.isNotEmpty) {
+      return vals.fold<int>(0, (s, v) => s + v) / vals.length;
+    }
+    if (sideHasWeeks) {
+      final nonEmpty = channelWeeks
+          .whereType<int>()
+          .where((v) => v >= 0)
+          .toList();
+      if (nonEmpty.isNotEmpty) {
+        return nonEmpty.fold<int>(0, (s, v) => s + v) / nonEmpty.length;
+      }
+    }
+    return scalarFallback?.toDouble();
+  }
+
+  double? get resolvedMidweekNativesAvg =>
+      resolvedNativesSummary(isWeekend: false).avgNativos;
+  double? get resolvedWeekendNativesAvg =>
+      resolvedNativesSummary(isWeekend: true).avgNativos;
+  double? get resolvedMwZoomTotalAvg => resolvedChannelWeekAvg(
+    channels.mwZoomTotalWeeks,
+    channels.mwZoomTotal,
+    isWeekend: false,
+  );
+  double? get resolvedMwZoomNativosAvg => resolvedChannelWeekAvg(
+    channels.mwZoomNativosWeeks,
+    channels.mwZoomNativos,
+    isWeekend: false,
+  );
+  double? get resolvedWeZoomTotalAvg => resolvedChannelWeekAvg(
+    channels.weZoomTotalWeeks,
+    channels.weZoomTotal,
+    isWeekend: true,
+  );
+  double? get resolvedWeZoomNativosAvg => resolvedChannelWeekAvg(
+    channels.weZoomNativosWeeks,
+    channels.weZoomNativos,
+    isWeekend: true,
+  );
+  double? get resolvedMwWhatsappTotalAvg => resolvedChannelWeekAvg(
+    channels.mwWhatsappTotalWeeks,
+    channels.mwWhatsappTotal,
+    isWeekend: false,
+  );
+  double? get resolvedMwWhatsappNativosAvg => resolvedChannelWeekAvg(
+    channels.mwWhatsappNativosWeeks,
+    channels.mwWhatsappNativos,
+    isWeekend: false,
+  );
+  double? get resolvedWeWhatsappTotalAvg => resolvedChannelWeekAvg(
+    channels.weWhatsappTotalWeeks,
+    channels.weWhatsappTotal,
+    isWeekend: true,
+  );
+  double? get resolvedWeWhatsappNativosAvg => resolvedChannelWeekAvg(
+    channels.weWhatsappNativosWeeks,
+    channels.weWhatsappNativos,
+    isWeekend: true,
+  );
+  double? get resolvedMwHallTotalAvg => resolvedChannelWeekAvg(
+    channels.mwHallTotalWeeks,
+    channels.mwHallTotal,
+    isWeekend: false,
+  );
+  double? get resolvedWeHallTotalAvg => resolvedChannelWeekAvg(
+    channels.weHallTotalWeeks,
+    channels.weHallTotal,
+    isWeekend: true,
+  );
+  double? get resolvedWeRemoteTotalAvg {
+    final z = resolvedWeZoomTotalAvg;
+    final w = resolvedWeWhatsappTotalAvg;
+    if (z == null && w == null) return null;
+    return (z ?? 0.0) + (w ?? 0.0);
+  }
+
+  double? get resolvedWeRemoteNativosAvg {
+    final z = resolvedWeZoomNativosAvg;
+    final w = resolvedWeWhatsappNativosAvg;
+    if (z == null && w == null) return null;
+    return (z ?? 0.0) + (w ?? 0.0);
+  }
+
   List<Map<String, dynamic>> get meetingLogs {
     final sub = raw['fa_meeting_log'];
     if (sub is List) {
@@ -3177,6 +3351,7 @@ class HourglassCircuitOverseerSummary {
   final List<HourglassRegionClosingSummary> regionClosingSummaries;
   final List<HourglassFieldAlert> alerts;
   final Map<String, List<HourglassPublisher>> publisherTagGroups;
+  final double avgPeriodRosterTotal;
 
   const HourglassCircuitOverseerSummary({
     required this.monthsWindow,
@@ -3217,6 +3392,7 @@ class HourglassCircuitOverseerSummary {
     this.regionClosingSummaries = const [],
     this.alerts = const [],
     this.publisherTagGroups = const {},
+    this.avgPeriodRosterTotal = 0,
   });
 
   static double? _avgNums(Iterable<double?> vals) {
@@ -3236,10 +3412,10 @@ class HourglassCircuitOverseerSummary {
   ]);
 
   double? get avgNativeMidweekAttendance =>
-      _avgNums(recentAttendance.map((a) => a.channels.mwNativosAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedMidweekNativesAvg));
 
   double? get avgNativeWeekendAttendance =>
-      _avgNums(recentAttendance.map((a) => a.channels.weNativosAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedWeekendNativesAvg));
 
   double? get nativeMidweekPctOfRegistered =>
       (avgNativeMidweekAttendance != null && nativeTotalCount > 0)
@@ -3252,33 +3428,33 @@ class HourglassCircuitOverseerSummary {
       : null;
 
   double? get avgZoomMidweekTotal =>
-      _avgNums(recentAttendance.map((a) => a.channels.mwZoomTotalAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedMwZoomTotalAvg));
   double? get avgZoomMidweekNativos =>
-      _avgNums(recentAttendance.map((a) => a.channels.mwZoomNativosAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedMwZoomNativosAvg));
   double? get avgZoomWeekendTotal =>
-      _avgNums(recentAttendance.map((a) => a.channels.weZoomTotalAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedWeZoomTotalAvg));
   double? get avgZoomWeekendNativos =>
-      _avgNums(recentAttendance.map((a) => a.channels.weZoomNativosAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedWeZoomNativosAvg));
 
   double? get avgWhatsappMidweekTotal =>
-      _avgNums(recentAttendance.map((a) => a.channels.mwWhatsappTotalAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedMwWhatsappTotalAvg));
   double? get avgWhatsappMidweekNativos =>
-      _avgNums(recentAttendance.map((a) => a.channels.mwWhatsappNativosAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedMwWhatsappNativosAvg));
   double? get avgWhatsappWeekendTotal =>
-      _avgNums(recentAttendance.map((a) => a.channels.weWhatsappTotalAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedWeWhatsappTotalAvg));
   double? get avgWhatsappWeekendNativos =>
-      _avgNums(recentAttendance.map((a) => a.channels.weWhatsappNativosAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedWeWhatsappNativosAvg));
 
   double? get avgRemoteWeekendTotal =>
-      _avgNums(recentAttendance.map((a) => a.channels.weRemoteTotalAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedWeRemoteTotalAvg));
   double? get avgRemoteWeekendNativos =>
-      _avgNums(recentAttendance.map((a) => a.channels.weRemoteNativosAvg));
+      _avgNums(recentAttendance.map((a) => a.resolvedWeRemoteNativosAvg));
 
   double? get remoteWeekendSharePctOfS88 {
     final ratios = <double>[
       for (final a in recentAttendance)
-        if (a.weAvg > 0 && a.channels.weRemoteTotalAvg != null)
-          (a.channels.weRemoteTotalAvg! / a.weAvg) * 100.0,
+        if (a.weAvg > 0 && a.resolvedWeRemoteTotalAvg != null)
+          (a.resolvedWeRemoteTotalAvg! / a.weAvg) * 100.0,
     ];
     return ratios.isEmpty
         ? null
@@ -3292,10 +3468,131 @@ class HourglassCircuitOverseerSummary {
       ? (avgMidweekAttendance! / avgWeekendAttendance!) * 100.0
       : null;
 
-  double? get estimatedNonPublisherWeekendVisitors =>
-      (avgWeekendAttendance != null && activePublishersCount > 0)
-      ? avgWeekendAttendance! - activePublishersCount
-      : null;
+  double? get estimatedNonPublisherWeekendVisitors {
+    final baseRef = avgPeriodRosterTotal > 0
+        ? avgPeriodRosterTotal
+        : activePublishersCount.toDouble();
+    if (avgWeekendAttendance == null || baseRef <= 0) return null;
+    return avgWeekendAttendance! - baseRef;
+  }
+}
+
+/// Regras configuráveis e ajustes pontuais persistentes do módulo Hourglass (exportáveis/importáveis via JSON).
+class HourglassRulesConfig {
+  final String scReportTitle;
+  final String whatsappStartMonth;
+  final bool requireNativeMajorityInRemote;
+  final double regularPioneerAnnualQuota;
+  final double specialPioneerAnnualQuota;
+  final double pioneerAlertMonthlyHours;
+  final int territoryDueDays;
+  final int territoryOverdueDays;
+  final String scCustomNotes;
+  final Map<String, dynamic> scMetricOverrides;
+
+  const HourglassRulesConfig({
+    this.scReportTitle = 'RELATÓRIO VISITA DO SUPERINTENDENTE DE CIRCUITO',
+    this.whatsappStartMonth = '2026-06',
+    this.requireNativeMajorityInRemote = true,
+    this.regularPioneerAnnualQuota = 600.0,
+    this.specialPioneerAnnualQuota = 1200.0,
+    this.pioneerAlertMonthlyHours = 60.0,
+    this.territoryDueDays = 90,
+    this.territoryOverdueDays = 180,
+    this.scCustomNotes = '',
+    this.scMetricOverrides = const {},
+  });
+
+  String get effectiveScReportTitle {
+    final t = scReportTitle.trim();
+    if (t.isEmpty || t.toUpperCase().startsWith('DOSSIÊ VISITA')) {
+      return 'RELATÓRIO VISITA DO SUPERINTENDENTE DE CIRCUITO';
+    }
+    return t;
+  }
+
+  bool get isDefault =>
+      scReportTitle.trim() ==
+          'RELATÓRIO VISITA DO SUPERINTENDENTE DE CIRCUITO' &&
+      whatsappStartMonth == '2026-06' &&
+      requireNativeMajorityInRemote == true &&
+      regularPioneerAnnualQuota == 600.0 &&
+      specialPioneerAnnualQuota == 1200.0 &&
+      pioneerAlertMonthlyHours == 60.0 &&
+      territoryDueDays == 90 &&
+      territoryOverdueDays == 180 &&
+      scCustomNotes.trim().isEmpty &&
+      scMetricOverrides.isEmpty;
+
+  factory HourglassRulesConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null || json.isEmpty) return const HourglassRulesConfig();
+    final rawTitle = json['scReportTitle']?.toString().trim() ?? '';
+    return HourglassRulesConfig(
+      scReportTitle: rawTitle.isNotEmpty
+          ? rawTitle
+          : 'RELATÓRIO VISITA DO SUPERINTENDENTE DE CIRCUITO',
+      whatsappStartMonth:
+          json['whatsappStartMonth']?.toString().trim().isNotEmpty == true
+          ? json['whatsappStartMonth'].toString().trim()
+          : '2026-06',
+      requireNativeMajorityInRemote:
+          json['requireNativeMajorityInRemote'] != false,
+      regularPioneerAnnualQuota:
+          (json['regularPioneerAnnualQuota'] as num?)?.toDouble() ?? 600.0,
+      specialPioneerAnnualQuota:
+          (json['specialPioneerAnnualQuota'] as num?)?.toDouble() ?? 1200.0,
+      pioneerAlertMonthlyHours:
+          (json['pioneerAlertMonthlyHours'] as num?)?.toDouble() ?? 60.0,
+      territoryDueDays: (json['territoryDueDays'] as num?)?.toInt() ?? 90,
+      territoryOverdueDays:
+          (json['territoryOverdueDays'] as num?)?.toInt() ?? 180,
+      scCustomNotes: json['scCustomNotes']?.toString() ?? '',
+      scMetricOverrides: json['scMetricOverrides'] is Map
+          ? Map<String, dynamic>.from(json['scMetricOverrides'] as Map)
+          : const {},
+    );
+  }
+
+  HourglassRulesConfig mergePatch(Map<String, dynamic> patch) {
+    final base = toJson();
+    patch.forEach((k, v) {
+      if (v != null) base[k] = v;
+    });
+    return HourglassRulesConfig.fromJson(base);
+  }
+
+  Map<String, dynamic> toJson() => {
+    'scReportTitle': effectiveScReportTitle,
+    'whatsappStartMonth': whatsappStartMonth,
+    'requireNativeMajorityInRemote': requireNativeMajorityInRemote,
+    'regularPioneerAnnualQuota': regularPioneerAnnualQuota,
+    'specialPioneerAnnualQuota': specialPioneerAnnualQuota,
+    'pioneerAlertMonthlyHours': pioneerAlertMonthlyHours,
+    'territoryDueDays': territoryDueDays,
+    'territoryOverdueDays': territoryOverdueDays,
+    if (scCustomNotes.trim().isNotEmpty) 'scCustomNotes': scCustomNotes.trim(),
+    if (scMetricOverrides.isNotEmpty) 'scMetricOverrides': scMetricOverrides,
+  };
+}
+
+class HourglassTerritoryMatch {
+  final HourglassTerritory territory;
+  final bool isInsidePolygon;
+  final double distanceMeters;
+
+  const HourglassTerritoryMatch({
+    required this.territory,
+    required this.isInsidePolygon,
+    required this.distanceMeters,
+  });
+
+  String get reasonLabel {
+    if (isInsidePolygon) return 'Dentro do polígono do cartão';
+    if (distanceMeters < 1000) {
+      return 'A ${distanceMeters.round()} m (mais próximo)';
+    }
+    return 'A ${(distanceMeters / 1000.0).toStringAsFixed(2)} km';
+  }
 }
 
 enum HourglassFieldAlertSeverity { urgent, attention, info }
@@ -3334,6 +3631,7 @@ class HourglassWorkspace {
   final List<HourglassTerritoryRecord> territoryRecords;
   final List<HourglassTerritoryAddress> territoryAddresses;
   final HourglassPublicationsState publications;
+  final HourglassRulesConfig rules;
   final bool attendanceSheetSeeded;
   final bool publisherTagsSeeded;
   final bool cityCensusSepOctSeeded;
@@ -3356,6 +3654,7 @@ class HourglassWorkspace {
     this.territoryRecords = const [],
     this.territoryAddresses = const [],
     this.publications = const HourglassPublicationsState(),
+    this.rules = const HourglassRulesConfig(),
     this.attendanceSheetSeeded = false,
     this.publisherTagsSeeded = false,
     this.cityCensusSepOctSeeded = false,
@@ -3923,7 +4222,11 @@ class HourglassWorkspace {
         0,
         (sum, r) => sum + (r.studies ?? 0),
       );
-      final quota = p.rpQuota ?? (p.isSpecialPioneer ? 1200.0 : 600.0);
+      final quota =
+          p.rpQuota ??
+          (p.isSpecialPioneer
+              ? rules.specialPioneerAnnualQuota
+              : rules.regularPioneerAnnualQuota);
       final expected = (monthsElapsedInSy * (quota / 12.0));
       pacing.add(
         HourglassPioneerPacing(
@@ -5607,6 +5910,23 @@ class HourglassWorkspace {
                     ? 'Últimos $monthsWindow meses'
                     : _formatSpanLabel(spanKeys)));
 
+    final baseByMonth = {
+      for (final m in totals)
+        if (m.grandRosterActiveCount > 0) m.month: m.grandRosterActiveCount,
+    };
+    final periodBaseList = <int>[
+      for (final a in recentAtt) baseByMonth[a.month] ?? activePubs.length,
+    ];
+    final avgPeriodBaseTotal = periodBaseList.isNotEmpty
+        ? periodBaseList.fold<int>(0, (s, v) => s + v) / periodBaseList.length
+        : (recentTotals.isNotEmpty
+              ? recentTotals.fold<int>(
+                      0,
+                      (s, m) => s + m.grandRosterActiveCount,
+                    ) /
+                    recentTotals.length
+              : activePubs.length.toDouble());
+
     return HourglassCircuitOverseerSummary(
       monthsWindow: effMonthsCount,
       periodLabel: periodLabel,
@@ -5660,6 +5980,7 @@ class HourglassWorkspace {
       regionClosingSummaries: buildRegionCoverageSummaries(now: refNow),
       alerts: buildFieldPastoralAlerts(now: refNow),
       publisherTagGroups: buildPublisherTagGroups(),
+      avgPeriodRosterTotal: avgPeriodBaseTotal,
     );
   }
 
@@ -5892,7 +6213,7 @@ class HourglassWorkspace {
       )) {
         if (!p.publisher.isSpecialPioneer &&
             p.remainingAnnualHours > 0 &&
-            p.requiredMonthlyHoursRemaining > 60.0) {
+            p.requiredMonthlyHoursRemaining > rules.pioneerAlertMonthlyHours) {
           alerts.add(
             HourglassFieldAlert(
               severity: p.requiredMonthlyHoursRemaining >= 75.0
@@ -5949,6 +6270,163 @@ class HourglassWorkspace {
         .toList();
   }
 
+  /// Calcula distância geodésica aproximada em metros (Haversine).
+  static double geoDistanceMeters(
+    double lat1,
+    double lon1,
+    double lat2,
+    double lon2,
+  ) {
+    const r = 6371000.0;
+    final dLat = (lat2 - lat1) * math.pi / 180.0;
+    final dLon = (lon2 - lon1) * math.pi / 180.0;
+    final a =
+        math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(lat1 * math.pi / 180.0) *
+            math.cos(lat2 * math.pi / 180.0) *
+            math.sin(dLon / 2) *
+            math.sin(dLon / 2);
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a));
+  }
+
+  /// Verifica por ray-casting se o ponto `(lat, lon)` está dentro do anel [ring].
+  static bool geoContainsPoint(
+    List<GeoPointLatLng> ring,
+    double lat,
+    double lon,
+  ) {
+    if (ring.length < 3) return false;
+    var inside = false;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      final xi = ring[i].longitude;
+      final yi = ring[i].latitude;
+      final xj = ring[j].longitude;
+      final yj = ring[j].latitude;
+      final denom = (yj - yi).abs() < 1e-12 ? 1e-12 : (yj - yi);
+      final intersect =
+          ((yi > lat) != (yj > lat)) &&
+          (lon < (xj - xi) * (lat - yi) / denom + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  static double _distanceToSegmentMeters(
+    double lat,
+    double lon,
+    GeoPointLatLng a,
+    GeoPointLatLng b,
+  ) {
+    final cosLat = math.cos(lat * math.pi / 180.0);
+    final ax = (a.longitude - lon) * 111320.0 * cosLat;
+    final ay = (a.latitude - lat) * 110540.0;
+    final bx = (b.longitude - lon) * 111320.0 * cosLat;
+    final by = (b.latitude - lat) * 110540.0;
+    final dx = bx - ax;
+    final dy = by - ay;
+    final len2 = dx * dx + dy * dy;
+    if (len2 <= 1e-9) return math.sqrt(ax * ax + ay * ay);
+    final t = (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0);
+    final px = ax + t * dx;
+    final py = ay + t * dy;
+    return math.sqrt(px * px + py * py);
+  }
+
+  /// Pesquisa os melhores cartões de território para inserir um novo endereço
+  /// pela coordenada `(latitude, longitude)`: prioriza polígonos que contêm o ponto,
+  /// depois o cartão mais próximo (bordas de polígono, anotações ou endereços já salvos).
+  List<HourglassTerritoryMatch> recommendTerritoriesForLocation({
+    required double latitude,
+    required double longitude,
+    int limit = 5,
+    bool includeDisabled = false,
+  }) {
+    final addrsByTid = <int, List<HourglassTerritoryAddress>>{};
+    for (final a in territoryAddresses) {
+      addrsByTid.putIfAbsent(a.territoryId, () => []).add(a);
+    }
+    final matches = <HourglassTerritoryMatch>[];
+    for (final t in territories) {
+      if (!includeDisabled && t.disabled) continue;
+      final polys = t.extractPolygons();
+      var inside = false;
+      var minDist = double.infinity;
+      for (final ring in polys) {
+        if (geoContainsPoint(ring, latitude, longitude)) {
+          inside = true;
+          minDist = 0.0;
+          break;
+        }
+        for (var i = 0; i < ring.length; i++) {
+          final next = ring[(i + 1) % ring.length];
+          final d = _distanceToSegmentMeters(
+            latitude,
+            longitude,
+            ring[i],
+            next,
+          );
+          if (d < minDist) minDist = d;
+        }
+      }
+      if (!inside) {
+        for (final ann in t.extractAnnotations()) {
+          final d = geoDistanceMeters(
+            latitude,
+            longitude,
+            ann.point.latitude,
+            ann.point.longitude,
+          );
+          if (d < minDist) minDist = d;
+        }
+        final linked = addrsByTid[t.id] ?? const [];
+        for (final a in linked) {
+          if (a.hasValidCoordinates) {
+            final d = geoDistanceMeters(
+              latitude,
+              longitude,
+              a.latitude!,
+              a.longitude!,
+            );
+            if (d < minDist) minDist = d;
+          }
+        }
+        if (!minDist.isFinite) {
+          final c = t.centroidPoint(linkedAddresses: linked);
+          if (c != null) {
+            minDist = geoDistanceMeters(
+              latitude,
+              longitude,
+              c.latitude,
+              c.longitude,
+            );
+          }
+        }
+      }
+      if (minDist.isFinite) {
+        matches.add(
+          HourglassTerritoryMatch(
+            territory: t,
+            isInsidePolygon: inside,
+            distanceMeters: minDist,
+          ),
+        );
+      }
+    }
+    matches.sort((a, b) {
+      if (a.isInsidePolygon != b.isInsidePolygon) {
+        return a.isInsidePolygon ? -1 : 1;
+      }
+      final dc = a.distanceMeters.compareTo(b.distanceMeters);
+      return dc != 0
+          ? dc
+          : compareNaturalTerritoryNumber(
+              a.territory.number,
+              b.territory.number,
+            );
+    });
+    return matches.take(limit).toList();
+  }
+
   HourglassWorkspace copyWith({
     HourglassCongregation? congregation,
     List<HourglassPublisher>? publishers,
@@ -5965,6 +6443,7 @@ class HourglassWorkspace {
     List<HourglassTerritoryRecord>? territoryRecords,
     List<HourglassTerritoryAddress>? territoryAddresses,
     HourglassPublicationsState? publications,
+    HourglassRulesConfig? rules,
     bool? attendanceSheetSeeded,
     bool? publisherTagsSeeded,
     bool? cityCensusSepOctSeeded,
@@ -5987,6 +6466,7 @@ class HourglassWorkspace {
       territoryRecords: territoryRecords ?? this.territoryRecords,
       territoryAddresses: territoryAddresses ?? this.territoryAddresses,
       publications: publications ?? this.publications,
+      rules: rules ?? this.rules,
       attendanceSheetSeeded:
           attendanceSheetSeeded ?? this.attendanceSheetSeeded,
       publisherTagsSeeded: publisherTagsSeeded ?? this.publisherTagsSeeded,

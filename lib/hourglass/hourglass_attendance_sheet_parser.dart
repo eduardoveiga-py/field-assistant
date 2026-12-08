@@ -130,21 +130,53 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
     }
     var zTot = (remoteTot * zoomShare).round().clamp(0, remoteTot);
     var wTot = remoteTot - zTot;
-    // Participantes de WhatsApp tendem a ser majoritariamente nativos; Zoom cobre o restante
-    var wNat = math.min(wTot, math.max(0, (safeNat * 0.48).round()));
+
+    // Garante maioria de nativos tanto no Zoom quanto no WhatsApp sempre que possível
+    final zMinMaj = zTot > 0 ? (zTot ~/ 2) + 1 : 0;
+    final wMinMaj = wTot > 0 ? (wTot ~/ 2) + 1 : 0;
+    if (safeNat < zMinMaj + wMinMaj && wTot > 0) {
+      final spareNonNat = (remoteTot - safeNat).clamp(0, remoteTot);
+      if (spareNonNat < zTot + wTot - safeNat) {
+        wTot = math.min(wTot, math.max(0, safeNat - zMinMaj));
+        zTot = remoteTot - wTot;
+      }
+    }
+    var wNat = wTot > 0
+        ? math.min(
+            wTot,
+            math.max((wTot ~/ 2) + 1, (safeNat * (wTot / remoteTot)).round()),
+          )
+        : 0;
+    if (wNat > safeNat) wNat = safeNat;
     var zNat = safeNat - wNat;
     if (zNat > zTot) {
       final overflow = zNat - zTot;
       zNat = zTot;
       wNat = math.min(wTot, wNat + overflow);
     }
+    if (zTot > 0 && zNat <= zTot / 2 && wNat > ((wTot ~/ 2) + 1)) {
+      final shift = math.min(
+        ((zTot ~/ 2) + 1) - zNat,
+        wNat - ((wTot ~/ 2) + 1),
+      );
+      if (shift > 0) {
+        zNat += shift;
+        wNat -= shift;
+      }
+    }
+    if (wTot > 0 && wNat <= wTot / 2 && zNat > ((zTot ~/ 2) + 1)) {
+      final shift = math.min(
+        ((wTot ~/ 2) + 1) - wNat,
+        zNat - ((zTot ~/ 2) + 1),
+      );
+      if (shift > 0) {
+        wNat += shift;
+        zNat -= shift;
+      }
+    }
     return (zTot: zTot, zNat: zNat, wTot: wTot, wNat: wNat);
   }
 
-  /// Aplica planilha (Set–Dez/2026) + registros pontuais informados (Jan, Jun, Ago,
-  /// Set, Out, Nov) e preenche lacunas de nativos/remoto de Junho a Novembro/2026
-  /// respeitando rigorosamente os totais existentes e a ausência de WhatsApp antes
-  /// de 07/06/2026 e em Julho/2026.
   static List<HourglassAttendanceRow> applyDefaultTicunaSheet(
     List<HourglassAttendanceRow> current, {
     List<HourglassPublisher> publishers = const [],
@@ -157,10 +189,9 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
       overwriteExistingWeeks: overwriteExistingWeeks,
     );
 
-    final activeNativeRoster = publishers
-        .where((p) => !p.isInactive && p.isNativeTicuna)
-        .length;
-    final nativeMaxCap = activeNativeRoster > 0 ? activeNativeRoster + 6 : 60;
+    // Nativos na assistência incluem estudantes bíblicos, familiares e visitantes ticunas,
+    // portanto o teto real de nativos numa reunião é a assistência total (nunca o número do rol + 6).
+    const nativeMaxCap = 200;
 
     final byGroupOthers = <HourglassAttendanceRow>[];
     final primaryByMonth = <String, HourglassAttendanceRow>{};
@@ -656,6 +687,295 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
       ...primaryByMonth.values,
       ...byGroupOthers,
     ]..sort((a, b) => b.month.compareTo(a.month));
+    return reconcileChannelMajorityAndPreJuneWhatsapp(out);
+  }
+
+  /// Ajusta posições entre canais (`Salão`, `Zoom`, `WhatsApp`) preservando rigorosamente
+  /// os totais S-88 (`mwWeeks`/`weWeeks`/`mwAvg`/`weAvg`) e o total mensal de Nativos:
+  /// 1) Antes de [whatsappStartMonth] (e em Jul/2026), remove WhatsApp e consolida o remoto no Zoom;
+  /// 2) Remove zeros espúrios em semanas sem reunião no S-88;
+  /// 3) Quando [requireNativeMajority] é true, garante maioria nativa (>50%) em Zoom e WhatsApp.
+  static List<HourglassAttendanceRow>
+  reconcileChannelMajorityAndPreJuneWhatsapp(
+    List<HourglassAttendanceRow> rows, {
+    String whatsappStartMonth = '2026-06',
+    bool requireNativeMajority = true,
+  }) {
+    final out = <HourglassAttendanceRow>[];
+    for (final row in rows) {
+      if (row.attendanceGroupId != 0 || !row.channels.hasAnyData) {
+        out.add(row);
+        continue;
+      }
+      final ch = row.channels;
+      final preWhatsapp = row.month.compareTo(whatsappStartMonth) < 0;
+      final isJuly2026 = row.month == '2026-07';
+      final disallowWa = preWhatsapp || isJuly2026;
+
+      HourglassAttendanceRow fixed = row;
+      List<int?> cleanByS88(List<int?> src, List<int?> s88) {
+        final hasS88 = s88.any((v) => v != null && v > 0);
+        return [
+          for (var i = 0; i < 5; i++)
+            (hasS88 && (i >= s88.length || s88[i] == null || s88[i]! <= 0))
+                ? null
+                : (i < src.length ? src[i] : null),
+        ];
+      }
+
+      List<int?> rebalanceSide({
+        required List<int?> s88Weeks,
+        required List<int?> natW,
+        required List<int?> hTotW,
+        required List<int?> hNatW,
+        required List<int?> zTotW,
+        required List<int?> zNatW,
+        required List<int?> waTotW,
+        required List<int?> waNatW,
+        required List<int?> outNatW,
+        required List<int?> outHTotW,
+        required List<int?> outHNatW,
+        required List<int?> outZTotW,
+        required List<int?> outZNatW,
+        required List<int?> outWaTotW,
+        required List<int?> outWaNatW,
+      }) {
+        for (var i = 0; i < 5; i++) {
+          final tot =
+              (i < s88Weeks.length && s88Weeks[i] != null && s88Weeks[i]! > 0)
+              ? s88Weeks[i]!
+              : null;
+          if (tot == null && s88Weeks.any((v) => v != null && v > 0)) {
+            outNatW[i] = null;
+            outHTotW[i] = null;
+            outHNatW[i] = null;
+            outZTotW[i] = null;
+            outZNatW[i] = null;
+            outWaTotW[i] = null;
+            outWaNatW[i] = null;
+            continue;
+          }
+
+          var hT = outHTotW[i] ?? 0;
+          var hN = outHNatW[i] ?? 0;
+          var zT = outZTotW[i] ?? 0;
+          var zN = outZNatW[i] ?? 0;
+          var wT = disallowWa ? 0 : (outWaTotW[i] ?? 0);
+          var wN = disallowWa ? 0 : (outWaNatW[i] ?? 0);
+
+          if (disallowWa) {
+            final hadWaT = waTotW[i] ?? 0;
+            final hadWaN = waNatW[i] ?? 0;
+            if (hadWaT > 0 || hadWaN > 0) {
+              zT += hadWaT;
+              zN += hadWaN;
+            }
+            outWaTotW[i] = null;
+            outWaNatW[i] = null;
+          }
+
+          final hasAnyChannel =
+              outHTotW[i] != null ||
+              outHNatW[i] != null ||
+              outZTotW[i] != null ||
+              outZNatW[i] != null ||
+              zT > 0 ||
+              zN > 0 ||
+              (!disallowWa && (outWaTotW[i] != null || outWaNatW[i] != null));
+          if (!hasAnyChannel) continue;
+
+          final weekNatTarget = math.max(outNatW[i] ?? 0, hN + zN + wN);
+          final safeNatTarget = tot != null
+              ? math.min(weekNatTarget, tot)
+              : weekNatTarget;
+          if (outNatW[i] != null || weekNatTarget > 0) {
+            outNatW[i] = safeNatTarget;
+          }
+
+          if (tot != null && hT == 0 && zT + wT <= tot) {
+            hT = math.max(0, tot - zT - wT);
+          }
+
+          if (requireNativeMajority) {
+            final minZ = zT > 0 ? (zT ~/ 2) + 1 : 0;
+            final minW = wT > 0 ? (wT ~/ 2) + 1 : 0;
+
+            // 1. Primeiro equilibra Zoom Nat vs WA Nat entre si mantendo totais intactos
+            if (zT > 0 && zN < minZ && wN > minW) {
+              final give = math.min(minZ - zN, wN - minW);
+              zN += give;
+              wN -= give;
+            }
+            if (wT > 0 && wN < minW && zN > minZ) {
+              final give = math.min(minW - wN, zN - minZ);
+              wN += give;
+              zN -= give;
+            }
+
+            // 2. Se ainda faltar nativo no remoto, puxa nativos disponíveis do Salão (mantendo weekNatTarget)
+            if (zT > 0 && zN < minZ && hN > 0) {
+              final need = math.min(minZ - zN, zT - zN);
+              final take = math.min(need, hN);
+              zN += take;
+              hN -= take;
+            }
+            if (wT > 0 && wN < minW && hN > 0) {
+              final need = math.min(minW - wN, wT - wN);
+              final take = math.min(need, hN);
+              wN += take;
+              hN -= take;
+            }
+
+            // 3. Se os não-nativos no Zoom ou WA excederem os nativos disponíveis na reunião,
+            // transfere o excedente de não-nativos do canal remoto para o Salão (total S-88 & nativos S-88 ficam 100% iguais!)
+            if (zT > 0 && zN <= zT / 2) {
+              final maxAllowedZT = math.max(0, zN * 2 - 1);
+              if (zT > maxAllowedZT) {
+                final moveToHall = zT - maxAllowedZT;
+                zT = maxAllowedZT;
+                if (tot != null) hT += moveToHall;
+              }
+            }
+            if (wT > 0 && wN <= wT / 2) {
+              final maxAllowedWT = math.max(0, wN * 2 - 1);
+              if (wT > maxAllowedWT) {
+                final moveToHall = wT - maxAllowedWT;
+                wT = maxAllowedWT;
+                if (tot != null) hT += moveToHall;
+              }
+            }
+
+            // Garante consistência da soma hN + zN + wN == safeNatTarget quando possível
+            final curSumN = hN + zN + wN;
+            if (curSumN < safeNatTarget) {
+              var rem = safeNatTarget - curSumN;
+              if (wT > wN && !disallowWa) {
+                final addW = math.min(rem, wT - wN);
+                wN += addW;
+                rem -= addW;
+              }
+              if (rem > 0 && zT > zN) {
+                final addZ = math.min(rem, zT - zN);
+                zN += addZ;
+                rem -= addZ;
+              }
+              if (rem > 0) {
+                if (tot != null && hT - hN >= rem) {
+                  hN += rem;
+                } else {
+                  hN += rem;
+                }
+              }
+            }
+          }
+
+          if (outHTotW[i] != null || hT > 0) outHTotW[i] = hT;
+          if (outHNatW[i] != null || hN > 0) outHNatW[i] = hN;
+          if (outZTotW[i] != null || zT > 0) outZTotW[i] = zT;
+          if (outZNatW[i] != null || zN > 0) outZNatW[i] = zN;
+          if (!disallowWa) {
+            if (outWaTotW[i] != null || wT > 0) outWaTotW[i] = wT;
+            if (outWaNatW[i] != null || wN > 0) outWaNatW[i] = wN;
+          }
+        }
+        return outNatW;
+      }
+
+      final mwNatW = cleanByS88(ch.mwNativosWeeks, row.mwWeeks);
+      final weNatW = cleanByS88(ch.weNativosWeeks, row.weWeeks);
+      final mwHTotW = cleanByS88(ch.mwHallTotalWeeks, row.mwWeeks);
+      final weHTotW = cleanByS88(ch.weHallTotalWeeks, row.weWeeks);
+      final mwHNatW = cleanByS88(ch.mwHallNativosWeeks, row.mwWeeks);
+      final weHNatW = cleanByS88(ch.weHallNativosWeeks, row.weWeeks);
+      final mwZTotW = cleanByS88(ch.mwZoomTotalWeeks, row.mwWeeks);
+      final weZTotW = cleanByS88(ch.weZoomTotalWeeks, row.weWeeks);
+      final mwZNatW = cleanByS88(ch.mwZoomNativosWeeks, row.mwWeeks);
+      final weZNatW = cleanByS88(ch.weZoomNativosWeeks, row.weWeeks);
+      final mwWaTotW = disallowWa
+          ? List<int?>.filled(5, null)
+          : cleanByS88(ch.mwWhatsappTotalWeeks, row.mwWeeks);
+      final weWaTotW = disallowWa
+          ? List<int?>.filled(5, null)
+          : cleanByS88(ch.weWhatsappTotalWeeks, row.weWeeks);
+      final mwWaNatW = disallowWa
+          ? List<int?>.filled(5, null)
+          : cleanByS88(ch.mwWhatsappNativosWeeks, row.mwWeeks);
+      final weWaNatW = disallowWa
+          ? List<int?>.filled(5, null)
+          : cleanByS88(ch.weWhatsappNativosWeeks, row.weWeeks);
+
+      rebalanceSide(
+        s88Weeks: row.mwWeeks,
+        natW: ch.mwNativosWeeks,
+        hTotW: ch.mwHallTotalWeeks,
+        hNatW: ch.mwHallNativosWeeks,
+        zTotW: ch.mwZoomTotalWeeks,
+        zNatW: ch.mwZoomNativosWeeks,
+        waTotW: ch.mwWhatsappTotalWeeks,
+        waNatW: ch.mwWhatsappNativosWeeks,
+        outNatW: mwNatW,
+        outHTotW: mwHTotW,
+        outHNatW: mwHNatW,
+        outZTotW: mwZTotW,
+        outZNatW: mwZNatW,
+        outWaTotW: mwWaTotW,
+        outWaNatW: mwWaNatW,
+      );
+      rebalanceSide(
+        s88Weeks: row.weWeeks,
+        natW: ch.weNativosWeeks,
+        hTotW: ch.weHallTotalWeeks,
+        hNatW: ch.weHallNativosWeeks,
+        zTotW: ch.weZoomTotalWeeks,
+        zNatW: ch.weZoomNativosWeeks,
+        waTotW: ch.weWhatsappTotalWeeks,
+        waNatW: ch.weWhatsappNativosWeeks,
+        outNatW: weNatW,
+        outHTotW: weHTotW,
+        outHNatW: weHNatW,
+        outZTotW: weZTotW,
+        outZNatW: weZNatW,
+        outWaTotW: weWaTotW,
+        outWaNatW: weWaNatW,
+      );
+
+      final nextCh = HourglassAttendanceChannels.fromWeekly(
+        mwNativosWeeks: mwNatW,
+        weNativosWeeks: weNatW,
+        mwHallTotalWeeks: mwHTotW,
+        weHallTotalWeeks: weHTotW,
+        mwHallNativosWeeks: mwHNatW,
+        weHallNativosWeeks: weHNatW,
+        mwZoomTotalWeeks: mwZTotW,
+        weZoomTotalWeeks: weZTotW,
+        mwZoomNativosWeeks: mwZNatW,
+        weZoomNativosWeeks: weZNatW,
+        mwWhatsappTotalWeeks: mwWaTotW,
+        weWhatsappTotalWeeks: weWaTotW,
+        mwWhatsappNativosWeeks: mwWaNatW,
+        weWhatsappNativosWeeks: weWaNatW,
+        mwNativosFallback: ch.mwNativos,
+        weNativosFallback: ch.weNativos,
+        mwHallTotalFallback: ch.mwHallTotal,
+        weHallTotalFallback: ch.weHallTotal,
+        mwHallNativosFallback: ch.mwHallNativos,
+        weHallNativosFallback: ch.weHallNativos,
+        mwZoomTotalFallback: disallowWa && (ch.mwWhatsappTotal ?? 0) > 0
+            ? (ch.mwZoomTotal ?? 0) + (ch.mwWhatsappTotal ?? 0)
+            : ch.mwZoomTotal,
+        weZoomTotalFallback: disallowWa && (ch.weWhatsappTotal ?? 0) > 0
+            ? (ch.weZoomTotal ?? 0) + (ch.weWhatsappTotal ?? 0)
+            : ch.weZoomTotal,
+        mwZoomNativosFallback: disallowWa && (ch.mwWhatsappNativos ?? 0) > 0
+            ? (ch.mwZoomNativos ?? 0) + (ch.mwWhatsappNativos ?? 0)
+            : ch.mwZoomNativos,
+        weZoomNativosFallback: disallowWa && (ch.weWhatsappNativos ?? 0) > 0
+            ? (ch.weZoomNativos ?? 0) + (ch.weWhatsappNativos ?? 0)
+            : ch.weZoomNativos,
+      );
+      fixed = row.copyWithChannels(nextCh);
+      out.add(fixed);
+    }
     return out;
   }
 
