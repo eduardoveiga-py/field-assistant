@@ -440,5 +440,381 @@ void main() {
       expect(ws.publications.thumbnailsBase64['pub_a'], hugeThumb1);
       expect(ws.publications.thumbnailsBase64['pub_b'], hugeThumb2);
     });
+
+    test('Mesclagem 3-way de thumbnails com baseData preserva exclusões locais, edições remotas e flags', () {
+      final tBase = DateTime.utc(2026, 12, 8, 9, 0);
+      final baseRec = {
+        'id': HourglassRepository.slicePubThumbsId,
+        'content': {
+          'thumbnailsBase64': {
+            'pub_keep': 'K1',
+            'pub_del': 'D1',
+            'pub_upd': 'U1',
+          },
+        },
+        'revision': 1,
+        'updatedAt': tBase.toIso8601String(),
+      };
+      final localRec = {
+        'id': HourglassRepository.slicePubThumbsId,
+        'content': jsonEncode({
+          'thumbnailsBase64': {
+            'pub_keep': 'K1',
+            'pub_upd': 'U1',
+            'pub_both': 'L_NEW',
+            'pub_only_l': 'ONLY_L',
+          },
+          'fa_seeded_pub_covers_v1': true,
+        }),
+        'revision': 3,
+        'updatedAt': tBase.add(const Duration(seconds: 20)).toIso8601String(),
+      };
+      final remoteRec = {
+        'id': HourglassRepository.slicePubThumbsId,
+        'content': jsonEncode({
+          'thumbnailsBase64': {
+            'pub_keep': 'K1',
+            'pub_del': 'D1',
+            'pub_upd': 'U2',
+            'pub_both': 'R_NEW',
+            'pub_only_r': 'ONLY_R',
+          },
+          'fa_seeded_pub_covers_v2': true,
+        }),
+        'revision': 2,
+        'updatedAt': tBase.add(const Duration(seconds: 10)).toIso8601String(),
+      };
+
+      final res = SyncEngine.tryAutoMergeCollision(
+        table: 'knowledge_notes',
+        entityId: HourglassRepository.slicePubThumbsId,
+        localData: localRec,
+        remoteData: remoteRec,
+        baseData: baseRec,
+      );
+      expect(res.hasConflict, isFalse);
+      expect(res.mergedData['revision'], 3);
+      final merged = jsonDecode(
+        res.mergedData['content'] as String,
+      ) as Map<String, dynamic>;
+      final thumbs = (merged['thumbnailsBase64'] as Map).cast<String, String>();
+      expect(thumbs['pub_keep'], 'K1');
+      expect(thumbs.containsKey('pub_del'), isFalse);
+      expect(thumbs['pub_upd'], 'U2');
+      expect(thumbs['pub_both'], 'L_NEW');
+      expect(thumbs['pub_only_l'], 'ONLY_L');
+      expect(thumbs['pub_only_r'], 'ONLY_R');
+      expect(merged['fa_seeded_pub_covers_v1'], isTrue);
+      expect(merged['fa_seeded_pub_covers_v2'], isTrue);
+    });
+
+    test('HourglassSyncMerger mescla publicações (meses/linhas simuladas vs reais), territórios com boundaries/annotations e fallback JSON', () {
+      final tLocal = DateTime.utc(2026, 12, 8, 10, 0);
+      final tRemote = DateTime.utc(2026, 12, 8, 10, 5);
+
+      final pubMerged = HourglassSyncMerger.mergeRecords(
+        entityId: HourglassRepository.slicePublicationsId,
+        localData: {
+          'content': jsonEncode({
+            'initialized': true,
+            'fa_seeded_pub_covers_v1': true,
+            'fa_s28_include_outros_v1': true,
+            'categories': [
+              {'id': 'cat_1', 'name': 'Bíblias'},
+            ],
+            'items': [
+              {'id': 'pub_1', 'name': 'Bíblia Ticuna', 'includeInS28': true},
+            ],
+            'months': [
+              {
+                'month': '2026-10',
+                'isCounted': true,
+                'isSimulated': false,
+                'studyWatchtowerRequested': 12,
+                'workbookRequested': 0,
+                'lines': [
+                  {
+                    'publicationId': 'pub_1',
+                    'isSimulated': true,
+                    'received': 0,
+                  },
+                  {
+                    'publicationId': 'pub_2',
+                    'isSimulated': false,
+                    'received': 5,
+                  },
+                ],
+              },
+            ],
+          }),
+          'updatedAt': tLocal.toIso8601String(),
+        },
+        remoteData: {
+          'content': jsonEncode({
+            'initialized': false,
+            'categories': [
+              {'id': 'cat_1', 'name': 'Bíblias (Editado)'},
+              {'id': 'cat_2', 'name': 'Folhetos'},
+            ],
+            'items': [
+              {'id': 'pub_outros', 'name': 'Outros folhetos'},
+            ],
+            'months': [
+              {
+                'month': '2026-09',
+                'isCounted': false,
+                'isSimulated': false,
+                'lines': const [],
+              },
+              {
+                'month': '2026-10',
+                'isCounted': false,
+                'isSimulated': true,
+                'studyWatchtowerRequested': 0,
+                'workbookRequested': 15,
+                'lines': [
+                  {
+                    'publicationId': 'pub_1',
+                    'isSimulated': false,
+                    'received': 20,
+                  },
+                  {
+                    'publicationId': 'pub_2',
+                    'isSimulated': false,
+                    'received': 9,
+                  },
+                ],
+              },
+            ],
+          }),
+          'updatedAt': tRemote.toIso8601String(),
+        },
+      );
+      final pubContent =
+          jsonDecode(pubMerged['content'] as String) as Map<String, dynamic>;
+      expect(pubContent['initialized'], isTrue);
+      expect(pubContent['fa_seeded_pub_covers_v1'], isTrue);
+      expect(pubContent['fa_s28_include_outros_v1'], isTrue);
+      final months = (pubContent['months'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(months.map((m) => m['month']), ['2026-09', '2026-10']);
+      final oct = months[1];
+      expect(oct['isCounted'], isTrue);
+      expect(oct['isSimulated'], isFalse);
+      expect(oct['studyWatchtowerRequested'], 12);
+      expect(oct['workbookRequested'], 15);
+      final octLines = (oct['lines'] as List).cast<Map<String, dynamic>>();
+      expect(octLines[0]['isSimulated'], isFalse);
+      expect(octLines[0]['received'], 20);
+      expect(octLines[1]['received'], 9);
+
+      final terrMerged = HourglassSyncMerger.mergeRecords(
+        entityId: HourglassRepository.sliceTerritoriesId,
+        localData: {
+          'content': jsonEncode({
+            'territories': [
+              {
+                'id': 1,
+                'number': 'B01',
+                'boundaries': '[[0,0],[1,1]]',
+                'annotations': 'Nota local',
+              },
+            ],
+            'territoryRecords': const [],
+          }),
+          'updatedAt': tLocal.toIso8601String(),
+        },
+        remoteData: {
+          'content': jsonEncode({
+            'territories': [
+              {'id': 1, 'number': 'B01', 'boundaries': '', 'annotations': null},
+            ],
+            'territoryRecords': const [],
+          }),
+          'updatedAt': tRemote.toIso8601String(),
+        },
+      );
+      final terrContent =
+          jsonDecode(terrMerged['content'] as String) as Map<String, dynamic>;
+      final t0 = (terrContent['territories'] as List).first as Map;
+      expect(t0['boundaries'], '[[0,0],[1,1]]');
+      expect(t0['annotations'], 'Nota local');
+
+      final malformed = HourglassSyncMerger.mergeRecords(
+        entityId: 'hourglass-custom-v1',
+        localData: {'content': '{invalid-json'},
+        remoteData: {
+          'content': <Object?, Object?>{'note': null, 'ok': 'yes'},
+        },
+      );
+      final malContent =
+          jsonDecode(malformed['content'] as String) as Map<String, dynamic>;
+      expect(malContent['ok'], 'yes');
+      expect(malContent.containsKey('note'), isTrue);
+    });
+
+    test('HourglassSyncMerger mescla endereços, pessoas, estatísticas e meta sem perda', () {
+      final tLocal = DateTime.utc(2026, 12, 8, 12, 0);
+      final tRemote = DateTime.utc(2026, 12, 8, 11, 0);
+
+      final addrRes = HourglassSyncMerger.mergeRecords(
+        entityId: HourglassRepository.sliceAddressesId,
+        localData: {
+          'content': jsonEncode({
+            'territoryAddresses': [
+              {'id': 1, 'territory_id': 1, 'line1': 'Rua A'},
+            ],
+          }),
+          'updatedAt': tLocal.toIso8601String(),
+        },
+        remoteData: {
+          'content': jsonEncode({
+            'territoryAddresses': [
+              {'id': 2, 'territory_id': 1, 'line1': 'Rua B'},
+            ],
+          }),
+          'updatedAt': tRemote.toIso8601String(),
+        },
+      );
+      final addrList =
+          (jsonDecode(addrRes['content'] as String)
+                  as Map)['territoryAddresses']
+              as List;
+      expect(addrList.length, 2);
+
+      final peopleRes = HourglassSyncMerger.mergeRecords(
+        entityId: HourglassRepository.slicePeopleId,
+        localData: {
+          'content': jsonEncode({
+            'publishers': [
+              {'id': 1, 'name': 'Publicador 1'},
+            ],
+            'notPublishers': [
+              {'id': 10, 'name': 'Contato 1'},
+            ],
+            'fa_seeded_pub_tags_v1': true,
+          }),
+          'updatedAt': tLocal.toIso8601String(),
+        },
+        remoteData: {
+          'content': jsonEncode({
+            'publishers': [
+              {'id': 2, 'name': 'Publicador 2'},
+            ],
+            'notPublishers': [
+              {'id': 11, 'name': 'Contato 2'},
+            ],
+          }),
+          'updatedAt': tRemote.toIso8601String(),
+        },
+      );
+      final peopleMap =
+          jsonDecode(peopleRes['content'] as String) as Map<String, dynamic>;
+      expect((peopleMap['publishers'] as List).length, 2);
+      expect((peopleMap['notPublishers'] as List).length, 2);
+      expect(peopleMap['fa_seeded_pub_tags_v1'], isTrue);
+
+      final statsRes = HourglassSyncMerger.mergeRecords(
+        entityId: HourglassRepository.sliceStatsId,
+        localData: {
+          'content': jsonEncode({
+            'attendance': [
+              {'month': '2026-10', 'attendanceGroupId': 1, 'weekend': 40},
+            ],
+            'attendanceGroups': const [],
+            'reports': [
+              {'id': 5, 'user_id': 1, 'year': 2026, 'month': 10, 'hours': 12},
+              {'id': 0, 'user_id': 2, 'year': 2026, 'month': 10, 'hours': 8},
+            ],
+            'monthlyTotals': [
+              {'month': '2026-10', 'publishers': 25},
+            ],
+            'fa_attendance_sheet_v2': true,
+          }),
+          'updatedAt': tLocal.toIso8601String(),
+        },
+        remoteData: {
+          'content': jsonEncode({
+            'attendance': [
+              {'month': '2026-11', 'attendanceGroupId': 1, 'weekend': 45},
+            ],
+            'attendanceGroups': [
+              {'id': 1, 'name': 'Grupo A'},
+            ],
+            'reports': [
+              {'id': 6, 'user_id': 3, 'year': 2026, 'month': 10, 'hours': 15},
+            ],
+            'monthlyTotals': [
+              {'month': '2026-11', 'publishers': 27},
+            ],
+          }),
+          'updatedAt': tRemote.toIso8601String(),
+        },
+      );
+      final statsMap =
+          jsonDecode(statsRes['content'] as String) as Map<String, dynamic>;
+      expect((statsMap['attendance'] as List).length, 2);
+      expect((statsMap['attendanceGroups'] as List).length, 1);
+      expect((statsMap['reports'] as List).length, 3);
+      expect((statsMap['monthlyTotals'] as List).length, 2);
+      expect(statsMap['fa_attendance_sheet_v2'], isTrue);
+
+      final statsRemoteAtt = HourglassSyncMerger.mergeRecords(
+        entityId: HourglassRepository.sliceStatsId,
+        localData: {
+          'content': jsonEncode({
+            'attendanceGroups': [
+              {'id': 1, 'name': 'Local'},
+            ],
+          }),
+          'updatedAt': tRemote.toIso8601String(),
+        },
+        remoteData: {
+          'content': jsonEncode({'attendanceGroups': const []}),
+          'updatedAt': tLocal.toIso8601String(),
+        },
+      );
+      expect(
+        ((jsonDecode(statsRemoteAtt['content'] as String)
+                    as Map)['attendanceGroups']
+                as List)
+            .first['name'],
+        'Local',
+      );
+
+      final metaRes = HourglassSyncMerger.mergeRecords(
+        entityId: HourglassRepository.sliceMetaId,
+        localData: {
+          'content': jsonEncode({
+            'congregationName': 'Ticuna',
+            'fsGroups': [
+              {'id': 1, 'name': 'Grupo Betânia'},
+            ],
+            'addresses': [
+              {'id': 100, 'line1': 'Sede'},
+            ],
+            'fa_city_census_sep_oct_2026_v1': true,
+          }),
+          'updatedAt': tLocal.toIso8601String(),
+        },
+        remoteData: {
+          'content': jsonEncode({
+            'fsGroups': [
+              {'id': 2, 'name': 'Grupo Centro'},
+            ],
+            'addresses': [
+              {'id': 101, 'line1': 'Anexo'},
+            ],
+          }),
+          'updatedAt': tRemote.toIso8601String(),
+        },
+      );
+      final metaMap =
+          jsonDecode(metaRes['content'] as String) as Map<String, dynamic>;
+      expect(metaMap['congregationName'], 'Ticuna');
+      expect((metaMap['fsGroups'] as List).length, 2);
+      expect((metaMap['addresses'] as List).length, 2);
+      expect(metaMap['fa_city_census_sep_oct_2026_v1'], isTrue);
+    });
   });
 }
