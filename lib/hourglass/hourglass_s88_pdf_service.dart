@@ -100,6 +100,8 @@ class HourglassS88PdfService {
     required int meetingsCount,
   }) {
     final ch = row.channels;
+    final s88Weeks = isWeekend ? row.weWeeks : row.mwWeeks;
+    final sideHasWeeks = s88Weeks.any((e) => e != null && e > 0);
     final directWeeks = isWeekend ? ch.weNativosWeeks : ch.mwNativosWeeks;
     final hallWeeks = isWeekend ? ch.weHallNativosWeeks : ch.mwHallNativosWeeks;
     final zoomWeeks = isWeekend ? ch.weZoomNativosWeeks : ch.mwZoomNativosWeeks;
@@ -110,6 +112,10 @@ class HourglassS88PdfService {
     var weekSum = 0;
     var weekCount = 0;
     for (var i = 0; i < 5; i++) {
+      if (sideHasWeeks &&
+          (i >= s88Weeks.length || s88Weeks[i] == null || s88Weeks[i]! <= 0)) {
+        continue;
+      }
       final h = hallWeeks[i];
       final z = zoomWeeks[i];
       final w = waWeeks[i];
@@ -123,7 +129,10 @@ class HourglassS88PdfService {
       }
     }
     if (weekCount > 0) {
-      return (totalNativos: weekSum, avgNativos: weekSum / weekCount);
+      final denom = (meetingsCount > 0 && weekCount > meetingsCount)
+          ? meetingsCount
+          : weekCount;
+      return (totalNativos: weekSum, avgNativos: weekSum / denom);
     }
 
     final scalarNat = isWeekend ? ch.weNativosAvg : ch.mwNativosAvg;

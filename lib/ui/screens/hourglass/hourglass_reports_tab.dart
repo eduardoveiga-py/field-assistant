@@ -778,20 +778,62 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
             child: ExpansionTile(
               leading: const CircleAvatar(child: Icon(Icons.person_outline)),
               title: Text(
-                'Não Publicadores / Outros (${ws.notPublishers.length})',
+                'Mudaram-se / Não Publicadores (${ws.notPublishers.length})',
                 style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: const Text(
+                'Histórico S-21, S-1 anteriores e S-13 preservados · Toque para abrir ou reativar',
               ),
               children: [
                 for (final np in ws.notPublishers)
                   ListTile(
                     dense: true,
                     title: Text(np.fullName),
-                    subtitle: Text(
-                      [
+                    subtitle: Text(() {
+                      final uid = np.userId ?? np.id;
+                      final repCnt = ws.reports
+                          .where((r) => r.userId == uid)
+                          .length;
+                      final recCnt = ws.territoryRecords
+                          .where((r) => r.userId == uid)
+                          .length;
+                      final reasonPt = switch (np.reason.toLowerCase()) {
+                        'moved' => 'Mudou-se',
+                        'died' => 'Falecido',
+                        'other' => 'Outro',
+                        _ => np.reason,
+                      };
+                      return [
                         if (np.status.isNotEmpty) np.status,
-                        if (np.reason.isNotEmpty) 'Motivo: ${np.reason}',
-                      ].join(' · '),
-                    ),
+                        if (reasonPt.isNotEmpty) reasonPt,
+                        if (repCnt > 0) '$repCnt S-21',
+                        if (recCnt > 0) '$recCnt S-13',
+                      ].join(' · ');
+                    }()),
+                    trailing: const Icon(Icons.chevron_right, size: 18),
+                    onTap: () {
+                      final uid = np.userId ?? np.id;
+                      final snap = np.raw['fa_publisher_snapshot'];
+                      final pseudo = snap is Map
+                          ? HourglassPublisher.fromJson(
+                              Map<String, dynamic>.from(snap),
+                            )
+                          : HourglassPublisher(
+                              id: uid,
+                              firstname: np.firstname,
+                              lastname: np.lastname,
+                              status: np.status,
+                              cellphone: np.phone,
+                              comments: np.comments,
+                              raw: np.raw,
+                            );
+                      HourglassPublisherDossierDialog.show(
+                        context,
+                        ws,
+                        pseudo,
+                        isMovedOut: true,
+                      );
+                    },
                   ),
               ],
             ),

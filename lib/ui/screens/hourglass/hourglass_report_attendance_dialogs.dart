@@ -497,41 +497,43 @@ class HourglassUnifiedAttendanceMath {
     var wCnt = 0;
 
     for (var i = 0; i < 5; i++) {
-      final t = weekSum(hT[i], zT[i], wT[i]);
-      final n = weekSum(hN[i], zN[i], wN[i]);
+      final rawT = weekSum(hT[i], zT[i], wT[i]);
+      final t = (rawT != null && rawT > 0) ? rawT : null;
+      final rawN = weekSum(hN[i], zN[i], wN[i]);
+      final n = t != null ? rawN : null;
       s88Totals.add(t);
       s88Nativos.add(n);
       if (t != null) {
         sumTot += t;
         launched++;
-      }
-      if (n != null) {
-        sumNat += n;
-        natWeeks++;
-      }
-      if (hT[i] != null) {
-        hSum += hT[i]!;
-        hCnt++;
-      }
-      if (zT[i] != null) {
-        zSum += zT[i]!;
-        zCnt++;
-      }
-      if (wT[i] != null) {
-        waSum += wT[i]!;
-        wCnt++;
-      }
-      if (hN[i] != null) {
-        hNatSum += hN[i]!;
-        hNatHas = true;
-      }
-      if (zN[i] != null) {
-        zNatSum += zN[i]!;
-        zNatHas = true;
-      }
-      if (wN[i] != null) {
-        waNatSum += wN[i]!;
-        wNatHas = true;
+        if (n != null) {
+          sumNat += n;
+          natWeeks++;
+        }
+        if (hT[i] != null) {
+          hSum += hT[i]!;
+          hCnt++;
+        }
+        if (zT[i] != null) {
+          zSum += zT[i]!;
+          zCnt++;
+        }
+        if (wT[i] != null) {
+          waSum += wT[i]!;
+          wCnt++;
+        }
+        if (hN[i] != null) {
+          hNatSum += hN[i]!;
+          hNatHas = true;
+        }
+        if (zN[i] != null) {
+          zNatSum += zN[i]!;
+          zNatHas = true;
+        }
+        if (wN[i] != null) {
+          waNatSum += wN[i]!;
+          wNatHas = true;
+        }
       }
     }
 
@@ -582,10 +584,21 @@ class HourglassUnifiedAttendanceMath {
     final outNat = <int?>[];
 
     for (var i = 0; i < 5; i++) {
+      final s88Val = s88[i];
+      final hasActiveS88 = s88Val != null && s88Val > 0;
+      final sumLocTot = (hT[i] ?? 0) + (zT[i] ?? 0) + (wT[i] ?? 0);
+      final isInactiveZeroWeek = !hasActiveS88 && sumLocTot <= 0;
+
+      if (isInactiveZeroWeek) {
+        outTot.add(null);
+        outNat.add(null);
+        continue;
+      }
+
       if (hT[i] != null) {
         outTot.add(hT[i]);
-      } else if (s88[i] != null && s88[i]! > 0) {
-        final remainder = math.max(0, s88[i]! - (zT[i] ?? 0) - (wT[i] ?? 0));
+      } else if (hasActiveS88) {
+        final remainder = math.max(0, s88Val - (zT[i] ?? 0) - (wT[i] ?? 0));
         outTot.add(remainder);
         prefilled = true;
       } else {
@@ -809,19 +822,113 @@ class _HourglassAttendanceEditDialogState
       waNatWeeks: ch.weWhatsappNativosWeeks,
     );
 
+    List<int?> sanitizeChanForWeeks(
+      List<int?> s88Weeks,
+      List<int?> hTot,
+      List<int?> zTot,
+      List<int?> wTot,
+      List<int?> rawList,
+    ) => [
+      for (var i = 0; i < 5; i++)
+        () {
+          final sVal = i < s88Weeks.length ? s88Weeks[i] : null;
+          final tot =
+              (i < hTot.length ? (hTot[i] ?? 0) : 0) +
+              (i < zTot.length ? (zTot[i] ?? 0) : 0) +
+              (i < wTot.length ? (wTot[i] ?? 0) : 0);
+          if ((sVal == null || sVal <= 0) && tot <= 0) return null;
+          return i < rawList.length ? rawList[i] : null;
+        }(),
+    ];
+
+    final mwWeeks = row?.mwWeeks ?? const <int?>[];
+    final weWeeks = row?.weWeeks ?? const <int?>[];
+
     _hallMwTot.load(mwPrefill.hallTot, null);
     _hallMwNat.load(mwPrefill.hallNat, null);
-    _zoomMwTot.load(ch.mwZoomTotalWeeks, ch.mwZoomTotal);
-    _zoomMwNat.load(ch.mwZoomNativosWeeks, ch.mwZoomNativos);
-    _waMwTot.load(ch.mwWhatsappTotalWeeks, ch.mwWhatsappTotal);
-    _waMwNat.load(ch.mwWhatsappNativosWeeks, ch.mwWhatsappNativos);
+    _zoomMwTot.load(
+      sanitizeChanForWeeks(
+        mwWeeks,
+        mwPrefill.hallTot,
+        ch.mwZoomTotalWeeks,
+        ch.mwWhatsappTotalWeeks,
+        ch.mwZoomTotalWeeks,
+      ),
+      ch.mwZoomTotal,
+    );
+    _zoomMwNat.load(
+      sanitizeChanForWeeks(
+        mwWeeks,
+        mwPrefill.hallTot,
+        ch.mwZoomTotalWeeks,
+        ch.mwWhatsappTotalWeeks,
+        ch.mwZoomNativosWeeks,
+      ),
+      ch.mwZoomNativos,
+    );
+    _waMwTot.load(
+      sanitizeChanForWeeks(
+        mwWeeks,
+        mwPrefill.hallTot,
+        ch.mwZoomTotalWeeks,
+        ch.mwWhatsappTotalWeeks,
+        ch.mwWhatsappTotalWeeks,
+      ),
+      ch.mwWhatsappTotal,
+    );
+    _waMwNat.load(
+      sanitizeChanForWeeks(
+        mwWeeks,
+        mwPrefill.hallTot,
+        ch.mwZoomTotalWeeks,
+        ch.mwWhatsappTotalWeeks,
+        ch.mwWhatsappNativosWeeks,
+      ),
+      ch.mwWhatsappNativos,
+    );
 
     _hallWeTot.load(wePrefill.hallTot, null);
     _hallWeNat.load(wePrefill.hallNat, null);
-    _zoomWeTot.load(ch.weZoomTotalWeeks, ch.weZoomTotal);
-    _zoomWeNat.load(ch.weZoomNativosWeeks, ch.weZoomNativos);
-    _waWeTot.load(ch.weWhatsappTotalWeeks, ch.weWhatsappTotal);
-    _waWeNat.load(ch.weWhatsappNativosWeeks, ch.weWhatsappNativos);
+    _zoomWeTot.load(
+      sanitizeChanForWeeks(
+        weWeeks,
+        wePrefill.hallTot,
+        ch.weZoomTotalWeeks,
+        ch.weWhatsappTotalWeeks,
+        ch.weZoomTotalWeeks,
+      ),
+      ch.weZoomTotal,
+    );
+    _zoomWeNat.load(
+      sanitizeChanForWeeks(
+        weWeeks,
+        wePrefill.hallTot,
+        ch.weZoomTotalWeeks,
+        ch.weWhatsappTotalWeeks,
+        ch.weZoomNativosWeeks,
+      ),
+      ch.weZoomNativos,
+    );
+    _waWeTot.load(
+      sanitizeChanForWeeks(
+        weWeeks,
+        wePrefill.hallTot,
+        ch.weZoomTotalWeeks,
+        ch.weWhatsappTotalWeeks,
+        ch.weWhatsappTotalWeeks,
+      ),
+      ch.weWhatsappTotal,
+    );
+    _waWeNat.load(
+      sanitizeChanForWeeks(
+        weWeeks,
+        wePrefill.hallTot,
+        ch.weZoomTotalWeeks,
+        ch.weWhatsappTotalWeeks,
+        ch.weWhatsappNativosWeeks,
+      ),
+      ch.weWhatsappNativos,
+    );
 
     _prefilledFromLegacy = mwPrefill.prefilled || wePrefill.prefilled;
     _monthError = null;

@@ -763,13 +763,16 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
       for (final entry in spec.entries) {
         final idx = entry.key;
         if (idx < 0 || idx > 4) continue;
-        // Para meses preenchidos (Jun–Ago), respeita o número de semanas do mês se sem dado explícito
-        if (idx >= maxActiveIdx &&
+        // Para meses preenchidos (Jun–Ago), respeita estritamente as semanas em que houve reunião
+        final sideWeeks = isWeekend ? existingWe : existingMw;
+        final sideHasWeeks = sideWeeks.any((e) => e != null && e > 0);
+        if (sideHasWeeks) {
+          final weekVal = idx < sideWeeks.length ? sideWeeks[idx] : null;
+          if (weekVal == null || weekVal <= 0) continue;
+        } else if (idx >= maxActiveIdx &&
             existing != null &&
             (existing.mwCount > 0 || existing.weCount > 0)) {
-          final hasWeekVal =
-              (isWeekend ? existingWe[idx] : existingMw[idx]) != null;
-          if (!hasWeekVal && entry.value.note == null) continue;
+          if (entry.value.note == null) continue;
         }
         final cal = entry.value;
         final cap = totalCapForSlot(isWeekend, idx);

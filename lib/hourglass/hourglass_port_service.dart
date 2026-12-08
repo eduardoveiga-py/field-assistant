@@ -333,6 +333,9 @@ class HourglassPortService {
       List<HourglassFsGroup> baseList,
       List<HourglassFsGroup> incList,
     ) {
+      if (incList.isEmpty) {
+        return List<HourglassFsGroup>.from(baseList);
+      }
       final map = <int, HourglassFsGroup>{for (final g in baseList) g.id: g};
       final seenIds = <int>{};
       final out = <HourglassFsGroup>[];
@@ -462,9 +465,13 @@ class HourglassPortService {
       lastImportedAt: DateTime.now(),
       lastExportedAt: current.lastExportedAt,
       attendanceSheetSeeded:
-          current.attendanceSheetSeeded || incoming.attendanceSheetSeeded,
+          current.attendanceSheetSeeded ||
+          incoming.attendanceSheetSeeded ||
+          incoming.attendance.any((a) => a.channels.hasAnyData),
       publisherTagsSeeded:
           current.publisherTagsSeeded || incoming.publisherTagsSeeded,
+      cityCensusSepOctSeeded:
+          current.cityCensusSepOctSeeded || incoming.cityCensusSepOctSeeded,
     );
   }
 

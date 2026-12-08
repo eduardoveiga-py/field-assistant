@@ -366,6 +366,9 @@ class HourglassRepository {
         );
       }
     }
+    if (incoming.attendance.any((a) => a.channels.hasAnyData)) {
+      next = next.copyWith(attendanceSheetSeeded: true);
+    }
     await saveWorkspace(
       next,
       preserveExistingStamps: !replace,
@@ -980,6 +983,130 @@ class HourglassRepository {
       );
       await _savePeopleSlice(ws.copyWith(publishers: nextPubs));
       await _saveMetaSlice(ws.copyWith(fsGroups: syncedGroups ?? ws.fsGroups));
+    });
+  }
+
+  /// Move um publicador ativo (ex.: pioneiro que se mudou) para `notPublishers`
+  /// com `npreason: 'moved'`, removendo-o da lista ativa e dos grupos de campo
+  /// enquanto preserva 100% do histórico de relatórios S-21, S-1 passados e S-13.
+  Future<HourglassNotPublisher?> movePublisherOut({
+    required int publisherId,
+    String reason = 'moved',
+    String? note,
+  }) async {
+    return db.transaction(() async {
+      final ws = await loadWorkspace();
+      final idx = ws.publishers.indexWhere((p) => p.id == publisherId);
+      if (idx < 0) return null;
+      final pub = ws.publishers[idx];
+      final nextPubs = [
+        for (final p in ws.publishers)
+          if (p.id != publisherId) p,
+      ];
+
+      final existingNpIdx = ws.notPublishers.indexWhere(
+        (n) => n.userId == pub.id || n.id == pub.id,
+      );
+      final maxNpId = ws.notPublishers.fold<int>(
+        400000,
+        (prev, n) => n.id > prev ? n.id : prev,
+      );
+      final nextNpId = existingNpIdx >= 0
+          ? ws.notPublishers[existingNpIdx].id
+          : maxNpId + 1;
+
+      final snapshot = pub.toJson();
+      final combinedComments = [
+        if (pub.comments.trim().isNotEmpty) pub.comments.trim(),
+        if (note != null && note.trim().isNotEmpty) note.trim(),
+      ].join(' · ');
+
+      final npRaw = Map<String, dynamic>.from(snapshot)
+        ..['id'] = nextNpId
+        ..['users_id'] = pub.id
+        ..['npreason'] = reason
+        ..['created_at'] = DateTime.now().toUtc().toIso8601String()
+        ..['fa_publisher_snapshot'] = snapshot;
+      if (combinedComments.isNotEmpty) {
+        npRaw['comments'] = combinedComments;
+      }
+
+      final movedRecord = HourglassNotPublisher.fromJson(npRaw);
+      final nextNotPubs = List<HourglassNotPublisher>.from(ws.notPublishers);
+      if (existingNpIdx >= 0) {
+        nextNotPubs[existingNpIdx] = movedRecord;
+      } else {
+        nextNotPubs.add(movedRecord);
+      }
+
+      var groupsChanged = false;
+      final nextGroups = <HourglassFsGroup>[];
+      for (final g in ws.fsGroups) {
+        final hasMember = g.memberIds.contains(pub.id);
+        final isOverseer = g.overseerId == pub.id;
+        final isAssistant = g.assistantId == pub.id;
+        if (hasMember || isOverseer || isAssistant) {
+          groupsChanged = true;
+          nextGroups.add(
+            g.copyWith(
+              memberIds: hasMember
+                  ? g.memberIds.where((id) => id != pub.id).toList()
+                  : g.memberIds,
+              clearOverseerId: isOverseer,
+              clearAssistantId: isAssistant,
+            ),
+          );
+        } else {
+          nextGroups.add(g);
+        }
+      }
+
+      await _savePeopleSlice(
+        ws.copyWith(publishers: nextPubs, notPublishers: nextNotPubs),
+      );
+      if (groupsChanged) {
+        await _saveMetaSlice(ws.copyWith(fsGroups: nextGroups));
+      }
+      return movedRecord;
+    });
+  }
+
+  /// Reativa um registro de `notPublishers` (ex.: mudou-se registrado por engano)
+  /// de volta para `publishers`, restaurando o snapshot original e mantendo S-21/S-13.
+  Future<HourglassPublisher?> reactivateMovedPublisher(
+    int notPublisherIdOrUserId,
+  ) async {
+    return db.transaction(() async {
+      final ws = await loadWorkspace();
+      final npIdx = ws.notPublishers.indexWhere(
+        (n) =>
+            n.userId == notPublisherIdOrUserId ||
+            n.id == notPublisherIdOrUserId,
+      );
+      if (npIdx < 0) return null;
+      final np = ws.notPublishers[npIdx];
+      final snap = np.raw['fa_publisher_snapshot'];
+      final baseMap = snap is Map
+          ? Map<String, dynamic>.from(snap)
+          : Map<String, dynamic>.from(np.raw);
+      baseMap['id'] = np.userId ?? (baseMap['id'] as num?)?.toInt() ?? np.id;
+      baseMap.remove('npreason');
+      baseMap.remove('users_id');
+      baseMap.remove('fa_publisher_snapshot');
+
+      final restored = HourglassPublisher.fromJson(baseMap);
+      final nextPubs = List<HourglassPublisher>.from(ws.publishers);
+      if (!nextPubs.any((p) => p.id == restored.id)) {
+        nextPubs.add(restored);
+      }
+      final nextNotPubs = [
+        for (var i = 0; i < ws.notPublishers.length; i++)
+          if (i != npIdx) ws.notPublishers[i],
+      ];
+      await _savePeopleSlice(
+        ws.copyWith(publishers: nextPubs, notPublishers: nextNotPubs),
+      );
+      return restored;
     });
   }
 
