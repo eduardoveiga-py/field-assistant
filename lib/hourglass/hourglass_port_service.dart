@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'hourglass_models.dart';
 import 'hourglass_publications.dart';
+import 'hourglass_sc_visit_models.dart';
 
 class HourglassImportDiff {
   final int publishersAdded;
@@ -68,6 +69,7 @@ class HourglassPortService {
     'territoryRecords',
     'territoryAddresses',
     'faPublications',
+    'faScVisits',
   };
 
   static const Set<String> _recognizedPatchKeys = {
@@ -223,6 +225,11 @@ class HourglassPortService {
         ? HourglassPublicationsState.fromJson(Map<String, dynamic>.from(pubRaw))
         : const HourglassPublicationsState();
 
+    final scVisits = _mapList(
+      root['faScVisits'],
+      HourglassScVisitSchedule.fromJson,
+    );
+
     final rulesRaw = root['rules'] ?? root['scReportConfig'];
     final rules = rulesRaw is Map
         ? HourglassRulesConfig.fromJson(Map<String, dynamic>.from(rulesRaw))
@@ -244,6 +251,7 @@ class HourglassPortService {
       territoryRecords: records,
       territoryAddresses: tAddresses,
       publications: publications,
+      scVisits: scVisits,
       rules: rules,
       lastImportedAt: DateTime.now(),
     );
@@ -995,6 +1003,16 @@ class HourglassPortService {
                         incoming.publications.coversSeeded,
                   ))
           : current.publications,
+      scVisits: () {
+        final byId = <String, HourglassScVisitSchedule>{
+          for (final v in current.scVisits) v.id: v,
+        };
+        for (final v in incoming.scVisits) {
+          byId[v.id] = v;
+        }
+        return byId.values.toList()
+          ..sort((a, b) => b.tuesdayStartIso.compareTo(a.tuesdayStartIso));
+      }(),
       rules: incoming.rules.isDefault ? current.rules : incoming.rules,
       lastImportedAt: DateTime.now(),
       lastExportedAt: current.lastExportedAt,
@@ -1038,6 +1056,8 @@ class HourglassPortService {
       if (!workspace.rules.isDefault) 'rules': workspace.rules.toJson(),
       if (workspace.publications.isNotEmpty)
         'faPublications': workspace.publications.toJson(),
+      if (workspace.scVisits.isNotEmpty)
+        'faScVisits': workspace.scVisits.map((v) => v.toJson()).toList(),
     };
 
     if (pretty) {

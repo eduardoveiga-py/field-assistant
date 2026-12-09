@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'hourglass_publications.dart';
+import 'hourglass_sc_visit_models.dart';
 
 enum HourglassTerritoryHealthStatus {
   disabled('Inativo / Desabilitado'),
@@ -368,14 +369,36 @@ class HourglassPublisher {
   }
 
   HourglassPublisher copyWith({
+    String? firstname,
+    String? lastname,
+    String? middlename,
+    String? sex,
+    String? birth,
+    String? baptism,
+    int? pioneerId,
+    bool clearPioneerId = false,
+    String? appt,
+    bool clearAppt = false,
+    String? email,
+    String? cellphone,
+    String? homephone,
+    String? otherphone,
     int? groupId,
     bool clearGroupId = false,
+    int? addressId,
+    bool clearAddressId = false,
+    int? familyId,
+    bool clearFamilyId = false,
     String? status,
+    String? firstMonth,
+    String? comments,
     double? rpQuota,
+    bool clearRpQuota = false,
     bool? isSpecialPioneerOverride,
     bool? isNativeTicunaOverride,
     List<String>? extraTags,
     List<String>? tags,
+    List<Map<String, dynamic>>? emergencyContacts,
   }) {
     final nextRaw = Map<String, dynamic>.from(raw);
     if (clearGroupId) {
@@ -421,27 +444,27 @@ class HourglassPublisher {
 
     return HourglassPublisher(
       id: id,
-      firstname: firstname,
-      lastname: lastname,
-      middlename: middlename,
-      sex: sex,
-      birth: birth,
-      baptism: baptism,
-      pioneerId: pioneerId,
-      appt: appt,
-      email: email,
-      cellphone: cellphone,
-      homephone: homephone,
-      otherphone: otherphone,
+      firstname: firstname ?? this.firstname,
+      lastname: lastname ?? this.lastname,
+      middlename: middlename ?? this.middlename,
+      sex: sex ?? this.sex,
+      birth: birth ?? this.birth,
+      baptism: baptism ?? this.baptism,
+      pioneerId: clearPioneerId ? null : (pioneerId ?? this.pioneerId),
+      appt: clearAppt ? null : (appt ?? this.appt),
+      email: email ?? this.email,
+      cellphone: cellphone ?? this.cellphone,
+      homephone: homephone ?? this.homephone,
+      otherphone: otherphone ?? this.otherphone,
       groupId: clearGroupId ? null : (groupId ?? this.groupId),
-      addressId: addressId,
-      familyId: familyId,
+      addressId: clearAddressId ? null : (addressId ?? this.addressId),
+      familyId: clearFamilyId ? null : (familyId ?? this.familyId),
       status: status ?? this.status,
-      firstMonth: firstMonth,
-      comments: comments,
-      rpQuota: rpQuota ?? this.rpQuota,
+      firstMonth: firstMonth ?? this.firstMonth,
+      comments: comments ?? this.comments,
+      rpQuota: clearRpQuota ? null : (rpQuota ?? this.rpQuota),
       tags: nextTags,
-      emergencyContacts: emergencyContacts,
+      emergencyContacts: emergencyContacts ?? this.emergencyContacts,
       raw: nextRaw,
     );
   }
@@ -3631,6 +3654,7 @@ class HourglassWorkspace {
   final List<HourglassTerritoryRecord> territoryRecords;
   final List<HourglassTerritoryAddress> territoryAddresses;
   final HourglassPublicationsState publications;
+  final List<HourglassScVisitSchedule> scVisits;
   final HourglassRulesConfig rules;
   final bool attendanceSheetSeeded;
   final bool publisherTagsSeeded;
@@ -3654,6 +3678,7 @@ class HourglassWorkspace {
     this.territoryRecords = const [],
     this.territoryAddresses = const [],
     this.publications = const HourglassPublicationsState(),
+    this.scVisits = const [],
     this.rules = const HourglassRulesConfig(),
     this.attendanceSheetSeeded = false,
     this.publisherTagsSeeded = false,
@@ -3668,7 +3693,8 @@ class HourglassWorkspace {
       attendance.isEmpty &&
       reports.isEmpty &&
       monthlyTotals.isEmpty &&
-      publications.isEmpty;
+      publications.isEmpty &&
+      scVisits.isEmpty;
 
   /// Determina o Ano de Serviço (01/set do ano anterior até 31/ago do ano corrente)
   /// correspondente a uma data [date]. Ex.: 2026-09-01 -> AS 2027; 2026-07-10 -> AS 2026.
@@ -3829,6 +3855,46 @@ class HourglassWorkspace {
       }
     }
     final list = names.toList()..sort();
+    return list;
+  }
+
+  /// Endereço residencial vinculado a [publisher] em `ws.addresses` (se houver).
+  Map<String, dynamic>? addressForPublisher(HourglassPublisher publisher) {
+    final aid = publisher.addressId;
+    if (aid == null) return null;
+    for (final a in addresses) {
+      if ((a['id'] as num?)?.toInt() == aid) return a;
+    }
+    return null;
+  }
+
+  /// Formata o endereço de [publisher] em texto legível (ou string vazia se não cadastrado).
+  String formatPublisherAddress(HourglassPublisher publisher) {
+    final addr = addressForPublisher(publisher);
+    if (addr == null) return '';
+    final line1 = addr['line1']?.toString().trim() ?? '';
+    final line2 = addr['line2']?.toString().trim() ?? '';
+    final city = addr['city']?.toString().trim() ?? '';
+    final state = addr['state']?.toString().trim() ?? '';
+    final cityState = [city, state].where((s) => s.isNotEmpty).join('/');
+    return [line1, line2, cityState].where((s) => s.isNotEmpty).join(', ');
+  }
+
+  /// Lista as chaves de privilégios atribuídas ao publicador [publisherId].
+  List<String> privilegesOfPublisher(int publisherId) {
+    final out = <String>[];
+    privileges.forEach((k, ids) {
+      if (ids.contains(publisherId)) out.add(k);
+    });
+    out.sort();
+    return out;
+  }
+
+  /// Lista de Anciãos e Servos Ministeriais ativos ordenados por nome.
+  List<HourglassPublisher> get activeEldersAndMs {
+    final list =
+        publishers.where((p) => !p.isInactive && (p.isElder || p.isMs)).toList()
+          ..sort((a, b) => a.fullName.compareTo(b.fullName));
     return list;
   }
 
@@ -6443,6 +6509,7 @@ class HourglassWorkspace {
     List<HourglassTerritoryRecord>? territoryRecords,
     List<HourglassTerritoryAddress>? territoryAddresses,
     HourglassPublicationsState? publications,
+    List<HourglassScVisitSchedule>? scVisits,
     HourglassRulesConfig? rules,
     bool? attendanceSheetSeeded,
     bool? publisherTagsSeeded,
@@ -6466,6 +6533,7 @@ class HourglassWorkspace {
       territoryRecords: territoryRecords ?? this.territoryRecords,
       territoryAddresses: territoryAddresses ?? this.territoryAddresses,
       publications: publications ?? this.publications,
+      scVisits: scVisits ?? this.scVisits,
       rules: rules ?? this.rules,
       attendanceSheetSeeded:
           attendanceSheetSeeded ?? this.attendanceSheetSeeded,

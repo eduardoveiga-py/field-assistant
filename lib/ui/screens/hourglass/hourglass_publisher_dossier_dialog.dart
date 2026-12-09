@@ -7,6 +7,7 @@ import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../providers.dart';
+import 'hourglass_publisher_editor_dialog.dart';
 import 'hourglass_report_attendance_dialogs.dart';
 
 /// Dossiê de campo do publicador (S-21 & histórico de territórios S-13),
@@ -174,7 +175,16 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  if (!currentlyMoved)
+                  if (!currentlyMoved) ...[
+                    FilledButton.icon(
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      label: const Text('Editar Dados'),
+                      onPressed: () => HourglassPublisherEditorDialog.show(
+                        context,
+                        liveWs,
+                        existing: livePub,
+                      ),
+                    ),
                     FilledButton.tonalIcon(
                       icon: const Icon(Icons.add, size: 16),
                       label: const Text('Lançar S-21'),
@@ -185,6 +195,7 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
                         preselectedPublisher: livePub,
                       ),
                     ),
+                  ],
                   if (currentlyMoved)
                     OutlinedButton.icon(
                       icon: const Icon(

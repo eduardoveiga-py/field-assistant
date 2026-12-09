@@ -301,24 +301,23 @@ class HourglassS28PdfService {
                   children: [
                     if (hasThumb) ...[
                       pw.Container(
-                        width: 18,
-                        height: 18,
+                        width: 20,
+                        height: 22,
+                        padding: const pw.EdgeInsets.all(1),
                         decoration: pw.BoxDecoration(
+                          color: PdfColors.white,
                           borderRadius: pw.BorderRadius.circular(2),
                           border: pw.Border.all(color: _tableOuter, width: 0.4),
                         ),
-                        child: pw.ClipRRect(
-                          horizontalRadius: 2,
-                          verticalRadius: 2,
-                          child: pw.Image(
-                            pw.MemoryImage(thumbBytes!),
-                            fit: pw.BoxFit.cover,
-                          ),
+                        alignment: pw.Alignment.center,
+                        child: pw.Image(
+                          pw.MemoryImage(thumbBytes!),
+                          fit: pw.BoxFit.contain,
                         ),
                       ),
                       pw.SizedBox(width: 7),
                     ] else if (hasAnyThumb) ...[
-                      pw.SizedBox(width: 25),
+                      pw.SizedBox(width: 27),
                     ],
                     pw.Expanded(
                       child: pw.Text(
@@ -694,27 +693,26 @@ class HourglassS28PdfService {
                           children: [
                             if (hasThumb) ...[
                               pw.Container(
-                                width: 16,
-                                height: 16,
+                                width: 18,
+                                height: 20,
+                                padding: const pw.EdgeInsets.all(1),
                                 decoration: pw.BoxDecoration(
+                                  color: PdfColors.white,
                                   borderRadius: pw.BorderRadius.circular(2),
                                   border: pw.Border.all(
                                     color: _tableOuter,
                                     width: 0.4,
                                   ),
                                 ),
-                                child: pw.ClipRRect(
-                                  horizontalRadius: 2,
-                                  verticalRadius: 2,
-                                  child: pw.Image(
-                                    pw.MemoryImage(thumbBytes!),
-                                    fit: pw.BoxFit.cover,
-                                  ),
+                                alignment: pw.Alignment.center,
+                                child: pw.Image(
+                                  pw.MemoryImage(thumbBytes!),
+                                  fit: pw.BoxFit.contain,
                                 ),
                               ),
                               pw.SizedBox(width: 6),
                             ] else if (hasAnyThumb) ...[
-                              pw.SizedBox(width: 22),
+                              pw.SizedBox(width: 24),
                             ],
                             pw.Expanded(
                               child: pw.Text(

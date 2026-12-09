@@ -959,20 +959,23 @@ class _HourglassPublicationsTabState
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      if (hasThumb)
-                        Image.memory(thumbBytes!, fit: BoxFit.cover)
-                      else
-                        Image.asset(
-                          HourglassPublicationCovers.defaultBookIconAssetPath,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => Icon(
-                            Icons.menu_book_outlined,
-                            size: 26,
-                            color: isDark
-                                ? const Color(0xFF94A3B8)
-                                : AppTheme.textMuted,
-                          ),
-                        ),
+                      Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: hasThumb
+                            ? Image.memory(thumbBytes!, fit: BoxFit.contain)
+                            : Image.asset(
+                                HourglassPublicationCovers
+                                    .defaultBookIconAssetPath,
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, _, _) => Icon(
+                                  Icons.menu_book_outlined,
+                                  size: 26,
+                                  color: isDark
+                                      ? const Color(0xFF94A3B8)
+                                      : AppTheme.textMuted,
+                                ),
+                              ),
+                      ),
                       Positioned(
                         right: 2,
                         bottom: 2,
@@ -1638,26 +1641,29 @@ class _HourglassPublicationsTabState
                                     ? 'Trocar miniatura (${row.item.code})'
                                     : 'Enviar miniatura (${row.item.code})',
                                 child: Container(
-                                  width: 28,
-                                  height: 28,
+                                  width: 32,
+                                  height: 34,
+                                  padding: const EdgeInsets.all(1.5),
                                   decoration: BoxDecoration(
+                                    color: isDark
+                                        ? const Color(0xFF1F242D)
+                                        : Colors.white,
                                     borderRadius: BorderRadius.circular(4),
                                     border: Border.all(
                                       color: Theme.of(context).dividerColor
                                           .withValues(alpha: 0.6),
                                     ),
                                   ),
-                                  clipBehavior: Clip.antiAlias,
                                   child: _includeThumbnailsInS28
                                       ? (okThumb
                                             ? Image.memory(
                                                 tb!,
-                                                fit: BoxFit.cover,
+                                                fit: BoxFit.contain,
                                               )
                                             : Image.asset(
                                                 HourglassPublicationCovers
                                                     .defaultBookIconAssetPath,
-                                                fit: BoxFit.cover,
+                                                fit: BoxFit.contain,
                                                 errorBuilder: (_, _, _) =>
                                                     const Icon(
                                                       Icons.menu_book_outlined,
@@ -1998,6 +2004,7 @@ class _HourglassPublicationsTabState
               child: Container(
                 width: 56,
                 height: 56,
+                padding: const EdgeInsets.all(2),
                 decoration: BoxDecoration(
                   color: isDark
                       ? const Color(0xFF2B313C)
@@ -2005,12 +2012,11 @@ class _HourglassPublicationsTabState
                   borderRadius: BorderRadius.circular(6),
                   border: Border.all(color: statusColor.withValues(alpha: 0.5)),
                 ),
-                clipBehavior: Clip.antiAlias,
                 child: hasThumb
-                    ? Image.memory(thumbBytes!, fit: BoxFit.cover)
+                    ? Image.memory(thumbBytes!, fit: BoxFit.contain)
                     : Image.asset(
                         HourglassPublicationCovers.defaultBookIconAssetPath,
-                        fit: BoxFit.cover,
+                        fit: BoxFit.contain,
                         errorBuilder: (_, _, _) => Icon(
                           Icons.add_photo_alternate_outlined,
                           color: statusColor,
@@ -2153,13 +2159,17 @@ class _HourglassPublicationsTabState
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
+          Container(
+            width: 46,
+            height: 48,
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF2B313C) : Colors.white,
+              borderRadius: BorderRadius.circular(4),
+            ),
             child: Image.asset(
               spec.assetPath,
-              width: 44,
-              height: 44,
-              fit: BoxFit.cover,
+              fit: BoxFit.contain,
               errorBuilder: (_, _, _) =>
                   const Icon(Icons.image_not_supported_outlined, size: 32),
             ),
@@ -2335,7 +2345,7 @@ class _HourglassPublicationsTabState
                 bytes,
                 width: 180,
                 height: 220,
-                fit: BoxFit.cover,
+                fit: BoxFit.contain,
               ),
             ),
             const SizedBox(height: 10),

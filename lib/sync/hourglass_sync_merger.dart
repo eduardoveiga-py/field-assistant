@@ -81,6 +81,12 @@ class HourglassSyncMerger {
         remote: remoteContent,
         preferRemote: preferRemote,
       );
+    } else if (entityId == 'hourglass-sc-visits-v1') {
+      mergedContent = _mergeScVisits(
+        local: localContent,
+        remote: remoteContent,
+        preferRemote: preferRemote,
+      );
     } else {
       mergedContent = _shallowUnionPrefer(
         local: localContent,
@@ -462,6 +468,9 @@ class HourglassSyncMerger {
       if (local['fa_attendance_sheet_v3'] == true ||
           remote['fa_attendance_sheet_v3'] == true)
         'fa_attendance_sheet_v3': true,
+      if (local['fa_attendance_sheet_v4'] == true ||
+          remote['fa_attendance_sheet_v4'] == true)
+        'fa_attendance_sheet_v4': true,
     };
   }
 
@@ -492,6 +501,28 @@ class HourglassSyncMerger {
       base['fa_city_census_sep_oct_2026_v1'] = true;
     }
     return base;
+  }
+
+  static Map<String, dynamic> _mergeScVisits({
+    required Map<String, dynamic> local,
+    required Map<String, dynamic> remote,
+    required bool preferRemote,
+  }) {
+    final visits = _mergeMapListByKey(
+      localRaw: local['scVisits'],
+      remoteRaw: remote['scVisits'],
+      keyOf: (v) => '${v['id'] ?? v.hashCode}',
+      preferRemote: preferRemote,
+      onCollision: (l, r) {
+        final lDt = SyncTimestamp.parse(l['updatedAt']);
+        final rDt = SyncTimestamp.parse(r['updatedAt']);
+        if (lDt != null && rDt != null) {
+          return rDt.isAfter(lDt) ? r : l;
+        }
+        return preferRemote ? r : l;
+      },
+    );
+    return {'scVisits': visits};
   }
 
   static Map<String, dynamic> _shallowUnionPrefer({

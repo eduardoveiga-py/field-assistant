@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart' as drift;
 import 'package:uuid/uuid.dart';
@@ -13,6 +14,7 @@ import 'hourglass_port_service.dart';
 import 'hourglass_publication_covers.dart';
 import 'hourglass_publications.dart';
 import 'hourglass_publications_seed.dart';
+import 'hourglass_sc_visit_models.dart';
 
 /// Repositório Offline-First + E2EE de dados importados/gerenciados no Hub Hourglass.
 /// Particiona em 5 notas internas reservadas (`hourglass_*` em `knowledge_notes`) para manter
@@ -25,6 +27,7 @@ class HourglassRepository {
   static const String sliceAddressesId = 'hourglass-addresses-v1';
   static const String slicePublicationsId = 'hourglass-publications-v1';
   static const String slicePubThumbsId = 'hourglass-pub-thumbs-v1';
+  static const String sliceScVisitsId = 'hourglass-sc-visits-v1';
 
   static const String categoryMeta = 'hourglass_meta';
   static const String categoryPeople = 'hourglass_people';
@@ -33,6 +36,7 @@ class HourglassRepository {
   static const String categoryAddresses = 'hourglass_addresses';
   static const String categoryPublications = 'hourglass_publications';
   static const String categoryPubThumbs = 'hourglass_pub_thumbs';
+  static const String categoryScVisits = 'hourglass_sc_visits';
 
   static const String slicePubThumbsChunkPrefix = 'hourglass-pub-thumbs-p';
   static const int maxThumbSliceChars = 700000;
@@ -45,6 +49,7 @@ class HourglassRepository {
     sliceAddressesId,
     slicePublicationsId,
     slicePubThumbsId,
+    sliceScVisitsId,
   ];
 
   final AppDatabase db;
@@ -97,6 +102,7 @@ class HourglassRepository {
     final addrMap = decodeSlice(sliceAddressesId);
     final pubRow = byId[slicePublicationsId];
     final pubMap = decodeSlice(slicePublicationsId);
+    final scVisitsMap = decodeSlice(sliceScVisitsId);
     final thumbMap = decodeSlice(slicePubThumbsId);
     var coversSeeded = thumbMap['fa_seeded_pub_covers_v2'] == true;
     final thumbs = <String, String>{};
@@ -190,7 +196,7 @@ class HourglassRepository {
       HourglassAttendanceRow.fromJson,
     );
     final statsAlreadySeeded = stats['fa_attendance_sheet_v2'] == true;
-    final statsV3Reconciled = stats['fa_attendance_sheet_v3'] == true;
+    final statsV4Reconciled = stats['fa_attendance_sheet_v4'] == true;
     final applySheet =
         isTicunaCong && !statsAlreadySeeded && decodedAttendance.isNotEmpty;
     var effectiveAttendance = applySheet
@@ -201,7 +207,7 @@ class HourglassRepository {
         : decodedAttendance;
     if (isTicunaCong &&
         !applySheet &&
-        !statsV3Reconciled &&
+        !statsV4Reconciled &&
         effectiveAttendance.isNotEmpty) {
       effectiveAttendance =
           HourglassAttendanceSheetParser.reconcileChannelMajorityAndPreJuneWhatsapp(
@@ -248,6 +254,10 @@ class HourglassRepository {
         HourglassTerritoryAddress.fromJson,
       ),
       publications: publicationsState,
+      scVisits: _decodeTypedList(
+        scVisitsMap['scVisits'],
+        HourglassScVisitSchedule.fromJson,
+      ),
       rules: rules,
       attendanceSheetSeeded: statsAlreadySeeded,
       publisherTagsSeeded: alreadySeededPubTags,
@@ -341,7 +351,7 @@ class HourglassRepository {
           if (keepAttendanceStamp ||
               (workspace.congregation.number == 154484 &&
                   workspace.attendance.isNotEmpty))
-            'fa_attendance_sheet_v3': true,
+            'fa_attendance_sheet_v4': true,
         },
       );
       await _upsertSlice(
@@ -388,8 +398,38 @@ class HourglassRepository {
           await _savePubThumbsSlice(const {}, markCoversSeeded: false);
         }
       }
+      if (workspace.scVisits.isNotEmpty) {
+        await _saveScVisitsSlice(workspace.scVisits);
+      }
     });
   }
+
+  Future<void> upsertScVisit(HourglassScVisitSchedule visit) async {
+    final ws = await loadWorkspace();
+    final list = List<HourglassScVisitSchedule>.from(ws.scVisits);
+    final idx = list.indexWhere((v) => v.id == visit.id);
+    if (idx >= 0) {
+      list[idx] = visit;
+    } else {
+      list.add(visit);
+    }
+    list.sort((a, b) => b.tuesdayStartIso.compareTo(a.tuesdayStartIso));
+    await _saveScVisitsSlice(list);
+  }
+
+  Future<void> deleteScVisit(String visitId) async {
+    final ws = await loadWorkspace();
+    final list = ws.scVisits.where((v) => v.id != visitId).toList();
+    await _saveScVisitsSlice(list);
+  }
+
+  Future<void> _saveScVisitsSlice(List<HourglassScVisitSchedule> visits) =>
+      _upsertSlice(
+        id: sliceScVisitsId,
+        category: categoryScVisits,
+        title: 'Hourglass Visitas do Superintendente',
+        payload: {'scVisits': visits.map((v) => v.toJson()).toList()},
+      );
 
   Future<HourglassWorkspace> importBackupJson(
     String rawJson, {
@@ -425,7 +465,14 @@ class HourglassRepository {
         );
       }
     }
-    if (next.attendance.any((a) => a.channels.hasAnyData)) {
+    final hasPostJuneChannelBreakdown = next.attendance.any(
+      (a) =>
+          a.month.compareTo(next.rules.whatsappStartMonth) >= 0 &&
+          (a.channels.hasZoomData ||
+              a.channels.hasWhatsappData ||
+              a.channels.hasHallData),
+    );
+    if (hasPostJuneChannelBreakdown) {
       next = next.copyWith(attendanceSheetSeeded: true);
     }
     await saveWorkspace(
@@ -958,25 +1005,211 @@ class HourglassRepository {
   }
 
   Future<void> upsertPublisher(HourglassPublisher publisher) async {
-    await db.transaction(() async {
+    await savePublisherWithDetails(publisher: publisher);
+  }
+
+  /// Cria ou atualiza um publicador com todos os seus dados, endereço vinculado
+  /// (`ws.addresses`), grupo de campo (`fsGroups`) e privilégios (`ws.privileges`).
+  Future<HourglassPublisher> savePublisherWithDetails({
+    required HourglassPublisher publisher,
+    Map<String, dynamic>? addressInput,
+    bool clearAddress = false,
+    List<String>? privilegeKeys,
+  }) async {
+    return db.transaction(() async {
       final ws = await loadWorkspace();
-      final list = List<HourglassPublisher>.from(ws.publishers);
-      final idx = list.indexWhere((p) => p.id == publisher.id);
-      if (idx >= 0) {
-        list[idx] = publisher;
-      } else {
-        list.add(publisher);
+      var target = publisher;
+      if (target.id <= 0) {
+        var maxId = 0;
+        for (final p in ws.publishers) {
+          if (p.id > maxId) maxId = p.id;
+        }
+        for (final np in ws.notPublishers) {
+          if (np.id > maxId) maxId = np.id;
+          if ((np.userId ?? 0) > maxId) maxId = np.userId!;
+        }
+        target = HourglassPublisher(
+          id: maxId + 1,
+          firstname: target.firstname,
+          lastname: target.lastname,
+          middlename: target.middlename,
+          sex: target.sex,
+          birth: target.birth,
+          baptism: target.baptism,
+          pioneerId: target.pioneerId,
+          appt: target.appt,
+          email: target.email,
+          cellphone: target.cellphone,
+          homephone: target.homephone,
+          otherphone: target.otherphone,
+          groupId: target.groupId,
+          addressId: target.addressId,
+          familyId: target.familyId,
+          status: target.status,
+          firstMonth: target.firstMonth,
+          comments: target.comments,
+          rpQuota: target.rpQuota,
+          tags: target.tags,
+          emergencyContacts: target.emergencyContacts,
+          raw: target.raw,
+        );
       }
+
+      // 1. Atualiza ou cria endereço em ws.addresses se informado
+      var nextAddresses = List<Map<String, dynamic>>.from(ws.addresses);
+      var addressesChanged = false;
+      if (clearAddress) {
+        target = target.copyWith(clearAddressId: true);
+      } else if (addressInput != null) {
+        final line1 = addressInput['line1']?.toString().trim() ?? '';
+        final line2 = addressInput['line2']?.toString().trim() ?? '';
+        final city = addressInput['city']?.toString().trim() ?? '';
+        final state = addressInput['state']?.toString().trim() ?? '';
+        final postal = addressInput['postalcode']?.toString().trim() ?? '';
+        final hasAnyAddr =
+            line1.isNotEmpty || line2.isNotEmpty || city.isNotEmpty;
+        if (hasAnyAddr) {
+          final existingId = target.addressId;
+          final existingIdx = existingId != null
+              ? nextAddresses.indexWhere(
+                  (a) => (a['id'] as num?)?.toInt() == existingId,
+                )
+              : -1;
+          final sharedByOthers =
+              existingId != null &&
+              ws.publishers.any(
+                (p) => p.id != target.id && p.addressId == existingId,
+              );
+          if (existingIdx >= 0 && !sharedByOthers) {
+            final prev = Map<String, dynamic>.from(nextAddresses[existingIdx]);
+            prev['line1'] = line1;
+            prev['line2'] = line2.isEmpty ? null : line2;
+            prev['city'] = city;
+            prev['state'] = state;
+            prev['postalcode'] = postal.isEmpty ? null : postal;
+            nextAddresses[existingIdx] = prev;
+            addressesChanged = true;
+          } else {
+            final maxAddrId = nextAddresses.fold<int>(
+              1900000,
+              (prev, a) => math.max(prev, (a['id'] as num?)?.toInt() ?? 0),
+            );
+            final newAddrId = maxAddrId + 1;
+            nextAddresses.add({
+              'id': newAddrId,
+              'line1': line1,
+              'line2': line2.isEmpty ? null : line2,
+              'city': city,
+              'state': state,
+              'postalcode': postal.isEmpty ? null : postal,
+              'country': 'Brasil',
+            });
+            target = target.copyWith(addressId: newAddrId);
+            addressesChanged = true;
+          }
+        } else if (target.addressId != null) {
+          target = target.copyWith(clearAddressId: true);
+        }
+      }
+
+      // 2. Atualiza lista de publicadores
+      final list = List<HourglassPublisher>.from(ws.publishers);
+      final idx = list.indexWhere((p) => p.id == target.id);
+      if (idx >= 0) {
+        list[idx] = target;
+      } else {
+        list.add(target);
+      }
+
+      // 3. Sincroniza grupo de campo
       final syncedGroups = _syncMemberInGroups(
         ws.fsGroups,
-        publisherId: publisher.id,
-        targetGroupId: publisher.isExplicitlyUngrouped
-            ? null
-            : publisher.groupId,
+        publisherId: target.id,
+        targetGroupId: target.isExplicitlyUngrouped ? null : target.groupId,
       );
+
+      // 4. Sincroniza privilégios (ws.privileges)
+      Map<String, List<int>>? nextPrivs;
+      if (privilegeKeys != null) {
+        final desired = privilegeKeys.toSet();
+        nextPrivs = {};
+        final allKeys = <String>{...ws.privileges.keys, ...desired};
+        for (final k in allKeys) {
+          final curList = List<int>.from(ws.privileges[k] ?? const []);
+          if (desired.contains(k)) {
+            if (!curList.contains(target.id)) curList.add(target.id);
+          } else {
+            curList.removeWhere((id) => id == target.id);
+          }
+          nextPrivs[k] = curList;
+        }
+      }
+
       await _savePeopleSlice(ws.copyWith(publishers: list));
-      if (syncedGroups != null) {
-        await _saveMetaSlice(ws.copyWith(fsGroups: syncedGroups));
+      if (syncedGroups != null || addressesChanged || nextPrivs != null) {
+        await _saveMetaSlice(
+          ws.copyWith(
+            fsGroups: syncedGroups ?? ws.fsGroups,
+            addresses: nextAddresses,
+            privileges: nextPrivs ?? ws.privileges,
+          ),
+        );
+      }
+      return target;
+    });
+  }
+
+  /// Exclui definitivamente um publicador ativo (ou desligado), limpando
+  /// referências em grupos de campo e privilégios. Mantém relatórios S-21 e
+  /// registros S-13 intactos para auditoria histórica (ou permite desligamento
+  /// reversível via [movePublisherOut]).
+  Future<void> deletePublisherPermanently(int publisherId) async {
+    await db.transaction(() async {
+      final ws = await loadWorkspace();
+      final nextPubs = ws.publishers.where((p) => p.id != publisherId).toList();
+      final nextNotPubs = ws.notPublishers
+          .where((n) => n.id != publisherId && n.userId != publisherId)
+          .toList();
+
+      var metaChanged = false;
+      final nextGroups = <HourglassFsGroup>[];
+      for (final g in ws.fsGroups) {
+        final hasMember = g.memberIds.contains(publisherId);
+        final isOverseer = g.overseerId == publisherId;
+        final isAssistant = g.assistantId == publisherId;
+        if (hasMember || isOverseer || isAssistant) {
+          metaChanged = true;
+          nextGroups.add(
+            g.copyWith(
+              memberIds: hasMember
+                  ? g.memberIds.where((id) => id != publisherId).toList()
+                  : g.memberIds,
+              clearOverseerId: isOverseer,
+              clearAssistantId: isAssistant,
+            ),
+          );
+        } else {
+          nextGroups.add(g);
+        }
+      }
+
+      final nextPrivs = <String, List<int>>{};
+      ws.privileges.forEach((k, ids) {
+        if (ids.contains(publisherId)) {
+          metaChanged = true;
+          nextPrivs[k] = ids.where((id) => id != publisherId).toList();
+        } else {
+          nextPrivs[k] = ids;
+        }
+      });
+
+      await _savePeopleSlice(
+        ws.copyWith(publishers: nextPubs, notPublishers: nextNotPubs),
+      );
+      if (metaChanged) {
+        await _saveMetaSlice(
+          ws.copyWith(fsGroups: nextGroups, privileges: nextPrivs),
+        );
       }
     });
   }
@@ -1718,7 +1951,7 @@ class HourglassRepository {
         if (keepStamp) 'fa_attendance_sheet_v2': true,
         if (keepStamp ||
             (ws.congregation.number == 154484 && ws.attendance.isNotEmpty))
-          'fa_attendance_sheet_v3': true,
+          'fa_attendance_sheet_v4': true,
       },
     );
   }

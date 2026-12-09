@@ -18,8 +18,10 @@ import '../widgets/adaptive_app_bar_title.dart';
 import 'hourglass/hourglass_attendance_tab.dart';
 import 'hourglass/hourglass_dashboard_tab.dart';
 import 'hourglass/hourglass_publications_tab.dart';
+import 'hourglass/hourglass_publishers_tab.dart';
 import 'hourglass/hourglass_report_attendance_dialogs.dart';
 import 'hourglass/hourglass_reports_tab.dart';
+import 'hourglass/hourglass_sc_visit_tab.dart';
 import 'hourglass/hourglass_territories_tab.dart';
 
 /// Hub Gerencial Offline-First + E2EE do Hourglass focado em Campo,
@@ -40,7 +42,7 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 6, vsync: this);
+    _tabController = TabController(length: 8, vsync: this);
   }
 
   @override
@@ -668,6 +670,8 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
             Tab(icon: Icon(Icons.insights), text: 'Painel & Campo'),
             Tab(icon: Icon(Icons.groups_outlined), text: 'Assistência'),
             Tab(icon: Icon(Icons.assignment_outlined), text: 'Relatórios'),
+            Tab(icon: Icon(Icons.badge_outlined), text: 'Publicadores'),
+            Tab(icon: Icon(Icons.event_note_outlined), text: 'Visita SC'),
             Tab(icon: Icon(Icons.map_outlined), text: 'Territórios & S-13'),
             Tab(icon: Icon(Icons.menu_book_outlined), text: 'Publicações'),
             Tab(icon: Icon(Icons.swap_horiz), text: 'Ponte JSON'),
@@ -685,7 +689,7 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                   onJumpToReports: () => _tabController.animateTo(2),
                   onJumpToTerritoriesRegion: (region) {
                     setState(() => _jumpRegionFilter = region);
-                    _tabController.animateTo(3);
+                    _tabController.animateTo(5);
                   },
                   onExportCircuitOverseerPdf:
                       (m, startKey, endKey, {startDate, endDate}) =>
@@ -700,6 +704,8 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                 ),
                 HourglassAttendanceTab(workspace: ws),
                 HourglassReportsTab(workspace: ws),
+                HourglassPublishersTab(workspace: ws),
+                HourglassScVisitTab(workspace: ws),
                 HourglassTerritoriesTab(
                   workspace: ws,
                   initialTagFilter: _jumpRegionFilter,

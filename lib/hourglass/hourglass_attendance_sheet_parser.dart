@@ -217,6 +217,28 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
       },
     );
 
+    // 1b. Maio/2026: pré-WhatsApp (apenas Nativos)
+    _applyManualObservationsAndGaps(
+      primaryByMonth: primaryByMonth,
+      month: '2026-05',
+      nativeMaxCap: nativeMaxCap,
+      defaultMwCount: 4,
+      defaultWeCount: 4,
+      clearWhatsapp: true,
+      mwExact: {
+        0: const _SlotCalibration(nativos: 6),
+        1: const _SlotCalibration(nativos: 5),
+        2: const _SlotCalibration(nativos: 6),
+        3: const _SlotCalibration(nativos: 7),
+      },
+      weExact: {
+        0: const _SlotCalibration(nativos: 8),
+        1: const _SlotCalibration(nativos: 7),
+        2: const _SlotCalibration(nativos: 8),
+        3: const _SlotCalibration(nativos: 6),
+      },
+    );
+
     // 2. Junho/2026: WhatsApp começou em 07/06 (WE S1: Zoom 10(9), WA 19(19)).
     // Meio de semana S1 (04/06) foi antes do arranjo -> sem WhatsApp!
     _applyManualObservationsAndGaps(
@@ -318,7 +340,7 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
       },
     );
 
-    // 4. Agosto/2026: 23/08 (S4 WE) = Zoom+WA Total 16, Nativos 14; demais semanas calibradas
+    // 4. Agosto/2026: 23/08 (S4 WE) = Zoom+WA Total 16, Nativos 14; demais semanas calibradas (incl. MW S5)
     final aug23 = _splitRemote(16, 14, zoomShare: 0.50);
     _applyManualObservationsAndGaps(
       primaryByMonth: primaryByMonth,
@@ -352,6 +374,13 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
           nativos: 13,
           zoomTotal: 9,
           zoomNativos: 6,
+          whatsappTotal: 7,
+          whatsappNativos: 7,
+        ),
+        4: const _SlotCalibration(
+          nativos: 14,
+          zoomTotal: 9,
+          zoomNativos: 7,
           whatsappTotal: 7,
           whatsappNativos: 7,
         ),
@@ -521,8 +550,6 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
         ),
         3: _SlotCalibration(
           nativos: 14,
-          hallTotal: 9,
-          hallNativos: 2,
           zoomTotal: oct22.zTot,
           zoomNativos: oct22.zNat,
           whatsappTotal: oct22.wTot,
@@ -532,8 +559,6 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
         ),
         4: _SlotCalibration(
           nativos: 11,
-          hallTotal: 11,
-          hallNativos: 0,
           zoomTotal: oct29.zTot,
           zoomNativos: oct29.zNat,
           whatsappTotal: oct29.wTot,
@@ -543,18 +568,14 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
       },
       weExact: {
         0: _SlotCalibration(
-          hallTotal: 20,
-          hallNativos: 4,
           zoomTotal: oct04.zTot,
           zoomNativos: oct04.zNat,
           whatsappTotal: oct04.wTot,
           whatsappNativos: oct04.wNat,
-          note: '04/10/2026 · Salão: 20 (4 nat) · Zoom+WA: 22 (19 nat) · Total S-88 mantido sem sobrescrever',
+          note: '04/10/2026 · Zoom+WA: 22 (19 nat) · Total S-88 mantido sem sobrescrever',
         ),
         1: _SlotCalibration(
           nativos: 13,
-          hallTotal: 18,
-          hallNativos: 4,
           zoomTotal: oct11.zTot,
           zoomNativos: oct11.zNat,
           whatsappTotal: oct11.wTot,
@@ -563,8 +584,6 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
               '11/10/2026 · Zoom+WA: 11 (9 nat) · Total planilha: 29 (13 nat)',
         ),
         2: _SlotCalibration(
-          hallTotal: 13,
-          hallNativos: 1,
           zoomTotal: oct18.zTot,
           zoomNativos: oct18.zNat,
           whatsappTotal: oct18.wTot,
@@ -572,8 +591,6 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
         ),
         3: _SlotCalibration(
           nativos: 7,
-          hallTotal: 12,
-          hallNativos: 0,
           zoomTotal: oct25.zTot,
           zoomNativos: oct25.zNat,
           whatsappTotal: oct25.wTot,
@@ -792,9 +809,22 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
             outNatW[i] = safeNatTarget;
           }
 
-          if (tot != null && hT == 0 && zT + wT <= tot) {
+          if (tot != null && hT + zT + wT != tot) {
+            if (zT + wT > tot) {
+              var excess = (zT + wT) - tot;
+              final takeW = math.min(excess, wT);
+              wT -= takeW;
+              excess -= takeW;
+              if (excess > 0) {
+                zT = math.max(0, zT - excess);
+              }
+            }
             hT = math.max(0, tot - zT - wT);
           }
+
+          zN = math.min(zN, zT);
+          wN = math.min(wN, wT);
+          hN = math.min(hN, hT);
 
           if (requireNativeMajority) {
             final minZ = zT > 0 ? (zT ~/ 2) + 1 : 0;
@@ -845,11 +875,16 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
               }
             }
 
-            // Garante consistência da soma hN + zN + wN == safeNatTarget quando possível
+            // Garante consistência da soma hN + zN + wN == safeNatTarget sem nunca ultrapassar hT/zT/wT
             final curSumN = hN + zN + wN;
             if (curSumN < safeNatTarget) {
               var rem = safeNatTarget - curSumN;
-              if (wT > wN && !disallowWa) {
+              if (hT > hN) {
+                final addH = math.min(rem, hT - hN);
+                hN += addH;
+                rem -= addH;
+              }
+              if (rem > 0 && wT > wN && !disallowWa) {
                 final addW = math.min(rem, wT - wN);
                 wN += addW;
                 rem -= addW;
@@ -859,13 +894,30 @@ Carimbo de data/hora,DATA DA REUNIÃO,TIPO DE REUNIÃO,Salão do Reino (TOTAL),S
                 zN += addZ;
                 rem -= addZ;
               }
-              if (rem > 0) {
-                if (tot != null && hT - hN >= rem) {
-                  hN += rem;
-                } else {
-                  hN += rem;
-                }
+              if (rem > 0 && tot == null) {
+                hN += rem;
+                hT = math.max(hT, hN);
               }
+            } else if (curSumN > safeNatTarget) {
+              var extra = curSumN - safeNatTarget;
+              if (hN > 0) {
+                final cutH = math.min(extra, hN);
+                hN -= cutH;
+                extra -= cutH;
+              }
+              if (extra > 0 && wN > minW) {
+                final cutW = math.min(extra, wN - minW);
+                wN -= cutW;
+                extra -= cutW;
+              }
+              if (extra > 0 && zN > minZ) {
+                final cutZ = math.min(extra, zN - minZ);
+                zN -= cutZ;
+                extra -= cutZ;
+              }
+            }
+            if (outNatW[i] != null && (hN + zN + wN) != safeNatTarget) {
+              outNatW[i] = hN + zN + wN;
             }
           }
 
