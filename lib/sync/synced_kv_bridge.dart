@@ -56,6 +56,8 @@ class SyncedKvBridge {
     'user_profile_name',
     'dashboard_goal',
     'hidden_external_calendar_events_v1',
+    'translation_docs_index_v1',
+    'translation_tm_v1',
   };
 
   static const List<String> _syncablePrefixes = [
@@ -64,6 +66,7 @@ class SyncedKvBridge {
     'bible_nwt_book_',
     'bible_tr_',
     'pub_item_',
+    'translation_doc_',
   ];
 
   /// Retorna true somente para preferências e dados de usuário seguros para E2EE.
@@ -449,6 +452,76 @@ class SyncedKvBridge {
         final sorted = merged.map((s) => s.trim().toLowerCase()).toList()
           ..sort();
         return jsonEncode(sorted);
+      }
+
+      if (key == 'translation_docs_index_v1') {
+        final lList = _decodeMapList(localValue);
+        final rList = _decodeMapList(remoteValue);
+        final byId = <String, Map<String, dynamic>>{};
+        for (final item in lList) {
+          final id = item['id']?.toString() ?? '';
+          if (id.isNotEmpty) byId[id] = item;
+        }
+        for (final item in rList) {
+          final id = item['id']?.toString() ?? '';
+          if (id.isEmpty) continue;
+          final existing = byId[id];
+          if (existing == null) {
+            byId[id] = item;
+          } else {
+            final lt = DateTime.tryParse(
+              existing['updatedAt']?.toString() ?? '',
+            );
+            final rt = DateTime.tryParse(item['updatedAt']?.toString() ?? '');
+            if (lt == null || (rt != null && !rt.isBefore(lt))) {
+              byId[id] = item;
+            }
+          }
+        }
+        final list = byId.values.toList();
+        list.sort((a, b) {
+          final da = DateTime.tryParse(a['updatedAt']?.toString() ?? '');
+          final dbDt = DateTime.tryParse(b['updatedAt']?.toString() ?? '');
+          if (da == null || dbDt == null) return 0;
+          return dbDt.compareTo(da);
+        });
+        return jsonEncode(list);
+      }
+
+      if (key == 'translation_tm_v1') {
+        final lList = _decodeMapList(localValue);
+        final rList = _decodeMapList(remoteValue);
+        final byKey = <String, Map<String, dynamic>>{};
+        String keyOf(Map<String, dynamic> m) =>
+            '${m['targetLanguageId'] ?? 'tca'}|${(m['sourceText']?.toString() ?? '').trim().toLowerCase()}';
+        for (final item in lList) {
+          final k = keyOf(item);
+          if (k.isNotEmpty) byKey[k] = item;
+        }
+        for (final item in rList) {
+          final k = keyOf(item);
+          if (k.isEmpty) continue;
+          final existing = byKey[k];
+          if (existing == null) {
+            byKey[k] = item;
+          } else {
+            final lt = DateTime.tryParse(
+              existing['updatedAt']?.toString() ?? '',
+            );
+            final rt = DateTime.tryParse(item['updatedAt']?.toString() ?? '');
+            if (lt == null || (rt != null && !rt.isBefore(lt))) {
+              byKey[k] = item;
+            }
+          }
+        }
+        final list = byKey.values.toList();
+        list.sort((a, b) {
+          final da = DateTime.tryParse(a['updatedAt']?.toString() ?? '');
+          final dbDt = DateTime.tryParse(b['updatedAt']?.toString() ?? '');
+          if (da == null || dbDt == null) return 0;
+          return dbDt.compareTo(da);
+        });
+        return jsonEncode(list);
       }
 
       if (key == 'reading_bookmarks_v1') {

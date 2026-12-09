@@ -523,6 +523,18 @@ class KnowledgeManager {
     return q.watch();
   }
 
+  Stream<KnowledgeNoteEntry?> watchNoteById(String id) {
+    return (db.select(db.knowledgeNotes)
+          ..where((t) => t.id.equals(id) & t.deletedAt.isNull()))
+        .watchSingleOrNull();
+  }
+
+  Stream<KnowledgeQuestionEntry?> watchQuestionById(String id) {
+    return (db.select(db.knowledgeQuestions)
+          ..where((t) => t.id.equals(id) & t.deletedAt.isNull()))
+        .watchSingleOrNull();
+  }
+
   // ==========================================
   // DÚVIDAS E PESQUISAS (KNOWLEDGE QUESTIONS)
   // ==========================================

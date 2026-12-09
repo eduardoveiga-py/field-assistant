@@ -11,11 +11,11 @@ import '../../../reports/binary_file_saver.dart';
 import '../../providers.dart';
 
 /// Aba dedicada à Programação Completa da Visita do Superintendente de Circuito (Viajante):
-/// - Reunião sempre na Terça + atividades ordenadas de Quarta a Domingo
-/// - Hospedagem, Almoços diários, Discursos (Terça + Fim de Semana)
-/// - 3 Reuniões Especiais com Temas (Pioneiros, Servos Ministeriais, Anciãos)
+/// - Reunião sempre na Terça + almoços de Segunda a Domingo + atividades de Quarta a Domingo
+/// - Hospedagem (dobrada para 2º casal quando visita acompanhada) e almoços no mesmo local
+/// - 2 Reuniões Especiais com Temas (Pioneiros; Servos e Anciãos)
 /// - Campo & TPL, Estudos Bíblicos / Revisitas (base LFF/LFFI/LL) com modo Visita Acompanhada (dobrado)
-/// - Pastoreios (2+ na semana, dobráveis se acompanhado) puxando Anciãos/SM da lista de publicadores
+/// - Pastoreios preenchidos com o nome dos irmãos + opção de omitir pastoreios no PDF da congregação
 /// - 3 Modelos Visuais à escolha + geração em PDF com cabeçalho da congregação.
 class HourglassScVisitTab extends ConsumerStatefulWidget {
   final HourglassWorkspace workspace;
@@ -113,6 +113,11 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
       lodgingAddress: source.lodgingAddress,
       lodgingPhone: source.lodgingPhone,
       lodgingNotes: source.lodgingNotes,
+      accompanyingLodgingHost: source.accompanyingLodgingHost,
+      accompanyingLodgingAddress: source.accompanyingLodgingAddress,
+      accompanyingLodgingPhone: source.accompanyingLodgingPhone,
+      accompanyingLodgingNotes: source.accompanyingLodgingNotes,
+      includeShepherdingInPdf: source.includeShepherdingInPdf,
       tuesdayMeetingTime: source.tuesdayMeetingTime,
       tuesdayServiceTalkTheme: source.tuesdayServiceTalkTheme,
       weekendDayLabel: source.weekendDayLabel,
@@ -128,6 +133,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
             weekday: f.weekday,
             time: f.time,
             modality: f.modality,
+            frontLabel: f.frontLabel,
             location: f.location,
             conductor: f.conductor,
             territory: f.territory,
@@ -203,17 +209,21 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
     HourglassWorkspace ws,
     HourglassScVisitSchedule v, {
     HourglassScVisitPdfStyle? styleOverride,
+    bool? includeShepherdingOverride,
   }) async {
     setState(() => _busyPdf = true);
     try {
+      final showShep = includeShepherdingOverride ?? v.includeShepherdingInPdf;
       final bytes = await HourglassScVisitPdfService.generatePdfBytes(
         ws,
         v,
         overrideStyle: styleOverride,
+        includeShepherding: showShep,
       );
       final slug = v.tuesdayStartIso.replaceAll('-', '');
       final styleTag = (styleOverride?.id ?? v.pdfStyleId);
-      final fileName = 'programacao_visita_sc_${slug}_$styleTag.pdf';
+      final suffix = showShep ? '' : '_congregacao_sem_pastoreio';
+      final fileName = 'programacao_visita_sc_${slug}_$styleTag$suffix.pdf';
       await BinaryFileSaver.saveBytes(
         fileName: fileName,
         bytes: bytes,
@@ -281,7 +291,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                     ),
                     const SizedBox(height: 8),
                     const Text(
-                      'Organize com clareza a semana completa da visita: Reunião de Terça, atividades de Quarta a Domingo (campo, TPL, estudos e revisitas com índice Seja Feliz, pastoreios com anciãos/servos, hospedagem, almoços e as 3 reuniões especiais) e gere o PDF em 3 modelos visuais.',
+                      'Organize com clareza a semana completa da visita: Reunião de Terça, almoços de Segunda a Domingo, atividades de Quarta a Domingo (campo, TPL, estudos e revisitas com índice Seja Feliz, pastoreios com os irmãos, hospedagem simples ou dobrada e as 2 reuniões especiais) e gere o PDF com ou sem pastoreios.',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 13, color: Colors.grey),
                     ),
@@ -439,9 +449,18 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                       ),
                     if (visit.lodgingHost.trim().isNotEmpty)
                       Text(
-                        'Hospedagem: ${visit.lodgingHost}',
+                        'Hospedagem 1: ${visit.lodgingHost}',
                         style: const TextStyle(
                           color: Color(0xFF99F6E4),
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    if (visit.isAccompaniedVisit &&
+                        visit.accompanyingLodgingHost.trim().isNotEmpty)
+                      Text(
+                        'Hospedagem 2: ${visit.accompanyingLodgingHost}',
+                        style: const TextStyle(
+                          color: Color(0xFFFDE68A),
                           fontSize: 12.5,
                         ),
                       ),
@@ -469,6 +488,24 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                       ),
                       onSelected: (v) =>
                           _saveVisit(visit.copyWith(isAccompaniedVisit: v)),
+                    ),
+                    FilterChip(
+                      selected: visit.includeShepherdingInPdf,
+                      backgroundColor: const Color(0xFF1E3A8A),
+                      selectedColor: const Color(0xFF0F766E),
+                      labelStyle: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                      ),
+                      checkmarkColor: Colors.white,
+                      label: Text(
+                        visit.includeShepherdingInPdf
+                            ? 'PDF: Com Pastoreios (SC/Casais)'
+                            : 'PDF: Sem Pastoreios (Congregação)',
+                      ),
+                      onSelected: (val) => _saveVisit(
+                        visit.copyWith(includeShepherdingInPdf: val),
+                      ),
                     ),
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
@@ -519,7 +556,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
               const ButtonSegment(
                 value: 'reunioes',
                 icon: Icon(Icons.mic_none_outlined, size: 16),
-                label: Text('Discursos, 3 Reuniões & Almoços'),
+                label: Text('Discursos, 2 Reuniões & Almoços'),
               ),
               ButtonSegment(
                 value: 'estudos',
@@ -586,13 +623,57 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
               label: const Text('+ Pastoreio'),
               onPressed: () => _editShepherdingDialog(ws, v, null),
             ),
+            if (v.isAccompaniedVisit)
+              OutlinedButton.icon(
+                icon: const Icon(Icons.control_point_duplicate, size: 17),
+                label: const Text('Dobrar Campo p/ Casal Acomp.'),
+                onPressed: () => _doubleFieldItemsForAccompaniedVisit(v),
+              ),
           ],
         ),
         const SizedBox(height: 10),
-        for (final wd in ScVisitDays.visitWeekdays)
+        for (final wd in ScVisitDays.timelineWeekdays)
           _buildDayTimelineCard(ws, v, wd, isDark),
       ],
     );
+  }
+
+  Future<void> _doubleFieldItemsForAccompaniedVisit(
+    HourglassScVisitSchedule v,
+  ) async {
+    final added = <HourglassScFieldItem>[
+      for (final f in v.fieldItems)
+        if (f.frontLabel != 'Acompanhante' &&
+            !v.fieldItems.any(
+              (other) =>
+                  other.weekday == f.weekday &&
+                  other.frontLabel == 'Acompanhante',
+            ))
+          HourglassScFieldItem(
+            id: const Uuid().v4(),
+            weekday: f.weekday,
+            time: f.time,
+            modality: f.modality,
+            frontLabel: 'Acompanhante',
+            location: f.location,
+            conductor: v.accBrotherDisplay,
+            territory: f.territory,
+            notes: f.notes,
+          ),
+    ];
+    if (added.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'As saídas de campo já possuem arranjos para o casal acompanhante.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    await _saveVisit(v.copyWith(fieldItems: [...v.fieldItems, ...added]));
   }
 
   Widget _buildDayTimelineCard(
@@ -602,6 +683,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
     bool isDark,
   ) {
     final dayLabel = ScVisitDays.formatDayWithDate(v.tuesdayStartIso, wd);
+    final isMon = wd == DateTime.monday;
     final isTue = wd == DateTime.tuesday;
     final fields = v.fieldItems.where((f) => f.weekday == wd).toList()
       ..sort((a, b) => a.time.compareTo(b.time));
@@ -618,6 +700,17 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
             v.weekendDayLabel.toLowerCase().contains('sáb')) ||
         (wd == DateTime.sunday &&
             v.weekendDayLabel.toLowerCase().contains('dom'));
+
+    if (isMon &&
+        fields.isEmpty &&
+        studies.isEmpty &&
+        specials.isEmpty &&
+        shepherding.isEmpty &&
+        (lunch == null ||
+            (lunch.hostFamily.trim().isEmpty &&
+                lunch.location.trim().isEmpty))) {
+      return const SizedBox.shrink();
+    }
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -639,7 +732,11 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
             child: Row(
               children: [
                 Icon(
-                  isTue ? Icons.church_outlined : Icons.calendar_today_outlined,
+                  isTue
+                      ? Icons.church_outlined
+                      : (isMon
+                            ? Icons.hotel_outlined
+                            : Icons.calendar_today_outlined),
                   size: 16,
                   color: AppTheme.primaryBlue,
                 ),
@@ -648,14 +745,16 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                   child: Text(
                     isTue
                         ? '$dayLabel · Reunião Semanal (Sempre na Terça)'
-                        : dayLabel,
+                        : (isMon
+                              ? '$dayLabel · Chegada / Hospedagem'
+                              : dayLabel),
                     style: const TextStyle(
                       fontWeight: FontWeight.bold,
                       fontSize: 13.5,
                     ),
                   ),
                 ),
-                if (!isTue)
+                if (!isTue && !isMon)
                   IconButton(
                     tooltip: 'Adicionar campo/TPL neste dia',
                     visualDensity: VisualDensity.compact,
@@ -698,7 +797,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                     contentPadding: EdgeInsets.zero,
                     leading: _timePill(f.time, const Color(0xFF0D9488)),
                     title: Text(
-                      '${f.modality} · ${f.location.isEmpty ? 'Salão do Reino' : f.location}',
+                      '${f.modality}${f.frontLabel.trim().isNotEmpty ? ' (${f.frontLabel.trim()})' : ''} · ${f.location.isEmpty ? 'Salão do Reino' : f.location}',
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     subtitle: Text(
@@ -756,7 +855,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                       onPressed: () => _editStudyDialog(ws, v, s),
                     ),
                   ),
-                if (lunch != null && !isTue)
+                if (lunch != null)
                   ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
@@ -798,7 +897,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                     contentPadding: EdgeInsets.zero,
                     leading: _timePill(sh.time, const Color(0xFFB45309)),
                     title: Text(
-                      'Pastoreio (${sh.teamLabel}): ${sh.recipientName.isEmpty ? 'A definir' : sh.recipientName}',
+                      'Pastoreio (${v.resolveShepherdingTeamDisplay(sh.teamLabel)}): ${sh.recipientName.isEmpty ? 'A definir' : sh.recipientName}',
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     subtitle: Text(
@@ -932,7 +1031,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'As 3 Reuniões Especiais (Pioneiros · Servos Ministeriais · Anciãos)',
+                  'As 2 Reuniões Especiais (Pioneiros · Servos e Anciãos)',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
                 ),
                 const SizedBox(height: 6),
@@ -973,7 +1072,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Hospedagem & Almoços de Cada Dia (Quarta a Domingo)',
+                  'Hospedagem & Almoços de Cada Dia (Segunda a Domingo)',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
                 ),
                 const SizedBox(height: 6),
@@ -985,8 +1084,8 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                   ),
                   title: Text(
                     v.lodgingHost.trim().isEmpty
-                        ? 'Hospedagem: A definir'
-                        : 'Hospedagem: ${v.lodgingHost.trim()}',
+                        ? 'Hospedagem${v.isAccompaniedVisit ? ' 1 (${v.scBrotherDisplay})' : ''}: A definir'
+                        : 'Hospedagem${v.isAccompaniedVisit ? ' 1 (${v.scBrotherDisplay})' : ''}: ${v.lodgingHost.trim()}',
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   subtitle: Text(
@@ -1004,6 +1103,57 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                     child: const Text('Editar'),
                   ),
                 ),
+                if (v.isAccompaniedVisit)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(
+                      Icons.hotel_class_outlined,
+                      color: Color(0xFF0D9488),
+                    ),
+                    title: Text(
+                      v.accompanyingLodgingHost.trim().isEmpty
+                          ? '2ª Hospedagem (${v.accBrotherDisplay}): A definir'
+                          : '2ª Hospedagem (${v.accBrotherDisplay}): ${v.accompanyingLodgingHost.trim()}',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      [
+                        if (v.accompanyingLodgingAddress.trim().isNotEmpty)
+                          v.accompanyingLodgingAddress.trim(),
+                        if (v.accompanyingLodgingPhone.trim().isNotEmpty)
+                          'Tel: ${v.accompanyingLodgingPhone.trim()}',
+                        if (v.accompanyingLodgingNotes.trim().isNotEmpty)
+                          v.accompanyingLodgingNotes.trim(),
+                      ].join(' · '),
+                    ),
+                    trailing: TextButton(
+                      onPressed: () => _editGeneralInfoDialog(ws, v),
+                      child: const Text('Editar'),
+                    ),
+                  ),
+                if (v.isAccompaniedVisit)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0D9488).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        'Almoços em local único (mesmo local para o casal SC e o casal acompanhante).',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: Color(0xFF0F766E),
+                        ),
+                      ),
+                    ),
+                  ),
                 const Divider(),
                 for (final l in v.lunches)
                   ListTile(
@@ -1260,6 +1410,21 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
               ],
             ),
             const SizedBox(height: 6),
+            SwitchListTile.adaptive(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Incluir Visitas de Pastoreio no PDF',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Ative para o PDF do Viajante/Casais; desative para enviar à congregação.',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              value: v.includeShepherdingInPdf,
+              onChanged: (val) =>
+                  _saveVisit(v.copyWith(includeShepherdingInPdf: val)),
+            ),
             Text(
               'Informe os publicadores ou famílias visitadas e selecione quem acompanha entre os Anciãos e Servos Ministeriais cadastrados (${ws.activeEldersAndMs.length} disponíveis).',
               style: const TextStyle(fontSize: 12, color: Colors.grey),
@@ -1291,7 +1456,10 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                           '${ScVisitDays.formatDayWithDate(v.tuesdayStartIso, sh.weekday)} · ${sh.recipientName.isEmpty ? 'Família / Publicador' : sh.recipientName}',
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
-                        _smallBadge(sh.teamLabel, const Color(0xFFB45309)),
+                        _smallBadge(
+                          v.resolveShepherdingTeamDisplay(sh.teamLabel),
+                          const Color(0xFFB45309),
+                        ),
                       ],
                     ),
                     subtitle: Text(
@@ -1365,6 +1533,75 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
         const Text(
           'Todos os 3 modelos incluem o cabeçalho oficial com as informações da congregação, a ordem Terça (reunião) a Domingo (atividades) e fontes compatíveis com Ticuna/Português.',
           style: TextStyle(fontSize: 12.5, color: Colors.grey),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SwitchListTile.adaptive(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Incluir Visitas de Pastoreio no relatório padrão',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    'Ativado = versão para o Viajante e casais · Desativado = versão para a Congregação',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                  value: v.includeShepherdingInPdf,
+                  onChanged: (val) =>
+                      _saveVisit(v.copyWith(includeShepherdingInPdf: val)),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF0F2744),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.groups_outlined, size: 16),
+                      label: const Text(
+                        'Gerar PDF Congregação (Sem Pastoreio)',
+                      ),
+                      onPressed: _busyPdf
+                          ? null
+                          : () => _exportPdf(
+                              ws,
+                              v,
+                              includeShepherdingOverride: false,
+                            ),
+                    ),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFFB45309),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.favorite_outline, size: 16),
+                      label: const Text('Gerar PDF Casais/SC (Com Pastoreio)'),
+                      onPressed: _busyPdf
+                          ? null
+                          : () => _exportPdf(
+                              ws,
+                              v,
+                              includeShepherdingOverride: true,
+                            ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ),
         const SizedBox(height: 12),
         for (final style in HourglassScVisitPdfStyle.values)
@@ -1573,6 +1810,16 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
     final addrCtrl = TextEditingController(text: v.lodgingAddress);
     final phoneCtrl = TextEditingController(text: v.lodgingPhone);
     final lodgNotesCtrl = TextEditingController(text: v.lodgingNotes);
+    final accHostCtrl = TextEditingController(text: v.accompanyingLodgingHost);
+    final accAddrCtrl = TextEditingController(
+      text: v.accompanyingLodgingAddress,
+    );
+    final accPhoneCtrl = TextEditingController(
+      text: v.accompanyingLodgingPhone,
+    );
+    final accLodgNotesCtrl = TextEditingController(
+      text: v.accompanyingLodgingNotes,
+    );
     final genNotesCtrl = TextEditingController(text: v.generalNotes);
     var accompanied = v.isAccompaniedVisit;
 
@@ -1700,6 +1947,64 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                         isDense: true,
                       ),
                     ),
+                    if (accompanied) ...[
+                      const SizedBox(height: 12),
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '2ª Hospedagem (Casal Acompanhante)',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: accHostCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Local / Anfitrião da 2ª Hospedagem (Acompanhante)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: TextField(
+                              controller: accAddrCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Endereço da 2ª Hospedagem',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: accPhoneCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Telefone 2ª Hosp.',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: accLodgNotesCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Observações da 2ª hospedagem',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     TextField(
                       controller: genNotesCtrl,
@@ -1741,6 +2046,10 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
           lodgingAddress: addrCtrl.text.trim(),
           lodgingPhone: phoneCtrl.text.trim(),
           lodgingNotes: lodgNotesCtrl.text.trim(),
+          accompanyingLodgingHost: accHostCtrl.text.trim(),
+          accompanyingLodgingAddress: accAddrCtrl.text.trim(),
+          accompanyingLodgingPhone: accPhoneCtrl.text.trim(),
+          accompanyingLodgingNotes: accLodgNotesCtrl.text.trim(),
           generalNotes: genNotesCtrl.text.trim(),
         ),
       );
@@ -1754,6 +2063,10 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
       addrCtrl.dispose();
       phoneCtrl.dispose();
       lodgNotesCtrl.dispose();
+      accHostCtrl.dispose();
+      accAddrCtrl.dispose();
+      accPhoneCtrl.dispose();
+      accLodgNotesCtrl.dispose();
       genNotesCtrl.dispose();
     }
   }
@@ -2033,6 +2346,29 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                     isDense: true,
                   ),
                 ),
+                if (v.lodgingHost.trim().isNotEmpty ||
+                    v.lodgingAddress.trim().isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: ActionChip(
+                      avatar: const Icon(Icons.hotel_outlined, size: 15),
+                      label: const Text(
+                        'Preencher com a Hospedagem',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () {
+                        hostCtrl.text = v.lodgingHost.trim().isNotEmpty
+                            ? 'Na hospedagem (${v.lodgingHost.trim()})'
+                            : 'Na hospedagem';
+                        if (v.lodgingAddress.trim().isNotEmpty) {
+                          locCtrl.text = v.lodgingAddress.trim();
+                        }
+                      },
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -2114,6 +2450,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
   }) async {
     var wd = existing?.weekday ?? defaultWeekday ?? DateTime.wednesday;
     var modality = existing?.modality ?? 'Casa em casa';
+    var frontLabel = existing?.frontLabel ?? '';
     final timeCtrl = TextEditingController(text: existing?.time ?? '08:00');
     final locCtrl = TextEditingController(
       text: existing?.location ?? 'Salão do Reino',
@@ -2220,6 +2557,43 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                       },
                     ),
                     const SizedBox(height: 8),
+                    if (v.isAccompaniedVisit) ...[
+                      DropdownButtonFormField<String>(
+                        initialValue:
+                            const [
+                              '',
+                              'SC',
+                              'Acompanhante',
+                            ].contains(frontLabel)
+                            ? frontLabel
+                            : '',
+                        decoration: const InputDecoration(
+                          labelText: 'Grupo / Casal (Visita Acompanhada)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: [
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('Geral (Congregação)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'SC',
+                            child: Text('Frente ${v.scBrotherDisplay} (SC)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'Acompanhante',
+                            child: Text(
+                              'Frente ${v.accBrotherDisplay} (Acompanhante)',
+                            ),
+                          ),
+                        ],
+                        onChanged: (val) {
+                          if (val != null) setDState(() => frontLabel = val);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     TextField(
                       controller: locCtrl,
                       decoration: const InputDecoration(
@@ -2296,6 +2670,7 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
         weekday: wd,
         time: timeCtrl.text.trim(),
         modality: modality,
+        frontLabel: frontLabel,
         location: locCtrl.text.trim(),
         conductor: condCtrl.text.trim(),
         territory: terCtrl.text.trim(),
@@ -2748,18 +3123,26 @@ class _HourglassScVisitTabState extends ConsumerState<HourglassScVisitTab> {
                           : 'Casal Visitante (SC)',
                       isExpanded: true,
                       decoration: const InputDecoration(
-                        labelText: 'Equipe / Casal',
+                        labelText: 'Irmão / Responsável pelo Pastoreio',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
-                      items: const [
+                      items: [
                         DropdownMenuItem(
                           value: 'Casal Visitante (SC)',
-                          child: Text('Casal Visitante (SC)'),
+                          child: Text(
+                            v.circuitOverseerName.trim().isNotEmpty
+                                ? '${v.circuitOverseerName.trim()} (SC)'
+                                : 'Superintendente (SC)',
+                          ),
                         ),
                         DropdownMenuItem(
                           value: 'Casal Acompanhante',
-                          child: Text('Casal Acompanhante'),
+                          child: Text(
+                            v.accompanyingBrotherName.trim().isNotEmpty
+                                ? '${v.accompanyingBrotherName.trim()} (Acompanhante)'
+                                : 'Irmão Acompanhante',
+                          ),
                         ),
                       ],
                       onChanged: (val) {

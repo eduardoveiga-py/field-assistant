@@ -527,18 +527,70 @@ void main() {
         ), // quinta -> snap terça 2026-11-10
       );
       expect(baseVisit.tuesdayStartIso, '2026-11-10');
-      expect(baseVisit.specialMeetings.length, 3);
-      expect(baseVisit.lunches.length, 5); // Quarta a Domingo
+      expect(baseVisit.specialMeetings.length, 2);
+      expect(baseVisit.specialMeetings.first.title, 'Reunião com os Pioneiros');
+      expect(
+        baseVisit.specialMeetings.last.title,
+        'Reunião com Servos e Anciãos',
+      );
+      expect(baseVisit.lunches.length, 7); // Segunda a Domingo
+      expect(baseVisit.lunches.first.weekday, DateTime.monday);
+      expect(baseVisit.lunches.first.hostFamily, 'Na hospedagem');
+      expect(baseVisit.lunches[1].weekday, DateTime.tuesday);
+      expect(baseVisit.lunches[1].hostFamily, 'Na hospedagem');
+      expect(
+        ScVisitDays.dateForWeekday(baseVisit.tuesdayStartIso, DateTime.monday),
+        DateTime(2026, 11, 9),
+      );
       expect(baseVisit.shepherdingVisits.length, 2);
 
+      // Migração retroativa de visitas antigas com 3 reuniões e 5 almoços
+      final legacyJson = baseVisit.toJson()
+        ..['specialMeetings'] = [
+          const HourglassScSpecialMeeting(
+            id: 'sm-pioneers',
+            kind: 'pioneers',
+            title: 'Reunião com os Pioneiros',
+            weekday: DateTime.friday,
+          ).toJson(),
+          const HourglassScSpecialMeeting(
+            id: 'sm-servants',
+            kind: 'servants',
+            title: 'Reunião com os Servos Ministeriais',
+            weekday: DateTime.friday,
+            theme: 'Servindo com humildade',
+          ).toJson(),
+          const HourglassScSpecialMeeting(
+            id: 'sm-elders',
+            kind: 'elders',
+            title: 'Reunião com os Anciãos',
+            weekday: DateTime.saturday,
+          ).toJson(),
+        ]
+        ..['lunches'] = [
+          for (final wd in ScVisitDays.activityWeekdays)
+            HourglassScLunchSlot(weekday: wd).toJson(),
+        ];
+      final migratedLegacy = HourglassScVisitSchedule.fromJson(legacyJson);
+      expect(migratedLegacy.specialMeetings.length, 2);
+      expect(migratedLegacy.specialMeetings.last.kind, 'servants_elders');
+      expect(
+        migratedLegacy.specialMeetings.last.theme,
+        'Servindo com humildade',
+      );
+      expect(migratedLegacy.lunches.length, 7);
+
       final enriched = baseVisit.copyWith(
-        circuitOverseerName: 'Paulo César & Ana Paula',
+        circuitOverseerName: 'Paulo César',
         circuitOverseerWifeName: 'Ana Paula',
         isAccompaniedVisit: true,
         accompanyingBrotherName: 'Tiago Silva',
         accompanyingSisterName: 'Raquel Silva',
         lodgingHost: 'Família Tupanaarũ',
         lodgingAddress: 'Rua Central, 15 - Betânia',
+        accompanyingLodgingHost: 'Família Amazonas',
+        accompanyingLodgingAddress: 'Rua Secundária, 20 - Betânia',
+        includeShepherdingInPdf: false,
         tuesdayServiceTalkTheme: 'Fortaleçamos nossa confiança em Jeová',
         weekendPublicTalkTheme: 'Como enfrentar o futuro com confiança?',
         weekendClosingTalkTheme: 'Andemos no caminho da paz',
@@ -593,6 +645,23 @@ void main() {
       var loaded = await repo.loadWorkspace();
       expect(loaded.scVisits.length, 1);
       expect(loaded.scVisits.single.isAccompaniedVisit, isTrue);
+      expect(
+        loaded.scVisits.single.accompanyingLodgingHost,
+        'Família Amazonas',
+      );
+      expect(loaded.scVisits.single.includeShepherdingInPdf, isFalse);
+      expect(
+        loaded.scVisits.single.resolveShepherdingTeamDisplay(
+          'Casal Visitante (SC)',
+        ),
+        'Paulo César',
+      );
+      expect(
+        loaded.scVisits.single.resolveShepherdingTeamDisplay(
+          'Casal Acompanhante',
+        ),
+        'Tiago Silva',
+      );
 
       // Export / Parse roundtrip via HourglassPortService
       final exportedJson = HourglassPortService.exportToJson(loaded);
@@ -628,19 +697,33 @@ void main() {
       final mergedList = mergedContent['scVisits'] as List;
       expect(mergedList.length, 2);
 
-      // Gera PDF nos 3 modelos visuais disponíveis
+      // Gera PDF nos 3 modelos visuais disponíveis (com e sem pastoreios)
       for (final style in HourglassScVisitPdfStyle.values) {
-        final pdfBytes = await HourglassScVisitPdfService.generatePdfBytes(
+        final pdfWithShep = await HourglassScVisitPdfService.generatePdfBytes(
           loaded,
           enriched,
           overrideStyle: style,
+          includeShepherding: true,
         );
         expect(
-          pdfBytes.length,
+          pdfWithShep.length,
           greaterThan(1000),
-          reason: 'PDF ${style.id} deve gerar conteúdo válido',
+          reason: 'PDF ${style.id} com pastoreios deve gerar conteúdo válido',
         );
-        expect(utf8.decode(pdfBytes.take(5).toList()), '%PDF-');
+        expect(utf8.decode(pdfWithShep.take(5).toList()), '%PDF-');
+
+        final pdfNoShep = await HourglassScVisitPdfService.generatePdfBytes(
+          loaded,
+          enriched,
+          overrideStyle: style,
+          includeShepherding: false,
+        );
+        expect(
+          pdfNoShep.length,
+          greaterThan(1000),
+          reason: 'PDF ${style.id} sem pastoreios deve gerar conteúdo válido',
+        );
+        expect(utf8.decode(pdfNoShep.take(5).toList()), '%PDF-');
       }
 
       // Remoção
@@ -733,11 +816,11 @@ void main() {
 
         // Navega pelas sub-visões da Visita SC em 390x844
         await tester.ensureVisible(
-          find.text('Discursos, 3 Reuniões & Almoços'),
+          find.text('Discursos, 2 Reuniões & Almoços'),
         );
-        await tester.tap(find.text('Discursos, 3 Reuniões & Almoços'));
+        await tester.tap(find.text('Discursos, 2 Reuniões & Almoços'));
         await tester.pumpAndSettle();
-        expect(find.textContaining('3 Reuniões Especiais'), findsWidgets);
+        expect(find.textContaining('2 Reuniões Especiais'), findsWidgets);
         expect(tester.takeException(), isNull);
 
         await tester.ensureVisible(find.text('Pastoreios (2)'));

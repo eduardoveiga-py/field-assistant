@@ -9,6 +9,7 @@ import '../../ticuna/ticuna_providers.dart';
 import '../../ticuna/ticuna_unicode_helper.dart';
 import '../../ticuna/widgets/ticuna_audio_player_widget.dart';
 import '../../ticuna/widgets/ticuna_diacritics_bar.dart';
+import '../../ticuna/widgets/translation_workbench_tab.dart';
 import '../../ticuna/widgets/ministry_situational_phrases_sheet.dart';
 import '../providers.dart';
 import '../widgets/adaptive_ministry_sheet.dart';
@@ -27,6 +28,8 @@ class TicunaScreen extends ConsumerStatefulWidget {
 class _TicunaScreenState extends ConsumerState<TicunaScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  final GlobalKey<TranslationWorkbenchTabState> _translationTabKey =
+      GlobalKey<TranslationWorkbenchTabState>();
   final TextEditingController _searchController = TextEditingController();
   String? _selectedTag;
   bool _onlyFavorites = false;
@@ -37,7 +40,7 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(length: 3, vsync: this);
     _tabController.addListener(() {
       if (mounted) setState(() {});
     });
@@ -56,12 +59,19 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
     final wordsAsync = ref.watch(ticunaWordsStreamProvider);
     final phrasesAsync = ref.watch(ticunaPhrasesStreamProvider);
     final tagsAsync = ref.watch(ticunaTagsStreamProvider);
+    final translationSummariesAsync = ref.watch(
+      translationDocSummariesStreamProvider,
+    );
     final languagesAsync = ref.watch(languagesStreamProvider);
     final activeLang = ref.watch(currentActiveLanguageProvider);
 
     final allWords = wordsAsync.value ?? [];
     final allPhrases = phrasesAsync.value ?? [];
     final allTags = tagsAsync.value ?? [];
+    final allTranslationSummaries = translationSummariesAsync.value ?? const [];
+    final langTranslationsCount = allTranslationSummaries
+        .where((s) => s.targetLanguageId == activeLang.id)
+        .length;
     final allLanguages = languagesAsync.value ?? [activeLang];
     final activeDiacritics = parseLanguageDiacritics(activeLang.diacritics);
 
@@ -280,6 +290,10 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
         ],
         bottom: TabBar(
           controller: _tabController,
+          isScrollable: MediaQuery.sizeOf(context).width < 520,
+          tabAlignment: MediaQuery.sizeOf(context).width < 520
+              ? TabAlignment.start
+              : TabAlignment.fill,
           indicatorColor: const Color(0xFF0D9488),
           labelColor: const Color(0xFF0D9488),
           unselectedLabelColor: isDark
@@ -288,64 +302,80 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
           tabs: [
             Tab(
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.menu_book, size: 18),
-                  const SizedBox(width: 8),
+                  const Icon(Icons.menu_book, size: 17),
+                  const SizedBox(width: 6),
                   Text('Dicionário (${langWords.length})'),
                 ],
               ),
             ),
             Tab(
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.forum_outlined, size: 18),
-                  const SizedBox(width: 8),
+                  const Icon(Icons.forum_outlined, size: 17),
+                  const SizedBox(width: 6),
                   Text('Frases Úteis (${langPhrases.length})'),
+                ],
+              ),
+            ),
+            Tab(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.translate_rounded, size: 17),
+                  const SizedBox(width: 6),
+                  Text('Traduções ($langTranslationsCount)'),
                 ],
               ),
             ),
           ],
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: const Color(0xFF0D9488),
-        foregroundColor: Colors.white,
-        icon: const Icon(Icons.add),
-        label: Text(
-          _tabController.index == 0 ? 'Novo Termo' : 'Nova Frase',
-          style: const TextStyle(fontWeight: FontWeight.bold),
-        ),
-        onPressed: () {
-          if (_tabController.index == 0) {
-            _showWordFormDialog(
-              context,
-              allTags: allTags,
-              activeLang: activeLang,
-              activeDiacritics: activeDiacritics,
-            );
-          } else {
-            _showPhraseFormDialog(
-              context,
-              allTags: allTags,
-              activeLang: activeLang,
-              activeDiacritics: activeDiacritics,
-            );
-          }
-        },
-      ),
+      floatingActionButton: _tabController.index == 2
+          ? null
+          : FloatingActionButton.extended(
+              backgroundColor: const Color(0xFF0D9488),
+              foregroundColor: Colors.white,
+              icon: const Icon(Icons.add),
+              label: Text(
+                _tabController.index == 0 ? 'Novo Termo' : 'Nova Frase',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              onPressed: () {
+                if (_tabController.index == 0) {
+                  _showWordFormDialog(
+                    context,
+                    allTags: allTags,
+                    activeLang: activeLang,
+                    activeDiacritics: activeDiacritics,
+                  );
+                } else {
+                  _showPhraseFormDialog(
+                    context,
+                    allTags: allTags,
+                    activeLang: activeLang,
+                    activeDiacritics: activeDiacritics,
+                  );
+                }
+              },
+            ),
       body: Column(
         children: [
           ScreenHeroAccentBand.languages(),
-          // Barra de Pesquisa e Filtros
-          _buildSearchAndFilterHeader(
-            context,
-            allTags: allTags,
-            isDark: isDark,
-            activeLang: activeLang,
-            activeDiacritics: activeDiacritics,
-          ),
+          // Barra de Pesquisa e Filtros (oculta na aba Traduções para maximizar área de edição)
+          if (_tabController.index != 2)
+            _buildSearchAndFilterHeader(
+              context,
+              allTags: allTags,
+              isDark: isDark,
+              activeLang: activeLang,
+              activeDiacritics: activeDiacritics,
+            ),
 
           // Visualização de Conteúdo pelas Abas
           Expanded(
@@ -357,6 +387,16 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
 
                 // Aba 2: Frases Úteis
                 _buildPhrasesTab(filteredPhrases, isDark: isDark),
+
+                // Aba 3: Traduções (Estúdio Interlinear estilo MEPS)
+                TranslationWorkbenchTab(
+                  key: _translationTabKey,
+                  activeLang: activeLang,
+                  activeDiacritics: activeDiacritics,
+                  words: langWords,
+                  phrases: langPhrases,
+                  externalSearchQuery: _searchController.text,
+                ),
               ],
             ),
           ),

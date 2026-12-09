@@ -144,8 +144,30 @@ class ScVisitDays {
     DateTime.sunday,
   ];
 
-  /// Dias de atividades de campo/estudos/pastoreio/almoço (Quarta a Domingo).
+  /// Dias de atividades de campo/estudos/pastoreio (Quarta a Domingo).
   static const List<int> activityWeekdays = [
+    DateTime.wednesday,
+    DateTime.thursday,
+    DateTime.friday,
+    DateTime.saturday,
+    DateTime.sunday,
+  ];
+
+  /// Dias da lista de almoços (Segunda a Domingo, incluindo Segunda e Terça na hospedagem).
+  static const List<int> lunchWeekdays = [
+    DateTime.monday,
+    DateTime.tuesday,
+    DateTime.wednesday,
+    DateTime.thursday,
+    DateTime.friday,
+    DateTime.saturday,
+    DateTime.sunday,
+  ];
+
+  /// Dias exibidos no cronograma (inclui Segunda quando houver almoço/chegada, Terça..Domingo).
+  static const List<int> timelineWeekdays = [
+    DateTime.monday,
+    DateTime.tuesday,
     DateTime.wednesday,
     DateTime.thursday,
     DateTime.friday,
@@ -176,6 +198,8 @@ class ScVisitDays {
 
   static String weekdayShortPt(int weekday) {
     switch (weekday) {
+      case DateTime.monday:
+        return 'Segunda';
       case DateTime.tuesday:
         return 'Terça';
       case DateTime.wednesday:
@@ -204,6 +228,9 @@ class ScVisitDays {
   static DateTime? dateForWeekday(String tuesdayIso, int weekday) {
     final base = DateTime.tryParse(tuesdayIso.trim());
     if (base == null) return null;
+    if (weekday == DateTime.monday) {
+      return base.subtract(const Duration(days: 1));
+    }
     final offset = (weekday - DateTime.tuesday).clamp(0, 5);
     return base.add(Duration(days: offset));
   }
@@ -218,10 +245,11 @@ class ScVisitDays {
   }
 }
 
-/// Uma das 3 reuniões especiais da semana da visita (Pioneiros, Servos Ministeriais, Anciãos).
+/// Uma das 2 reuniões especiais da semana da visita (Pioneiros; Servos e Anciãos).
 class HourglassScSpecialMeeting {
   final String id;
-  final String kind; // 'pioneers', 'servants', 'elders'
+  final String
+  kind; // 'pioneers', 'servants_elders' (legado: 'servants', 'elders')
   final String title;
   final int weekday; // 3..7 (Quarta..Domingo) ou 2 (Terça)
   final String time;
@@ -336,6 +364,7 @@ class HourglassScFieldItem {
   final int weekday; // 3..7 (Quarta..Domingo)
   final String time;
   final String modality; // Casa em casa, TPL, Telefone/Cartas, Informal, etc.
+  final String frontLabel; // '' ou 'SC' / 'Acompanhante' em visitas dobradas
   final String location;
   final String conductor;
   final String territory;
@@ -346,6 +375,7 @@ class HourglassScFieldItem {
     required this.weekday,
     this.time = '08:00',
     this.modality = 'Casa em casa',
+    this.frontLabel = '',
     this.location = 'Salão do Reino',
     this.conductor = '',
     this.territory = '',
@@ -358,6 +388,7 @@ class HourglassScFieldItem {
         weekday: (json['weekday'] as num?)?.toInt() ?? DateTime.wednesday,
         time: json['time']?.toString() ?? '08:00',
         modality: json['modality']?.toString() ?? 'Casa em casa',
+        frontLabel: json['frontLabel']?.toString() ?? '',
         location: json['location']?.toString() ?? '',
         conductor: json['conductor']?.toString() ?? '',
         territory: json['territory']?.toString() ?? '',
@@ -369,6 +400,7 @@ class HourglassScFieldItem {
     'weekday': weekday,
     'time': time,
     'modality': modality,
+    'frontLabel': frontLabel,
     'location': location,
     'conductor': conductor,
     'territory': territory,
@@ -379,6 +411,7 @@ class HourglassScFieldItem {
     int? weekday,
     String? time,
     String? modality,
+    String? frontLabel,
     String? location,
     String? conductor,
     String? territory,
@@ -388,6 +421,7 @@ class HourglassScFieldItem {
     weekday: weekday ?? this.weekday,
     time: time ?? this.time,
     modality: modality ?? this.modality,
+    frontLabel: frontLabel ?? this.frontLabel,
     location: location ?? this.location,
     conductor: conductor ?? this.conductor,
     territory: territory ?? this.territory,
@@ -585,6 +619,11 @@ class HourglassScVisitSchedule {
   final String lodgingAddress;
   final String lodgingPhone;
   final String lodgingNotes;
+  final String accompanyingLodgingHost;
+  final String accompanyingLodgingAddress;
+  final String accompanyingLodgingPhone;
+  final String accompanyingLodgingNotes;
+  final bool includeShepherdingInPdf;
   final String tuesdayMeetingTime;
   final String tuesdayServiceTalkTheme;
   final String weekendDayLabel; // ex: 'Sábado' ou 'Domingo'
@@ -614,6 +653,11 @@ class HourglassScVisitSchedule {
     this.lodgingAddress = '',
     this.lodgingPhone = '',
     this.lodgingNotes = '',
+    this.accompanyingLodgingHost = '',
+    this.accompanyingLodgingAddress = '',
+    this.accompanyingLodgingPhone = '',
+    this.accompanyingLodgingNotes = '',
+    this.includeShepherdingInPdf = true,
     this.tuesdayMeetingTime = '19:00',
     this.tuesdayServiceTalkTheme = '',
     this.weekendDayLabel = 'Sábado',
@@ -660,25 +704,23 @@ class HourglassScVisitSchedule {
           location: 'Salão do Reino',
         ),
         const HourglassScSpecialMeeting(
-          id: 'sm-servants',
-          kind: 'servants',
-          title: 'Reunião com os Servos Ministeriais',
-          weekday: DateTime.friday,
-          time: '19:00',
-          location: 'Salão do Reino',
-        ),
-        const HourglassScSpecialMeeting(
-          id: 'sm-elders',
-          kind: 'elders',
-          title: 'Reunião com os Anciãos',
+          id: 'sm-servants-elders',
+          kind: 'servants_elders',
+          title: 'Reunião com Servos e Anciãos',
           weekday: DateTime.saturday,
           time: '14:00',
           location: 'Salão do Reino',
         ),
       ],
       lunches: [
-        for (final wd in ScVisitDays.activityWeekdays)
-          HourglassScLunchSlot(weekday: wd, time: '12:00'),
+        for (final wd in ScVisitDays.lunchWeekdays)
+          HourglassScLunchSlot(
+            weekday: wd,
+            time: '12:00',
+            hostFamily: (wd == DateTime.monday || wd == DateTime.tuesday)
+                ? 'Na hospedagem'
+                : '',
+          ),
       ],
       fieldItems: [
         HourglassScFieldItem(
@@ -756,6 +798,110 @@ class HourglassScVisitSchedule {
     );
   }
 
+  String get scBrotherDisplay => circuitOverseerName.trim().isNotEmpty
+      ? circuitOverseerName.trim()
+      : 'Superintendente (SC)';
+
+  String get accBrotherDisplay => accompanyingBrotherName.trim().isNotEmpty
+      ? accompanyingBrotherName.trim()
+      : 'Irmão Acompanhante';
+
+  String resolveShepherdingTeamDisplay(String teamLabel) {
+    final trimmed = teamLabel.trim();
+    if (trimmed.isEmpty ||
+        trimmed == 'Casal Visitante (SC)' ||
+        trimmed == 'Superintendente (SC)') {
+      return scBrotherDisplay;
+    }
+    if (trimmed == 'Casal Acompanhante' || trimmed == 'Irmão Acompanhante') {
+      return accBrotherDisplay;
+    }
+    return trimmed;
+  }
+
+  static List<HourglassScSpecialMeeting> _normalizeSpecialMeetings(
+    List<HourglassScSpecialMeeting> raw,
+  ) {
+    if (raw.isEmpty) {
+      return const [
+        HourglassScSpecialMeeting(
+          id: 'sm-pioneers',
+          kind: 'pioneers',
+          title: 'Reunião com os Pioneiros',
+          weekday: DateTime.friday,
+          time: '15:00',
+          location: 'Salão do Reino',
+        ),
+        HourglassScSpecialMeeting(
+          id: 'sm-servants-elders',
+          kind: 'servants_elders',
+          title: 'Reunião com Servos e Anciãos',
+          weekday: DateTime.saturday,
+          time: '14:00',
+          location: 'Salão do Reino',
+        ),
+      ];
+    }
+    final hasCombined = raw.any((m) => m.kind == 'servants_elders');
+    if (hasCombined) return raw;
+    final servants = raw.where((m) => m.kind == 'servants').firstOrNull;
+    final elders = raw.where((m) => m.kind == 'elders').firstOrNull;
+    if (servants == null && elders == null) return raw;
+
+    final out = <HourglassScSpecialMeeting>[
+      for (final m in raw)
+        if (m.kind != 'servants' && m.kind != 'elders') m,
+    ];
+    final primary =
+        (servants != null &&
+            servants.theme.trim().isNotEmpty &&
+            (elders == null || elders.theme.trim().isEmpty))
+        ? servants
+        : (elders ?? servants!);
+    final themes = [
+      if (servants != null && servants.theme.trim().isNotEmpty)
+        servants.theme.trim(),
+      if (elders != null && elders.theme.trim().isNotEmpty) elders.theme.trim(),
+    ];
+    final notes = [
+      if (servants != null && servants.notes.trim().isNotEmpty)
+        servants.notes.trim(),
+      if (elders != null && elders.notes.trim().isNotEmpty) elders.notes.trim(),
+    ];
+    out.add(
+      HourglassScSpecialMeeting(
+        id: 'sm-servants-elders',
+        kind: 'servants_elders',
+        title: 'Reunião com Servos e Anciãos',
+        weekday: primary.weekday,
+        time: primary.time,
+        location: primary.location,
+        theme: themes.join(' · '),
+        notes: notes.join(' · '),
+      ),
+    );
+    return out;
+  }
+
+  static List<HourglassScLunchSlot> _normalizeLunches(
+    List<HourglassScLunchSlot> raw,
+  ) {
+    final byDay = <int, HourglassScLunchSlot>{
+      for (final l in raw) l.weekday: l,
+    };
+    return [
+      for (final wd in ScVisitDays.lunchWeekdays)
+        byDay[wd] ??
+            HourglassScLunchSlot(
+              weekday: wd,
+              time: '12:00',
+              hostFamily: (wd == DateTime.monday || wd == DateTime.tuesday)
+                  ? 'Na hospedagem'
+                  : '',
+            ),
+    ];
+  }
+
   String get periodSpanLabel {
     final tue = DateTime.tryParse(tuesdayStartIso);
     if (tue == null) return tuesdayStartIso;
@@ -782,6 +928,15 @@ class HourglassScVisitSchedule {
       lodgingAddress: json['lodgingAddress']?.toString() ?? '',
       lodgingPhone: json['lodgingPhone']?.toString() ?? '',
       lodgingNotes: json['lodgingNotes']?.toString() ?? '',
+      accompanyingLodgingHost:
+          json['accompanyingLodgingHost']?.toString() ?? '',
+      accompanyingLodgingAddress:
+          json['accompanyingLodgingAddress']?.toString() ?? '',
+      accompanyingLodgingPhone:
+          json['accompanyingLodgingPhone']?.toString() ?? '',
+      accompanyingLodgingNotes:
+          json['accompanyingLodgingNotes']?.toString() ?? '',
+      includeShepherdingInPdf: json['includeShepherdingInPdf'] != false,
       tuesdayMeetingTime: json['tuesdayMeetingTime']?.toString() ?? '19:00',
       tuesdayServiceTalkTheme:
           json['tuesdayServiceTalkTheme']?.toString() ?? '',
@@ -790,20 +945,25 @@ class HourglassScVisitSchedule {
       weekendPublicTalkTheme: json['weekendPublicTalkTheme']?.toString() ?? '',
       weekendClosingTalkTheme:
           json['weekendClosingTalkTheme']?.toString() ?? '',
-      specialMeetings: ((json['specialMeetings'] as List?) ?? const [])
-          .whereType<Map>()
-          .map(
-            (e) => HourglassScSpecialMeeting.fromJson(
-              Map<String, dynamic>.from(e),
-            ),
-          )
-          .toList(),
-      lunches: ((json['lunches'] as List?) ?? const [])
-          .whereType<Map>()
-          .map(
-            (e) => HourglassScLunchSlot.fromJson(Map<String, dynamic>.from(e)),
-          )
-          .toList(),
+      specialMeetings: _normalizeSpecialMeetings(
+        ((json['specialMeetings'] as List?) ?? const [])
+            .whereType<Map>()
+            .map(
+              (e) => HourglassScSpecialMeeting.fromJson(
+                Map<String, dynamic>.from(e),
+              ),
+            )
+            .toList(),
+      ),
+      lunches: _normalizeLunches(
+        ((json['lunches'] as List?) ?? const [])
+            .whereType<Map>()
+            .map(
+              (e) =>
+                  HourglassScLunchSlot.fromJson(Map<String, dynamic>.from(e)),
+            )
+            .toList(),
+      ),
       fieldItems: ((json['fieldItems'] as List?) ?? const [])
           .whereType<Map>()
           .map(
@@ -850,6 +1010,11 @@ class HourglassScVisitSchedule {
     'lodgingAddress': lodgingAddress,
     'lodgingPhone': lodgingPhone,
     'lodgingNotes': lodgingNotes,
+    'accompanyingLodgingHost': accompanyingLodgingHost,
+    'accompanyingLodgingAddress': accompanyingLodgingAddress,
+    'accompanyingLodgingPhone': accompanyingLodgingPhone,
+    'accompanyingLodgingNotes': accompanyingLodgingNotes,
+    'includeShepherdingInPdf': includeShepherdingInPdf,
     'tuesdayMeetingTime': tuesdayMeetingTime,
     'tuesdayServiceTalkTheme': tuesdayServiceTalkTheme,
     'weekendDayLabel': weekendDayLabel,
@@ -879,6 +1044,11 @@ class HourglassScVisitSchedule {
     String? lodgingAddress,
     String? lodgingPhone,
     String? lodgingNotes,
+    String? accompanyingLodgingHost,
+    String? accompanyingLodgingAddress,
+    String? accompanyingLodgingPhone,
+    String? accompanyingLodgingNotes,
+    bool? includeShepherdingInPdf,
     String? tuesdayMeetingTime,
     String? tuesdayServiceTalkTheme,
     String? weekendDayLabel,
@@ -910,6 +1080,16 @@ class HourglassScVisitSchedule {
       lodgingAddress: lodgingAddress ?? this.lodgingAddress,
       lodgingPhone: lodgingPhone ?? this.lodgingPhone,
       lodgingNotes: lodgingNotes ?? this.lodgingNotes,
+      accompanyingLodgingHost:
+          accompanyingLodgingHost ?? this.accompanyingLodgingHost,
+      accompanyingLodgingAddress:
+          accompanyingLodgingAddress ?? this.accompanyingLodgingAddress,
+      accompanyingLodgingPhone:
+          accompanyingLodgingPhone ?? this.accompanyingLodgingPhone,
+      accompanyingLodgingNotes:
+          accompanyingLodgingNotes ?? this.accompanyingLodgingNotes,
+      includeShepherdingInPdf:
+          includeShepherdingInPdf ?? this.includeShepherdingInPdf,
       tuesdayMeetingTime: tuesdayMeetingTime ?? this.tuesdayMeetingTime,
       tuesdayServiceTalkTheme:
           tuesdayServiceTalkTheme ?? this.tuesdayServiceTalkTheme,

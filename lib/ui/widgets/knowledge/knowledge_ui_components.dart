@@ -652,6 +652,32 @@ class _KnowledgeNoteDetailPaneState extends State<KnowledgeNoteDetailPane> {
   final ScrollController _scrollCtrl = ScrollController();
 
   @override
+  void didUpdateWidget(covariant KnowledgeNoteDetailPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.note.id != widget.note.id) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scrollCtrl.hasClients) {
+          _scrollCtrl.jumpTo(0);
+        }
+      });
+    } else if (oldWidget.note.content != widget.note.content ||
+        oldWidget.note.title != widget.note.title ||
+        oldWidget.note.updatedAt != widget.note.updatedAt) {
+      final savedOffset = _scrollCtrl.hasClients ? _scrollCtrl.offset : 0.0;
+      if (savedOffset > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollCtrl.hasClients) return;
+          final maxExt = _scrollCtrl.position.maxScrollExtent;
+          final target = savedOffset.clamp(0.0, maxExt);
+          if ((_scrollCtrl.offset - target).abs() > 1.0) {
+            _scrollCtrl.jumpTo(target);
+          }
+        });
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _scrollCtrl.dispose();
     super.dispose();
@@ -1081,6 +1107,7 @@ class _KnowledgeNoteDetailPaneState extends State<KnowledgeNoteDetailPane> {
     return Container(
       color: isDark ? const Color(0xFF090D16) : const Color(0xFFF1F5F9),
       child: SingleChildScrollView(
+        key: PageStorageKey('kb_note_detail_scroll_${note.id}'),
         controller: _scrollCtrl,
         padding: const EdgeInsets.fromLTRB(24, 20, 24, 96),
         child: Center(
@@ -2126,8 +2153,15 @@ class KnowledgePillBadge extends StatelessWidget {
 /// Grade adaptativa: 2 colunas em telas >= 900px (PWA/iPad), lista vertical no celular.
 class KnowledgeResponsiveCardGrid extends StatelessWidget {
   final List<Widget> children;
+  final ScrollController? controller;
+  final Key? scrollKey;
 
-  const KnowledgeResponsiveCardGrid({super.key, required this.children});
+  const KnowledgeResponsiveCardGrid({
+    super.key,
+    required this.children,
+    this.controller,
+    this.scrollKey,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -2136,6 +2170,8 @@ class KnowledgeResponsiveCardGrid extends StatelessWidget {
         final isWide = constraints.maxWidth >= 900;
         if (!isWide) {
           return ListView.separated(
+            key: scrollKey,
+            controller: controller,
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 92),
             itemCount: children.length,
             separatorBuilder: (_, _) => const SizedBox(height: 10),
@@ -2144,6 +2180,8 @@ class KnowledgeResponsiveCardGrid extends StatelessWidget {
         }
         final cardWidth = ((constraints.maxWidth - 48) / 2).clamp(320.0, 620.0);
         return SingleChildScrollView(
+          key: scrollKey,
+          controller: controller,
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 92),
           child: Wrap(
             spacing: 14,

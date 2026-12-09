@@ -96,6 +96,10 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
   String? _selectedDocCategory;
   String? _selectedResourceCategory;
   bool _exportingTabPdf = false;
+  final ScrollController _notesListScrollCtrl = ScrollController();
+  final ScrollController _questionsScrollCtrl = ScrollController();
+  final ScrollController _docsScrollCtrl = ScrollController();
+  final ScrollController _resourcesScrollCtrl = ScrollController();
 
   bool _matchesTagFilter(String rawTagsJson) {
     if (_selectedFilterTags.isEmpty) return true;
@@ -175,6 +179,10 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
     _officialDocSelectionNotifier.dispose();
     _tabController.dispose();
     _searchCtrl.dispose();
+    _notesListScrollCtrl.dispose();
+    _questionsScrollCtrl.dispose();
+    _docsScrollCtrl.dispose();
+    _resourcesScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -671,13 +679,27 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                     updatedAt: note.updatedAt,
                     tags: noteTags,
                     allowHighlights: true,
+                    keepOpenOnEdit: true,
+                    itemStream: km.watchNoteById(note.id).map((latest) {
+                      if (latest == null) return null;
+                      return KnowledgeReaderItemSnapshot(
+                        title: latest.title,
+                        content: latest.content,
+                        category: latest.category,
+                        updatedAt: latest.updatedAt,
+                        tags: _decodeNoteTagsSafe(latest.tags),
+                      );
+                    }),
                     backlinkTargetType: 'note',
                     backlinkTargetId: note.id,
                     bookmarkItemId: 'note:${note.id}',
                     onContentUpdated: (updated) async {
                       await km.updateNote(note.id, content: updated);
                     },
-                    onEdit: () => _showEditNoteModal(note),
+                    onEdit: () async {
+                      final latest = await km.getNoteById(note.id) ?? note;
+                      if (mounted) _showEditNoteModal(latest);
+                    },
                     onDelete: () => km.softDeleteNote(note.id),
                     onExport: () => _exportNote(note),
                     onExportPdf: () => _exportNotePdf(note),
@@ -770,6 +792,8 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                               }
 
                               final listPane = ListView.separated(
+                                key: const PageStorageKey('kb_notes_list'),
+                                controller: _notesListScrollCtrl,
                                 padding: const EdgeInsets.fromLTRB(
                                   16,
                                   12,
@@ -1051,112 +1075,50 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
     );
     final activeBookmark = bookmarksById['note:${selectedNote.id}'];
 
-    return FutureBuilder<List<KnowledgeNoteEntry>>(
-      future: km.getNoteAncestors(selectedNote.id),
-      builder: (ctx, ancSnap) {
-        final ancestors = ancSnap.data ?? const <KnowledgeNoteEntry>[];
-        return StreamBuilder<List<KnowledgeNoteEntry>>(
-          stream: km.watchSubpages(selectedNote.id),
-          builder: (ctx, subSnap) {
-            final subpages = subSnap.data ?? const <KnowledgeNoteEntry>[];
-            return StreamBuilder<List<ResolvedBacklink>>(
-              stream: KnowledgeBacklinkIndexer.watchBacklinksFor(
-                db,
-                targetType: 'note',
-                targetId: selectedNote.id,
-              ),
-              builder: (ctx, blSnap) {
-                final backlinks = blSnap.data ?? const <ResolvedBacklink>[];
-                return KnowledgeNoteDetailPane(
-                  note: selectedNote,
-                  tags: selectedNoteTags,
-                  formattedDate: _formatDate(selectedNote.updatedAt),
-                  isDark: isDark,
-                  areaName: area?.name,
-                  areaColorHex: area?.colorHex,
-                  effectiveCover: effectiveCover,
-                  readingBookmark: activeBookmark,
-                  onSaveBookmark: (entry) async {
-                    await ReadingBookmarkService.saveBookmark(db, entry: entry);
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Marcador salvo em ${entry.percent}% da leitura!',
-                        ),
-                      ),
-                    );
-                  },
-                  onClearBookmark: () async {
-                    await ReadingBookmarkService.clearBookmark(
-                      db,
-                      'note:${selectedNote.id}',
-                    );
-                  },
-                  breadcrumbAncestors: ancestors,
-                  subpages: subpages,
-                  backlinks: backlinks,
-                  onSelectNote: (target) {
-                    setState(() => _selectedNoteId = target.id);
-                  },
-                  onCreateSubpage: () => _showCreateNoteModal(
-                    initialParentNoteId: selectedNote.id,
-                    initialAreaId: selectedNote.areaId,
-                  ),
-                  onToggleSpacedReview: () async {
-                    final enable = selectedNote.nextReviewAt == null;
-                    await SecondBrainReviewService.setSpacedReviewEnabled(
-                      db,
-                      entityType: 'note',
-                      entityId: selectedNote.id,
-                      enabled: enable,
-                    );
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          enable
-                              ? 'Revisão espaçada (SM-2) ativada para "${selectedNote.title}".'
-                              : 'Revisão espaçada pausada.',
-                        ),
-                      ),
-                    );
-                  },
-                  onOpenBacklink: (link) async {
-                    if (link.sourceType == 'note') {
-                      setState(() => _selectedNoteId = link.sourceId);
-                      return;
-                    }
-                    final cat = AppRefCategory.fromTypeId(link.sourceType);
-                    if (cat != null) {
-                      await AppReferenceViewer.openUrl(
-                        context,
-                        AppReferenceHelper.buildUri(cat, link.sourceId),
-                      );
-                    }
-                  },
-                  onEdit: () => _showEditNoteModal(selectedNote),
-                  onCustomizeCover: () => _customizeNoteCover(selectedNote),
-                  onExportPdf: () => _exportNotePdf(selectedNote),
-                  onShare: () => _exportNote(selectedNote),
-                  onTogglePin: () => km.togglePinNote(selectedNote.id),
-                  onTransformResearch: () =>
-                      _transformNoteToResearch(selectedNote),
-                  onContentUpdated: (updated) async {
-                    await km.updateNote(selectedNote.id, content: updated);
-                  },
-                  onOpenLink: (url) async {
-                    if (AppReferenceHelper.isAppReferenceUrl(url)) {
-                      await AppReferenceViewer.openUrl(context, url);
-                    } else {
-                      await _openUrl(url);
-                    }
-                  },
-                );
-              },
-            );
-          },
-        );
+    return _NoteDetailSidePaneHost(
+      key: ValueKey('kb_detail_host_${selectedNote.id}'),
+      db: db,
+      km: km,
+      selectedNote: selectedNote,
+      selectedNoteTags: selectedNoteTags,
+      formattedDate: _formatDate(selectedNote.updatedAt),
+      isDark: isDark,
+      areaName: area?.name,
+      areaColorHex: area?.colorHex,
+      effectiveCover: effectiveCover,
+      activeBookmark: activeBookmark,
+      onSelectNote: (target) {
+        setState(() => _selectedNoteId = target.id);
+      },
+      onCreateSubpage: () => _showCreateNoteModal(
+        initialParentNoteId: selectedNote.id,
+        initialAreaId: selectedNote.areaId,
+      ),
+      onOpenBacklink: (link) async {
+        if (link.sourceType == 'note') {
+          setState(() => _selectedNoteId = link.sourceId);
+          return;
+        }
+        final cat = AppRefCategory.fromTypeId(link.sourceType);
+        if (cat != null) {
+          await AppReferenceViewer.openUrl(
+            context,
+            AppReferenceHelper.buildUri(cat, link.sourceId),
+          );
+        }
+      },
+      onEdit: () => _showEditNoteModal(selectedNote),
+      onCustomizeCover: () => _customizeNoteCover(selectedNote),
+      onExportPdf: () => _exportNotePdf(selectedNote),
+      onShare: () => _exportNote(selectedNote),
+      onTogglePin: () => km.togglePinNote(selectedNote.id),
+      onTransformResearch: () => _transformNoteToResearch(selectedNote),
+      onOpenLink: (url) async {
+        if (AppReferenceHelper.isAppReferenceUrl(url)) {
+          await AppReferenceViewer.openUrl(context, url);
+        } else {
+          await _openUrl(url);
+        }
       },
     );
   }
@@ -1211,6 +1173,27 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             updatedAt: q.updatedAt,
             subtitle: readerSubtitle,
             allowHighlights: true,
+            keepOpenOnEdit: true,
+            itemStream: km.watchQuestionById(q.id).map((latest) {
+              if (latest == null) return null;
+              final latestHasAns =
+                  latest.answer != null && latest.answer!.trim().isNotEmpty;
+              final latestSub = latest.status == 'answered'
+                  ? (latest.context?.trim().isNotEmpty == true
+                        ? 'Respondida • Contexto: ${latest.context!.trim()}'
+                        : 'Respondida')
+                  : 'Em Aberto';
+              return KnowledgeReaderItemSnapshot(
+                title: latest.question,
+                content: latestHasAns
+                    ? latest.answer!
+                    : (latest.context ??
+                          'Dúvida ainda sem resposta bíblica cadastrada.'),
+                category: latest.category,
+                updatedAt: latest.updatedAt,
+                subtitle: latestSub,
+              );
+            }),
             backlinkTargetType: 'question',
             backlinkTargetId: q.id,
             onContentUpdated: (updated) async {
@@ -1220,7 +1203,16 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                 await km.updateQuestion(q.id, context: updated);
               }
             },
-            onEdit: () => _showEditQuestionModal(q),
+            onEdit: () async {
+              final latest =
+                  await (ref
+                          .read(databaseProvider)
+                          .select(ref.read(databaseProvider).knowledgeQuestions)
+                        ..where((t) => t.id.equals(q.id)))
+                      .getSingleOrNull() ??
+                  q;
+              if (mounted) _showEditQuestionModal(latest);
+            },
             onDelete: () => km.softDeleteQuestion(q.id),
             onExport: () => _exportQuestion(q),
           );
@@ -1457,6 +1449,8 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             else
               Expanded(
                 child: KnowledgeResponsiveCardGrid(
+                  scrollKey: const PageStorageKey('kb_questions_list'),
+                  controller: _questionsScrollCtrl,
                   children: [
                     for (final q in questions)
                       Builder(
@@ -1799,6 +1793,8 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             else
               Expanded(
                 child: KnowledgeResponsiveCardGrid(
+                  scrollKey: const PageStorageKey('kb_docs_list'),
+                  controller: _docsScrollCtrl,
                   children: [
                     for (final doc in docs)
                       Builder(
@@ -2188,6 +2184,8 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             else
               Expanded(
                 child: KnowledgeResponsiveCardGrid(
+                  scrollKey: const PageStorageKey('kb_resources_list'),
+                  controller: _resourcesScrollCtrl,
                   children: [
                     for (final r in resources)
                       Builder(
@@ -5336,5 +5334,182 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
 
   String _formatDate(DateTime dt) {
     return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}';
+  }
+}
+
+/// Hospeda os streams de ancestrais, subpáginas e backlinks da nota selecionada
+/// no painel lateral sem recriar os streams a cada rebuild da tela ao salvar alterações.
+class _NoteDetailSidePaneHost extends StatefulWidget {
+  final AppDatabase db;
+  final KnowledgeManager km;
+  final KnowledgeNoteEntry selectedNote;
+  final List<String> selectedNoteTags;
+  final String formattedDate;
+  final bool isDark;
+  final String? areaName;
+  final String? areaColorHex;
+  final NoteCoverConfig? effectiveCover;
+  final ReadingBookmarkEntry? activeBookmark;
+  final void Function(KnowledgeNoteEntry note) onSelectNote;
+  final VoidCallback onCreateSubpage;
+  final Future<void> Function(ResolvedBacklink link) onOpenBacklink;
+  final VoidCallback onEdit;
+  final VoidCallback onCustomizeCover;
+  final Future<void> Function() onExportPdf;
+  final VoidCallback onShare;
+  final VoidCallback onTogglePin;
+  final VoidCallback onTransformResearch;
+  final ValueChanged<String> onOpenLink;
+
+  const _NoteDetailSidePaneHost({
+    super.key,
+    required this.db,
+    required this.km,
+    required this.selectedNote,
+    required this.selectedNoteTags,
+    required this.formattedDate,
+    required this.isDark,
+    required this.areaName,
+    required this.areaColorHex,
+    required this.effectiveCover,
+    required this.activeBookmark,
+    required this.onSelectNote,
+    required this.onCreateSubpage,
+    required this.onOpenBacklink,
+    required this.onEdit,
+    required this.onCustomizeCover,
+    required this.onExportPdf,
+    required this.onShare,
+    required this.onTogglePin,
+    required this.onTransformResearch,
+    required this.onOpenLink,
+  });
+
+  @override
+  State<_NoteDetailSidePaneHost> createState() =>
+      _NoteDetailSidePaneHostState();
+}
+
+class _NoteDetailSidePaneHostState extends State<_NoteDetailSidePaneHost> {
+  late Future<List<KnowledgeNoteEntry>> _ancestorsFuture;
+  late Stream<List<KnowledgeNoteEntry>> _subpagesStream;
+  late Stream<List<ResolvedBacklink>> _backlinksStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _initBindings();
+  }
+
+  @override
+  void didUpdateWidget(covariant _NoteDetailSidePaneHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedNote.id != widget.selectedNote.id) {
+      _initBindings();
+    } else if (oldWidget.selectedNote.parentNoteId !=
+        widget.selectedNote.parentNoteId) {
+      _ancestorsFuture = widget.km.getNoteAncestors(widget.selectedNote.id);
+    }
+  }
+
+  void _initBindings() {
+    _ancestorsFuture = widget.km.getNoteAncestors(widget.selectedNote.id);
+    _subpagesStream = widget.km.watchSubpages(widget.selectedNote.id);
+    _backlinksStream = KnowledgeBacklinkIndexer.watchBacklinksFor(
+      widget.db,
+      targetType: 'note',
+      targetId: widget.selectedNote.id,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<KnowledgeNoteEntry>>(
+      future: _ancestorsFuture,
+      builder: (ctx, ancSnap) {
+        final ancestors = ancSnap.data ?? const <KnowledgeNoteEntry>[];
+        return StreamBuilder<List<KnowledgeNoteEntry>>(
+          stream: _subpagesStream,
+          builder: (ctx, subSnap) {
+            final subpages = subSnap.data ?? const <KnowledgeNoteEntry>[];
+            return StreamBuilder<List<ResolvedBacklink>>(
+              stream: _backlinksStream,
+              builder: (ctx, blSnap) {
+                final backlinks = blSnap.data ?? const <ResolvedBacklink>[];
+                return KnowledgeNoteDetailPane(
+                  key: ValueKey('kb_detail_pane_${widget.selectedNote.id}'),
+                  note: widget.selectedNote,
+                  tags: widget.selectedNoteTags,
+                  formattedDate: widget.formattedDate,
+                  isDark: widget.isDark,
+                  areaName: widget.areaName,
+                  areaColorHex: widget.areaColorHex,
+                  effectiveCover: widget.effectiveCover,
+                  readingBookmark: widget.activeBookmark,
+                  onSaveBookmark: (entry) async {
+                    await ReadingBookmarkService.saveBookmark(
+                      widget.db,
+                      entry: entry,
+                    );
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Marcador salvo em ${entry.percent}% da leitura!',
+                        ),
+                      ),
+                    );
+                  },
+                  onClearBookmark: () async {
+                    await ReadingBookmarkService.clearBookmark(
+                      widget.db,
+                      'note:${widget.selectedNote.id}',
+                    );
+                  },
+                  breadcrumbAncestors: ancestors,
+                  subpages: subpages,
+                  backlinks: backlinks,
+                  onSelectNote: widget.onSelectNote,
+                  onCreateSubpage: widget.onCreateSubpage,
+                  onToggleSpacedReview: () async {
+                    final enable = widget.selectedNote.nextReviewAt == null;
+                    await SecondBrainReviewService.setSpacedReviewEnabled(
+                      widget.db,
+                      entityType: 'note',
+                      entityId: widget.selectedNote.id,
+                      enabled: enable,
+                    );
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          enable
+                              ? 'Revisão espaçada (SM-2) ativada para "${widget.selectedNote.title}".'
+                              : 'Revisão espaçada pausada.',
+                        ),
+                      ),
+                    );
+                  },
+                  onOpenBacklink: widget.onOpenBacklink,
+                  onEdit: widget.onEdit,
+                  onCustomizeCover: widget.onCustomizeCover,
+                  onExportPdf: widget.onExportPdf,
+                  onShare: widget.onShare,
+                  onTogglePin: widget.onTogglePin,
+                  onTransformResearch: widget.onTransformResearch,
+                  onContentUpdated: (updated) async {
+                    await widget.km.updateNote(
+                      widget.selectedNote.id,
+                      content: updated,
+                    );
+                  },
+                  onOpenLink: widget.onOpenLink,
+                );
+              },
+            );
+          },
+        );
+      },
+    );
   }
 }

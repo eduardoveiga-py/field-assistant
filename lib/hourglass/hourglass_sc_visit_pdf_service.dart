@@ -57,9 +57,11 @@ class HourglassScVisitPdfService {
     HourglassWorkspace ws,
     HourglassScVisitSchedule visit, {
     HourglassScVisitPdfStyle? overrideStyle,
+    bool? includeShepherding,
   }) async {
     final style =
         overrideStyle ?? HourglassScVisitPdfStyle.fromId(visit.pdfStyleId);
+    final showShepherding = includeShepherding ?? visit.includeShepherdingInPdf;
     final sans = await OfficialDocFonts.loadPdfBundle('lato');
     final serif = await OfficialDocFonts.loadPdfBundle('caladea');
     final congTitle = _resolveCongTitle(ws);
@@ -122,18 +124,21 @@ class HourglassScVisitPdfService {
             visit,
             congTitle,
             congDetails,
+            showShepherding: showShepherding,
           ),
           HourglassScVisitPdfStyle.modernEditorial => _buildModernEditorial(
             ws,
             visit,
             congTitle,
             congDetails,
+            showShepherding: showShepherding,
           ),
           HourglassScVisitPdfStyle.compactBulletin => _buildCompactBulletin(
             ws,
             visit,
             congTitle,
             congDetails,
+            showShepherding: showShepherding,
           ),
         },
       ),
@@ -150,8 +155,9 @@ class HourglassScVisitPdfService {
     HourglassWorkspace ws,
     HourglassScVisitSchedule v,
     String congTitle,
-    String congDetails,
-  ) {
+    String congDetails, {
+    bool showShepherding = true,
+  }) {
     const navy = PdfColor.fromInt(0xFF0F2744);
     const gold = PdfColor.fromInt(0xFFB45309);
     const teal = PdfColor.fromInt(0xFF0F766E);
@@ -271,7 +277,9 @@ class HourglassScVisitPdfService {
         children: [
           pw.Expanded(
             child: _infoCard(
-              title: 'HOSPEDAGEM DO CASAL',
+              title: v.isAccompaniedVisit
+                  ? 'HOSPEDAGEM DO CASAL SC (${v.scBrotherDisplay.toUpperCase()})'
+                  : 'HOSPEDAGEM DO CASAL',
               accent: gold,
               border: border,
               lines: [
@@ -286,6 +294,21 @@ class HourglassScVisitPdfService {
                 if (v.lodgingHost.trim().isEmpty &&
                     v.lodgingAddress.trim().isEmpty)
                   'Local de hospedagem a definir',
+                if (v.isAccompaniedVisit) ...[
+                  '',
+                  '2ª HOSPEDAGEM (${v.accBrotherDisplay.toUpperCase()}):',
+                  if (v.accompanyingLodgingHost.trim().isNotEmpty)
+                    'Anfitrião / Local: ${v.accompanyingLodgingHost.trim()}',
+                  if (v.accompanyingLodgingAddress.trim().isNotEmpty)
+                    'Endereço: ${v.accompanyingLodgingAddress.trim()}',
+                  if (v.accompanyingLodgingPhone.trim().isNotEmpty)
+                    'Telefone: ${v.accompanyingLodgingPhone.trim()}',
+                  if (v.accompanyingLodgingNotes.trim().isNotEmpty)
+                    'Obs.: ${v.accompanyingLodgingNotes.trim()}',
+                  if (v.accompanyingLodgingHost.trim().isEmpty &&
+                      v.accompanyingLodgingAddress.trim().isEmpty)
+                    '2ª hospedagem a definir',
+                ],
               ],
             ),
           ),
@@ -307,9 +330,9 @@ class HourglassScVisitPdfService {
         ],
       ),
       pw.SizedBox(height: 10),
-      // 3 Reuniões Especiais
+      // 2 Reuniões Especiais
       _sectionHeader(
-        '1 · REUNIÕES ESPECIAIS (PIONEIROS, SERVOS E ANCIÃOS)',
+        '1 · REUNIÕES ESPECIAIS (PIONEIROS · SERVOS E ANCIÃOS)',
         navy,
       ),
       pw.SizedBox(height: 4),
@@ -367,12 +390,17 @@ class HourglassScVisitPdfService {
       pw.SizedBox(height: 4),
       _buildStudiesTable(v, indigo, border, lightBg),
       pw.SizedBox(height: 10),
-      // Pastoreios & Almoços
-      _sectionHeader('4 · VISITAS DE PASTOREIO', gold),
-      pw.SizedBox(height: 4),
-      _buildShepherdingTable(ws, v, gold, border, lightBg),
-      pw.SizedBox(height: 10),
-      _sectionHeader('5 · ALMOÇOS DA SEMANA (QUARTA A DOMINGO)', navy),
+      // Pastoreios (opcional) & Almoços (Segunda a Domingo)
+      if (showShepherding) ...[
+        _sectionHeader('4 · VISITAS DE PASTOREIO', gold),
+        pw.SizedBox(height: 4),
+        _buildShepherdingTable(ws, v, gold, border, lightBg),
+        pw.SizedBox(height: 10),
+      ],
+      _sectionHeader(
+        '${showShepherding ? 5 : 4} · ALMOÇOS DA SEMANA (SEGUNDA A DOMINGO${v.isAccompaniedVisit ? ' · LOCAL ÚNICO PARA OS DOIS CASAIS' : ''})',
+        navy,
+      ),
       pw.SizedBox(height: 4),
       _buildLunchesTable(v, navy, border, lightBg),
       if (v.generalNotes.trim().isNotEmpty) ...[
@@ -395,8 +423,9 @@ class HourglassScVisitPdfService {
     HourglassWorkspace ws,
     HourglassScVisitSchedule v,
     String congTitle,
-    String congDetails,
-  ) {
+    String congDetails, {
+    bool showShepherding = true,
+  }) {
     const teal = PdfColor.fromInt(0xFF0D9488);
     const navy = PdfColor.fromInt(0xFF0F2744);
     const indigo = PdfColor.fromInt(0xFF2563EB);
@@ -475,8 +504,14 @@ class HourglassScVisitPdfService {
                   ),
                 if (v.lodgingHost.trim().isNotEmpty)
                   _pillBadge(
-                    'Hospedagem: ${v.lodgingHost}${v.lodgingAddress.trim().isNotEmpty ? ' (${v.lodgingAddress})' : ''}',
+                    'Hospedagem 1: ${v.lodgingHost}${v.lodgingAddress.trim().isNotEmpty ? ' (${v.lodgingAddress})' : ''}',
                     const PdfColor.fromInt(0xFF1E3A8A),
+                  ),
+                if (v.isAccompaniedVisit &&
+                    v.accompanyingLodgingHost.trim().isNotEmpty)
+                  _pillBadge(
+                    'Hospedagem 2: ${v.accompanyingLodgingHost}${v.accompanyingLodgingAddress.trim().isNotEmpty ? ' (${v.accompanyingLodgingAddress})' : ''}',
+                    const PdfColor.fromInt(0xFF92400E),
                   ),
               ],
             ),
@@ -486,7 +521,7 @@ class HourglassScVisitPdfService {
       pw.SizedBox(height: 10),
     ];
 
-    for (final wd in ScVisitDays.visitWeekdays) {
+    for (final wd in ScVisitDays.timelineWeekdays) {
       final dayHeader = ScVisitDays.formatDayWithDate(v.tuesdayStartIso, wd);
       final dayItems = <pw.Widget>[];
 
@@ -507,13 +542,16 @@ class HourglassScVisitPdfService {
       final dayFields = v.fieldItems.where((f) => f.weekday == wd).toList()
         ..sort((a, b) => a.time.compareTo(b.time));
       for (final f in dayFields) {
+        final frontTag = f.frontLabel.trim().isNotEmpty
+            ? ' [${f.frontLabel.trim()}]'
+            : '';
         dayItems.add(
           _timelineItem(
             time: f.time,
             badge: f.modality.toUpperCase(),
             badgeColor: teal,
             title:
-                'Saída: ${f.location.isNotEmpty ? f.location : 'Salão do Reino'}${f.territory.isNotEmpty ? ' · Território ${f.territory}' : ''}',
+                'Saída$frontTag: ${f.location.isNotEmpty ? f.location : 'Salão do Reino'}${f.territory.isNotEmpty ? ' · Território ${f.territory}' : ''}',
             subtitle: [
               if (f.conductor.isNotEmpty) 'Dirigente: ${f.conductor}',
               if (f.notes.isNotEmpty) f.notes,
@@ -581,21 +619,23 @@ class HourglassScVisitPdfService {
         );
       }
 
-      final dayShepherding =
-          v.shepherdingVisits.where((sh) => sh.weekday == wd).toList()
-            ..sort((a, b) => a.time.compareTo(b.time));
-      for (final sh in dayShepherding) {
-        dayItems.add(
-          _timelineItem(
-            time: sh.time,
-            badge: 'PASTOREIO',
-            badgeColor: const PdfColor.fromInt(0xFFB45309),
-            title:
-                '${sh.teamLabel}: ${sh.recipientName.trim().isNotEmpty ? sh.recipientName.trim() : 'Família / Publicador'}',
-            subtitle:
-                'Acompanha: ${_resolveCompanions(ws, sh)}${sh.location.trim().isNotEmpty ? ' · ${sh.location.trim()}' : ''}',
-          ),
-        );
+      if (showShepherding) {
+        final dayShepherding =
+            v.shepherdingVisits.where((sh) => sh.weekday == wd).toList()
+              ..sort((a, b) => a.time.compareTo(b.time));
+        for (final sh in dayShepherding) {
+          dayItems.add(
+            _timelineItem(
+              time: sh.time,
+              badge: 'PASTOREIO',
+              badgeColor: const PdfColor.fromInt(0xFFB45309),
+              title:
+                  '${v.resolveShepherdingTeamDisplay(sh.teamLabel)}: ${sh.recipientName.trim().isNotEmpty ? sh.recipientName.trim() : 'Família / Publicador'}',
+              subtitle:
+                  'Acompanha: ${_resolveCompanions(ws, sh)}${sh.location.trim().isNotEmpty ? ' · ${sh.location.trim()}' : ''}',
+            ),
+          );
+        }
       }
 
       final isWeekendTalkDay =
@@ -670,8 +710,9 @@ class HourglassScVisitPdfService {
     HourglassWorkspace ws,
     HourglassScVisitSchedule v,
     String congTitle,
-    String congDetails,
-  ) {
+    String congDetails, {
+    bool showShepherding = true,
+  }) {
     const ink = PdfColor.fromInt(0xFF111827);
     const slate = PdfColor.fromInt(0xFF334155);
     const border = PdfColor.fromInt(0xFF94A3B8);
@@ -720,7 +761,10 @@ class HourglassScVisitPdfService {
                 if (v.isAccompaniedVisit)
                   'Acompanhante: ${[v.accompanyingBrotherName, v.accompanyingSisterName].where((s) => s.trim().isNotEmpty).join(' & ')}',
                 if (v.lodgingHost.trim().isNotEmpty)
-                  'Hospedagem: ${v.lodgingHost} (${v.lodgingAddress})',
+                  'Hospedagem 1: ${v.lodgingHost}${v.lodgingAddress.trim().isNotEmpty ? ' (${v.lodgingAddress})' : ''}',
+                if (v.isAccompaniedVisit &&
+                    v.accompanyingLodgingHost.trim().isNotEmpty)
+                  'Hospedagem 2: ${v.accompanyingLodgingHost}${v.accompanyingLodgingAddress.trim().isNotEmpty ? ' (${v.accompanyingLodgingAddress})' : ''}',
               ].join('  |  '),
               style: pw.TextStyle(
                 fontSize: 7.6,
@@ -755,7 +799,7 @@ class HourglassScVisitPdfService {
       ),
       pw.SizedBox(height: 6),
       _compactBandTitle(
-        'REUNIÕES ESPECIAIS (PIONEIROS · SERVOS · ANCIÃOS)',
+        'REUNIÕES ESPECIAIS (PIONEIROS · SERVOS E ANCIÃOS)',
         ink,
       ),
       pw.Table(
@@ -785,9 +829,15 @@ class HourglassScVisitPdfService {
       _compactBandTitle('ESTUDOS BÍBLICOS & REVISITAS', ink),
       _buildStudiesTable(v, slate, border, lightBg, fontSize: 7.2),
       pw.SizedBox(height: 6),
-      _compactBandTitle('PASTOREIOS & ALMOÇOS', ink),
-      _buildShepherdingTable(ws, v, slate, border, lightBg, fontSize: 7.2),
-      pw.SizedBox(height: 4),
+      if (showShepherding) ...[
+        _compactBandTitle('PASTOREIOS & ALMOÇOS (SEGUNDA A DOMINGO)', ink),
+        _buildShepherdingTable(ws, v, slate, border, lightBg, fontSize: 7.2),
+        pw.SizedBox(height: 4),
+      ] else
+        _compactBandTitle(
+          'ALMOÇOS DA SEMANA (SEGUNDA A DOMINGO${v.isAccompaniedVisit ? ' · MESMO LOCAL' : ''})',
+          ink,
+        ),
       _buildLunchesTable(v, slate, border, lightBg, fontSize: 7.2),
     ];
   }
@@ -871,7 +921,12 @@ class HourglassScVisitPdfService {
                 fontSize: fontSize,
               ),
               _tCell(sorted[i].time, fontSize: fontSize),
-              _tCell(sorted[i].modality, fontSize: fontSize),
+              _tCell(
+                sorted[i].frontLabel.trim().isNotEmpty
+                    ? '${sorted[i].modality}\n(${sorted[i].frontLabel.trim()})'
+                    : sorted[i].modality,
+                fontSize: fontSize,
+              ),
               _tCell(sorted[i].location, fontSize: fontSize),
               _tCell(sorted[i].conductor, fontSize: fontSize),
               _tCell(sorted[i].territory, fontSize: fontSize),
@@ -1015,7 +1070,7 @@ class HourglassScVisitPdfService {
               fontSize: fontSize,
             ),
             _tCell(
-              'Equipe',
+              'Irmão / Visitante',
               bold: true,
               color: PdfColors.white,
               fontSize: fontSize,
@@ -1051,7 +1106,10 @@ class HourglassScVisitPdfService {
                 bold: true,
                 fontSize: fontSize,
               ),
-              _tCell(sorted[i].teamLabel, fontSize: fontSize),
+              _tCell(
+                v.resolveShepherdingTeamDisplay(sorted[i].teamLabel),
+                fontSize: fontSize,
+              ),
               _tCell(sorted[i].recipientName, fontSize: fontSize),
               _tCell(_resolveCompanions(ws, sorted[i]), fontSize: fontSize),
               _tCell(

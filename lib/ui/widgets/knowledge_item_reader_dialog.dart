@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show StreamSubscription, unawaited;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -20,6 +20,26 @@ import 'highlight_text_helper.dart';
 import 'jw_highlight_floating_toolbar.dart';
 import 'knowledge/rich_block_markdown_view.dart';
 import 'universal_attachment_viewer.dart';
+
+/// Snapshot reativo usado para atualizar o leitor aberto quando uma nota/dúvida
+/// é editada sem fechar o leitor nem perder a posição de rolagem.
+class KnowledgeReaderItemSnapshot {
+  final String title;
+  final String content;
+  final String category;
+  final DateTime? updatedAt;
+  final List<String> tags;
+  final String? subtitle;
+
+  const KnowledgeReaderItemSnapshot({
+    required this.title,
+    required this.content,
+    required this.category,
+    this.updatedAt,
+    this.tags = const [],
+    this.subtitle,
+  });
+}
 
 /// Abre a janela dedicada para leitura completa e imersiva de itens do aplicativo,
 /// com suporte a links/referências cruzadas e sublinhado colorido estilo JW Library.
@@ -46,6 +66,9 @@ Future<void> showKnowledgeItemReader(
   String? backlinkTargetId,
   String? bookmarkItemId,
   bool initialFullScreen = false,
+  bool keepOpenOnEdit = false,
+  Stream<KnowledgeReaderItemSnapshot?>? itemStream,
+  double initialScrollOffset = 0.0,
 }) async {
   await showDialog(
     context: context,
@@ -72,6 +95,9 @@ Future<void> showKnowledgeItemReader(
       backlinkTargetId: backlinkTargetId,
       bookmarkItemId: bookmarkItemId,
       initialFullScreen: initialFullScreen,
+      keepOpenOnEdit: keepOpenOnEdit,
+      itemStream: itemStream,
+      initialScrollOffset: initialScrollOffset,
     ),
   );
 }
@@ -125,6 +151,9 @@ class KnowledgeItemReaderDialog extends StatefulWidget {
   final String? backlinkTargetId;
   final String? bookmarkItemId;
   final bool initialFullScreen;
+  final bool keepOpenOnEdit;
+  final Stream<KnowledgeReaderItemSnapshot?>? itemStream;
+  final double initialScrollOffset;
 
   const KnowledgeItemReaderDialog({
     super.key,
@@ -149,6 +178,9 @@ class KnowledgeItemReaderDialog extends StatefulWidget {
     this.backlinkTargetId,
     this.bookmarkItemId,
     this.initialFullScreen = false,
+    this.keepOpenOnEdit = false,
+    this.itemStream,
+    this.initialScrollOffset = 0.0,
   });
 
   @override
@@ -157,12 +189,18 @@ class KnowledgeItemReaderDialog extends StatefulWidget {
 }
 
 class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
+  late String _title;
   late String _content;
+  late String _category;
+  DateTime? _updatedAt;
+  late List<String> _tags;
+  String? _subtitle;
   late bool _isFullScreen;
   final List<GestureRecognizer> _recognizers = [];
   final JwHighlightFloatingController _hlFloating =
       JwHighlightFloatingController();
   final ScrollController _scrollCtrl = ScrollController();
+  StreamSubscription<KnowledgeReaderItemSnapshot?>? _itemSub;
   ReadingBookmarkEntry? _bookmark;
 
   String get _effectiveBookmarkId =>
@@ -171,17 +209,55 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
         backlinkTargetType: widget.backlinkTargetType,
         backlinkTargetId: widget.backlinkTargetId,
         itemType: widget.itemType,
-        title: widget.title,
+        title: _title,
       );
 
   @override
   void initState() {
     super.initState();
+    _title = widget.title;
     _content = widget.content;
+    _category = widget.category;
+    _updatedAt = widget.updatedAt;
+    _tags = widget.tags;
+    _subtitle = widget.subtitle;
     _isFullScreen = widget.initialFullScreen;
+    _subscribeItemStream();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        unawaited(_loadBookmark());
+      if (!mounted) return;
+      if (widget.initialScrollOffset > 0 && _scrollCtrl.hasClients) {
+        final maxExt = _scrollCtrl.position.maxScrollExtent;
+        _scrollCtrl.jumpTo(widget.initialScrollOffset.clamp(0.0, maxExt));
+      }
+      unawaited(_loadBookmark());
+    });
+  }
+
+  void _subscribeItemStream() {
+    _itemSub?.cancel();
+    _itemSub = null;
+    final stream = widget.itemStream;
+    if (stream == null) return;
+    _itemSub = stream.listen((snap) {
+      if (!mounted || snap == null) return;
+      final savedOffset = _scrollCtrl.hasClients ? _scrollCtrl.offset : 0.0;
+      setState(() {
+        _title = snap.title;
+        _content = snap.content;
+        _category = snap.category;
+        _updatedAt = snap.updatedAt ?? _updatedAt;
+        _tags = snap.tags;
+        _subtitle = snap.subtitle;
+      });
+      if (savedOffset > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollCtrl.hasClients) return;
+          final maxExt = _scrollCtrl.position.maxScrollExtent;
+          final target = savedOffset.clamp(0.0, maxExt);
+          if ((_scrollCtrl.offset - target).abs() > 1.0) {
+            _scrollCtrl.jumpTo(target);
+          }
+        });
       }
     });
   }
@@ -189,13 +265,32 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
   @override
   void didUpdateWidget(covariant KnowledgeItemReaderDialog oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.itemStream != widget.itemStream) {
+      _subscribeItemStream();
+    }
     if (oldWidget.content != widget.content) {
       _content = widget.content;
+    }
+    if (oldWidget.title != widget.title) {
+      _title = widget.title;
+    }
+    if (oldWidget.category != widget.category) {
+      _category = widget.category;
+    }
+    if (oldWidget.tags != widget.tags) {
+      _tags = widget.tags;
+    }
+    if (oldWidget.subtitle != widget.subtitle) {
+      _subtitle = widget.subtitle;
+    }
+    if (oldWidget.updatedAt != widget.updatedAt) {
+      _updatedAt = widget.updatedAt;
     }
   }
 
   @override
   void dispose() {
+    _itemSub?.cancel();
     _scrollCtrl.dispose();
     _hlFloating.dispose();
     _disposeRecognizers();
@@ -243,7 +338,7 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
     final progress = maxExt > 0 ? (offset / maxExt).clamp(0.0, 1.0) : 0.0;
     final entry = ReadingBookmarkEntry(
       itemId: _effectiveBookmarkId,
-      title: widget.title,
+      title: _title,
       itemType: widget.itemType,
       scrollOffset: offset,
       maxScrollExtent: maxExt,
@@ -565,7 +660,7 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                                     borderRadius: BorderRadius.circular(6),
                                   ),
                                   child: Text(
-                                    widget.category,
+                                    _category,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -578,10 +673,10 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                                   ),
                                 ),
                               ),
-                              if (widget.updatedAt != null) ...[
+                              if (_updatedAt != null) ...[
                                 const SizedBox(width: 8),
                                 Text(
-                                  '${widget.updatedAt!.day.toString().padLeft(2, '0')}/${widget.updatedAt!.month.toString().padLeft(2, '0')}/${widget.updatedAt!.year}',
+                                  '${_updatedAt!.day.toString().padLeft(2, '0')}/${_updatedAt!.month.toString().padLeft(2, '0')}/${_updatedAt!.year}',
                                   style: const TextStyle(
                                     fontSize: 11,
                                     color: Colors.grey,
@@ -592,18 +687,17 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            widget.title,
+                            _title,
                             style: const TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.bold,
                               height: 1.25,
                             ),
                           ),
-                          if (widget.subtitle != null &&
-                              widget.subtitle!.isNotEmpty) ...[
+                          if (_subtitle != null && _subtitle!.isNotEmpty) ...[
                             const SizedBox(height: 4),
                             Text(
-                              widget.subtitle!,
+                              _subtitle!,
                               style: TextStyle(
                                 fontSize: 13,
                                 color: isDark
@@ -680,11 +774,11 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                 child: Row(
                   children: [
                     Expanded(
-                      child: widget.tags.isNotEmpty
+                      child: _tags.isNotEmpty
                           ? SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
                               child: Row(
-                                children: widget.tags.map((t) {
+                                children: _tags.map((t) {
                                   return Padding(
                                     padding: const EdgeInsets.only(right: 6),
                                     child: Chip(
@@ -737,7 +831,7 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                       tooltip: 'Copiar conteúdo',
                       onPressed: () {
                         Clipboard.setData(
-                          ClipboardData(text: '${widget.title}\n\n$_content'),
+                          ClipboardData(text: '$_title\n\n$_content'),
                         );
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
@@ -758,14 +852,14 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                             await widget.onExportPdf!();
                           } else {
                             await KnowledgeAndEmailPdfService.exportSingleItemPdf(
-                              title: widget.title,
+                              title: _title,
                               content: _content,
                               itemType: widget.itemType,
-                              category: widget.category,
-                              subtitle: widget.subtitle,
+                              category: _category,
+                              subtitle: _subtitle,
                               url: widget.url,
-                              tags: widget.tags,
-                              updatedAt: widget.updatedAt,
+                              tags: _tags,
+                              updatedAt: _updatedAt,
                             );
                           }
                           if (!context.mounted) return;
@@ -793,6 +887,7 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                       ),
                     if (widget.onEdit != null)
                       IconButton(
+                        key: const Key('btn_reader_edit'),
                         icon: const Icon(
                           Icons.edit_outlined,
                           size: 18,
@@ -800,7 +895,9 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                         ),
                         tooltip: 'Editar',
                         onPressed: () {
-                          Navigator.of(context).pop();
+                          if (!widget.keepOpenOnEdit) {
+                            Navigator.of(context).pop();
+                          }
                           widget.onEdit!();
                         },
                       ),

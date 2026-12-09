@@ -7,7 +7,9 @@ import '../core/app_logger.dart';
 import '../database/app_database.dart';
 import '../ui/providers.dart';
 import 'models/ticuna_models.dart';
+import 'models/translation_models.dart';
 import 'services/ticuna_audio_service.dart';
+import 'services/translation_repository.dart';
 import 'ticuna_repository.dart';
 
 final ticunaRepositoryProvider = Provider<TicunaRepository>((ref) {
@@ -29,6 +31,23 @@ final ticunaTagsStreamProvider = StreamProvider<List<TicunaTag>>((ref) {
   final repo = ref.watch(ticunaRepositoryProvider);
   return repo.watchTags();
 });
+
+final translationRepositoryProvider = Provider<TranslationRepository>((ref) {
+  final db = ref.watch(databaseProvider);
+  return TranslationRepository(db);
+});
+
+final translationDocSummariesStreamProvider =
+    StreamProvider<List<TranslationDocumentSummary>>((ref) {
+      final repo = ref.watch(translationRepositoryProvider);
+      return repo.watchDocumentSummaries();
+    });
+
+final translationMemoryStreamProvider =
+    StreamProvider<List<TranslationMemoryEntry>>((ref) {
+      final repo = ref.watch(translationRepositoryProvider);
+      return repo.watchTranslationMemory();
+    });
 
 final ticunaAudioServiceProvider = Provider<ITicunaAudioService>((ref) {
   final service = TicunaAudioService();
