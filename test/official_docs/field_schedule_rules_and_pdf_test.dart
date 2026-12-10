@@ -13,6 +13,7 @@ import 'package:ministerio_pessoal/official_docs/field_schedule_manager.dart';
 import 'package:ministerio_pessoal/official_docs/field_schedule_models.dart';
 import 'package:ministerio_pessoal/official_docs/field_schedule_pdf_generator.dart';
 import 'package:ministerio_pessoal/official_docs/field_schedule_presets.dart';
+import 'package:ministerio_pessoal/official_docs/field_schedule_template_models.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -215,7 +216,7 @@ void main() {
         FieldSchedulePresets.ticunaHouseToHouse,
       );
 
-      // Renderiza todos os 6 modelos PDF sem erro
+      // Renderiza todos os 7 modelos PDF sem erro e salva amostras das opções 1 e 2
       for (final st in FieldSchedulePdfStyle.values) {
         final Uint8List pdf = await FieldSchedulePdfGenerator.generatePdfBytes(
           doc.copyWith(includeBottomIllustrations: false),
@@ -223,13 +224,25 @@ void main() {
         );
         expect(pdf.length, greaterThan(1500));
         expect(utf8.decode(pdf.take(5).toList()), '%PDF-');
-        if (st == FieldSchedulePdfStyle.ticunaOfficial) {
+        if (st == FieldSchedulePdfStyle.ticunaOfficialA4 ||
+            st == FieldSchedulePdfStyle.ticunaOfficial) {
+          final rawStr = latin1.decode(pdf);
+          final pageCount = RegExp(r'/Type\s*/Page(?:\s|>|/)')
+              .allMatches(rawStr)
+              .length;
+          expect(
+            pageCount,
+            greaterThanOrEqualTo(2),
+            reason: 'Estilo ${st.id} deve paginar em múltiplas páginas',
+          );
           final scratch = Directory(
             'C:/Users/vanes/.gemini/antigravity/brain/0398e017-87d5-453f-9162-2d292c52f86e/scratch',
           );
           if (!scratch.existsSync()) scratch.createSync(recursive: true);
-          File('${scratch.path}/verify_ticuna_official_sample.pdf')
-              .writeAsBytesSync(pdf);
+          final outName = st == FieldSchedulePdfStyle.ticunaOfficialA4
+              ? 'verify_ticuna_official_a4_sample.pdf'
+              : 'verify_ticuna_official_sample.pdf';
+          File('${scratch.path}/$outName').writeAsBytesSync(pdf);
         }
       }
     });
@@ -442,6 +455,99 @@ void main() {
           )
           .territory;
       expect(febFirstCidade, isNot(equals(janFirstCidade)));
+    });
+
+    test('Importação, exportação JSON/HTML, persistência customizada e geração PDF desacoplada', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final manager = FieldScheduleManager(db: db);
+      final doc = await manager.generateMonthSchedule(year: 2026, month: 12);
+      expect(doc.styleId, equals('ticuna_official_a4'));
+
+      // 1. Payload desacoplado preserva semanas, dias e acentos Ticuna
+      final payload = FieldScheduleRenderPayload.fromDocument(doc);
+      expect(payload.weeks, isNotEmpty);
+      expect(payload.meta.legend.length, greaterThanOrEqualTo(4));
+      expect(payload.meta.title.contains('DEZẼBRUARÜ'), isTrue);
+
+      // 2. Round-trip JSON do modelo oficial A4 + customização
+      final baseTpl = FieldSchedulePdfTemplate.officialA4Default();
+      final editedTpl = baseTpl.copyWith(
+        id: 'ticuna_official_a4', // testa proteção contra colisão com built-in
+        name: 'Circuito Personalizado A4',
+        colors: baseTpl.colors.copyWith(headerStartHex: '#1E3A8A'),
+        typography: baseTpl.typography.copyWith(titlePt: 19.5),
+        marginTopMm: 12.5,
+      );
+      final roundTripped = FieldSchedulePdfTemplate.parseJson(
+        editedTpl.toPrettyJson(),
+      );
+      expect(roundTripped.name, equals('Circuito Personalizado A4'));
+      expect(roundTripped.colors.headerStartHex, equals('#1E3A8A'));
+      expect(roundTripped.typography.titlePt, equals(19.5));
+      expect(roundTripped.marginTopMm, equals(12.5));
+      expect(roundTripped.isBuiltIn, isFalse);
+
+      // JSON inválido deve lançar FormatException clara
+      expect(
+        () => FieldSchedulePdfTemplate.parseJson('{}'),
+        throwsFormatException,
+      );
+
+      // 3. Persistência no SQLite e proteção de ID
+      final savedTpl = await manager.saveCustomPdfTemplate(roundTripped);
+      expect(savedTpl.id, isNot(equals('ticuna_official_a4')));
+      expect(savedTpl.id.startsWith('custom_'), isTrue);
+
+      final loadedList = await manager.loadCustomPdfTemplates();
+      expect(loadedList.map((e) => e.id), contains(savedTpl.id));
+
+      // Não aparece na busca comum de notas da Base de Conhecimento
+      final nonOfficialNotes = await db.select(db.knowledgeNotes).get();
+      final tplRow = nonOfficialNotes.firstWhere((n) => n.id == savedTpl.id);
+      expect(
+        tplRow.category,
+        equals(FieldScheduleManager.categoryCustomPdfTemplate),
+      );
+
+      // 4. Gera PDF com modelo customizado + HTML exportável
+      final customPdf = await FieldSchedulePdfGenerator.generatePdfBytes(
+        doc.copyWith(styleId: savedTpl.id, includeBottomIllustrations: false),
+        overrideTemplate: savedTpl,
+      );
+      expect(utf8.decode(customPdf.take(5).toList()), '%PDF-');
+      final rawPages = RegExp(r'/Type\s*/Page(?:\s|>|/)')
+          .allMatches(latin1.decode(customPdf))
+          .length;
+      expect(rawPages, greaterThanOrEqualTo(2));
+
+      // 5. Gera também amostra real COM ilustração final para inspeção visual A4
+      final a4WithIllust = await FieldSchedulePdfGenerator.generatePdfBytes(
+        doc.copyWith(
+          styleId: 'ticuna_official_a4',
+          includeBottomIllustrations: true,
+        ),
+      );
+      expect(utf8.decode(a4WithIllust.take(5).toList()), '%PDF-');
+      final scratch = Directory(
+        'C:/Users/vanes/.gemini/antigravity/brain/0398e017-87d5-453f-9162-2d292c52f86e/scratch',
+      );
+      if (!scratch.existsSync()) scratch.createSync(recursive: true);
+      File('${scratch.path}/verify_ticuna_official_a4_full.pdf')
+          .writeAsBytesSync(a4WithIllust);
+
+      final html = FieldScheduleHtmlExporter.exportHtml(payload, savedTpl);
+      expect(html, contains('<!DOCTYPE html>'));
+      expect(html, contains('size: A4 portrait'));
+      expect(html, contains('thead { display: table-header-group;'));
+      expect(html, contains('.final-closing'));
+      expect(html, contains('NGUNEÜ̃'));
+
+      // 6. Exclusão lógica funciona
+      await manager.deleteCustomPdfTemplate(savedTpl.id);
+      final afterDelete = await manager.loadCustomPdfTemplates();
+      expect(afterDelete.any((e) => e.id == savedTpl.id), isFalse);
     });
   });
 }

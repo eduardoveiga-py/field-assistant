@@ -22,7 +22,7 @@ void main() {
   });
 
   group(
-    'Programação Mensal de Campo — Padrão PDF, Edição, Territórios e 6 Estilos',
+    'Programação Mensal de Campo — Padrão PDF, Edição, Territórios e 7 Estilos',
     () {
       test('Geração mensal usa padrão semanal do PDF, marca feriados/eventos oficiais, clona e funde territórios Hourglass', () async {
         final db = AppDatabase.forTesting(NativeDatabase.memory());
@@ -133,7 +133,7 @@ void main() {
       });
 
       test(
-        'Todos os 6 estilos de PDF geram bytes %PDF válidos com glifos Ticuna',
+        'Todos os 7 estilos de PDF geram bytes %PDF válidos com glifos Ticuna',
         () async {
           final db = AppDatabase.forTesting(NativeDatabase.memory());
           addTearDown(db.close);
@@ -161,8 +161,17 @@ void main() {
             );
           }
 
-          // Garante exatamente 6 estilos (1 padrão fiel + 5 novos estilos)
-          expect(FieldSchedulePdfStyle.values.length, equals(6));
+          // Garante exatamente 7 estilos (Oficial A4 padrão + Cartão Largo paginado + 5 variações)
+          expect(FieldSchedulePdfStyle.values.length, equals(7));
+          expect(
+            FieldSchedulePdfStyle.values.first,
+            equals(FieldSchedulePdfStyle.ticunaOfficialA4),
+          );
+          expect(
+            FieldSchedulePdfStyle.values[1],
+            equals(FieldSchedulePdfStyle.ticunaOfficial),
+          );
+          expect(doc.styleId, equals('ticuna_official_a4'));
           expect(FieldSchedulePresets.ticunaMonths[11], equals('DEZẼBRUARÜ'));
         },
       );

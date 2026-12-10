@@ -1,27 +1,31 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
+import '../../../finance/finance_attachment_store.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../hourglass/hourglass_sc_visit_models.dart';
 import '../../../official_docs/field_schedule_manager.dart';
 import '../../../official_docs/field_schedule_models.dart';
 import '../../../official_docs/field_schedule_pdf_generator.dart';
 import '../../../official_docs/field_schedule_presets.dart';
+import '../../../official_docs/field_schedule_template_models.dart';
 import '../../../reports/binary_file_saver.dart';
 import '../../../ticuna/ticuna_unicode_helper.dart';
 import '../../../ticuna/widgets/ticuna_diacritics_bar.dart';
 import '../../providers.dart';
 
 /// Workspace integrado dentro de Cartas & Atas para criação, edição,
-/// padronização semanal recorrente, cadastro compacto de territórios e
-/// exportação em PDF (6 estilos visuais) da Programação Mensal de Campo.
+/// padronização semanal recorrente, cadastro compacto de territórios,
+/// importação/exportação de modelos visuais e geração de PDF da Programação de Campo.
 class FieldScheduleWorkspace extends ConsumerStatefulWidget {
   const FieldScheduleWorkspace({super.key});
 
@@ -46,6 +50,8 @@ class _FieldScheduleWorkspaceState
   String? _previewPagesCacheKey;
   bool _generatingPreview = false;
   String? _previewError;
+  List<FieldSchedulePdfTemplate> _customTemplates = const [];
+  StreamSubscription<List<FieldSchedulePdfTemplate>>? _customTemplatesSub;
 
   final TextEditingController _titleCtrl = TextEditingController();
   final TextEditingController _headingCtrl = TextEditingController();
@@ -56,13 +62,62 @@ class _FieldScheduleWorkspaceState
   FieldScheduleManager get _manager => ref.read(fieldScheduleManagerProvider);
 
   @override
+  void initState() {
+    super.initState();
+    _customTemplatesSub = _manager.watchCustomPdfTemplates().listen((tpls) {
+      if (!mounted) return;
+      setState(() => _customTemplates = tpls);
+    });
+  }
+
+  @override
   void dispose() {
+    _customTemplatesSub?.cancel();
     _autoSaveTimer?.cancel();
     _titleCtrl.dispose();
     _headingCtrl.dispose();
     _subtitleCtrl.dispose();
     _footerCtrl.dispose();
     super.dispose();
+  }
+
+  FieldSchedulePdfTemplate? _resolveCustomTemplate(String styleId) {
+    for (final t in _customTemplates) {
+      if (t.id == styleId) return t;
+    }
+    return null;
+  }
+
+  FieldSchedulePdfTemplate _resolveEffectiveTemplate(String styleId) {
+    final custom = _resolveCustomTemplate(styleId);
+    if (custom != null) return custom;
+    return FieldSchedulePdfTemplate.fromBuiltInStyle(
+      FieldSchedulePdfStyle.fromId(styleId),
+    );
+  }
+
+  String _styleDisplayName(String styleId) {
+    final custom = _resolveCustomTemplate(styleId);
+    if (custom != null) return '${custom.name} (Custom)';
+    return FieldSchedulePdfStyle.fromId(styleId).name;
+  }
+
+  String _pdfCacheKeyFor(FieldScheduleDocument doc) {
+    final custom = _resolveCustomTemplate(doc.styleId);
+    final sig = custom == null ? 'builtin' : custom.toPrettyJson().hashCode;
+    return '${doc.id}_${doc.styleId}_${sig}_${doc.updatedAt.toIso8601String()}';
+  }
+
+  Color _parseHexColor(String hex, Color fallback) {
+    final clean = hex.trim().replaceFirst('#', '');
+    if (clean.length == 6) {
+      final v = int.tryParse('FF$clean', radix: 16);
+      if (v != null) return Color(v);
+    } else if (clean.length == 8) {
+      final v = int.tryParse(clean, radix: 16);
+      if (v != null) return Color(v);
+    }
+    return fallback;
   }
 
   void _bindSchedule(FieldScheduleDocument doc) {
@@ -136,7 +191,7 @@ class _FieldScheduleWorkspaceState
     final nextMonthDate = DateTime(now.year, now.month + 1, 1);
     var selMonth = nextMonthDate.month;
     var selYear = nextMonthDate.year;
-    var selStyle = FieldSchedulePdfStyle.ticunaOfficial.id;
+    var selStyle = FieldSchedulePdfStyle.ticunaOfficialA4.id;
     var markHolidays = true;
 
     final hgWs = await _loadFreshHourglassWorkspace();
@@ -216,10 +271,18 @@ class _FieldScheduleWorkspaceState
                     initialValue: selStyle,
                     isExpanded: true,
                     decoration: const InputDecoration(
-                      labelText: 'Estilo do PDF (6 opções)',
+                      labelText: 'Estilo do PDF (Padrão & Customizados)',
                       border: OutlineInputBorder(),
                     ),
                     items: [
+                      for (final custom in _customTemplates)
+                        DropdownMenuItem(
+                          value: custom.id,
+                          child: Text(
+                            '★ ${custom.name}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
                       for (final st in FieldSchedulePdfStyle.values)
                         DropdownMenuItem(
                           value: st.id,
@@ -1999,10 +2062,14 @@ class _FieldScheduleWorkspaceState
     if (doc == null || _exporting) return;
     setState(() => _exporting = true);
     try {
-      final key = '${doc.id}_${doc.styleId}_${doc.updatedAt.toIso8601String()}';
+      final key = _pdfCacheKeyFor(doc);
+      final customTpl = _resolveCustomTemplate(doc.styleId);
       final bytes = (_lastPdfCacheKey == key && _lastPdfBytes != null)
           ? _lastPdfBytes!
-          : await FieldSchedulePdfGenerator.generatePdfBytes(doc);
+          : await FieldSchedulePdfGenerator.generatePdfBytes(
+              doc,
+              overrideTemplate: customTpl,
+            );
       _lastPdfBytes = bytes;
       _lastPdfCacheKey = key;
 
@@ -2195,7 +2262,7 @@ class _FieldScheduleWorkspaceState
             ),
             const SizedBox(height: 6),
             const Text(
-              'Clique em "Gerar Mês Automático" para montar o calendário do mês com o padrão semanal Ticuna/PT, feriados e territórios, e exportar em qualquer dos 6 estilos PDF.',
+              'Clique em "Gerar Mês Automático" para montar o calendário do mês com o padrão semanal Ticuna/PT, feriados e territórios, e exportar ou personalizar qualquer modelo de PDF.',
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 14),
@@ -2242,7 +2309,7 @@ class _FieldScheduleWorkspaceState
                 ),
               ),
               subtitle: Text(
-                '${s.entries.length} saídas · ${FieldSchedulePdfStyle.fromId(s.styleId).name}',
+                '${s.entries.length} saídas · ${_styleDisplayName(s.styleId)}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 11),
@@ -2477,16 +2544,19 @@ class _FieldScheduleWorkspaceState
 
   Future<void> _generatePreviewNow(FieldScheduleDocument doc) async {
     if (_generatingPreview) return;
-    final cacheKey =
-        '${doc.id}_${doc.styleId}_${doc.updatedAt.toIso8601String()}';
+    final cacheKey = _pdfCacheKeyFor(doc);
     setState(() {
       _generatingPreview = true;
       _previewError = null;
     });
     try {
+      final customTpl = _resolveCustomTemplate(doc.styleId);
       final bytes = (_lastPdfCacheKey == cacheKey && _lastPdfBytes != null)
           ? _lastPdfBytes!
-          : await FieldSchedulePdfGenerator.generatePdfBytes(doc);
+          : await FieldSchedulePdfGenerator.generatePdfBytes(
+              doc,
+              overrideTemplate: customTpl,
+            );
       if (!mounted) return;
       _lastPdfBytes = bytes;
       _lastPdfCacheKey = cacheKey;
@@ -2526,11 +2596,683 @@ class _FieldScheduleWorkspaceState
     }
   }
 
+  Future<void> _exportTemplateFile(FieldSchedulePdfTemplate template) async {
+    final safeSlug = template.name
+        .trim()
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+        .toLowerCase();
+    final fileName =
+        '${safeSlug.isEmpty ? 'modelo_programacao' : safeSlug}.json';
+    final bytes = Uint8List.fromList(utf8.encode(template.toPrettyJson()));
+    await BinaryFileSaver.saveBytes(
+      fileName: fileName,
+      bytes: bytes,
+      mimeType: 'application/json',
+      dialogTitle: 'Exportar Modelo Visual de Programação (.json)',
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('Modelo "$fileName" exportado!')));
+  }
+
+  Future<void> _handleTemplateExportMenu(
+    FieldScheduleDocument doc,
+    String action,
+  ) async {
+    final tpl = _resolveEffectiveTemplate(doc.styleId);
+    if (action == 'export_json') {
+      await _exportTemplateFile(tpl);
+      return;
+    }
+    if (action == 'copy_json') {
+      await Clipboard.setData(ClipboardData(text: tpl.toPrettyJson()));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('JSON do modelo copiado para a área de transferência!'),
+        ),
+      );
+      return;
+    }
+    if (action == 'export_html') {
+      final payload = FieldScheduleRenderPayload.fromDocument(doc);
+      final html = FieldScheduleHtmlExporter.exportHtml(payload, tpl);
+      final safeSlug = doc.title
+          .trim()
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+          .toLowerCase();
+      final fileName = '${safeSlug.isEmpty ? 'programacao' : safeSlug}.html';
+      await BinaryFileSaver.saveBytes(
+        fileName: fileName,
+        bytes: Uint8List.fromList(utf8.encode(html)),
+        mimeType: 'text/html',
+        dialogTitle: 'Exportar Programação em HTML',
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('HTML "$fileName" exportado!')));
+    }
+  }
+
+  Future<void> _openImportTemplateDialog(FieldScheduleDocument doc) async {
+    final jsonCtrl = TextEditingController();
+    final nameCtrl = TextEditingController();
+    String? errorMsg;
+    try {
+      final saved = await showDialog<FieldSchedulePdfTemplate>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDState) => AlertDialog(
+            title: const Text('Importar Modelo de Programação (.json)'),
+            content: SizedBox(
+              width: 560,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Importe um arquivo JSON de modelo (ou cole abaixo) para usar e editar no app sem alterar código.',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            try {
+                              final picked = await FilePicker.pickFiles(
+                                type: FileType.custom,
+                                allowedExtensions: const ['json'],
+                              );
+                              if (picked.isEmpty) {
+                                return;
+                              }
+                              final bytes =
+                                  await FinanceAttachmentStore.readPickedFileBytes(
+                                    picked.first,
+                                  );
+                              if (bytes == null) return;
+                              final decoded = utf8.decode(
+                                bytes,
+                                allowMalformed: false,
+                              );
+                              setDState(() {
+                                jsonCtrl.text = decoded;
+                                errorMsg = null;
+                                try {
+                                  final parsed =
+                                      FieldSchedulePdfTemplate.parseJson(
+                                        decoded,
+                                      );
+                                  if (nameCtrl.text.trim().isEmpty) {
+                                    nameCtrl.text = parsed.name;
+                                  }
+                                } catch (_) {
+                                  // Validação final acontece ao importar.
+                                }
+                              });
+                            } catch (e) {
+                              setDState(
+                                () => errorMsg = 'Erro ao ler arquivo: $e',
+                              );
+                            }
+                          },
+                          icon: const Icon(
+                            Icons.upload_file_outlined,
+                            size: 18,
+                          ),
+                          label: const Text('Escolher arquivo .json'),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: () {
+                            final base = _resolveEffectiveTemplate(doc.styleId);
+                            setDState(() {
+                              jsonCtrl.text = base.toPrettyJson();
+                              nameCtrl.text = '${base.name} (Cópia)';
+                              errorMsg = null;
+                            });
+                          },
+                          child: const Text('Carregar atual como base'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Nome do Modelo (opcional)',
+                        hintText: 'Ex.: Padrão A4 Festivo ou Modelo Circuito',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: jsonCtrl,
+                      maxLines: 10,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'JSON do Modelo',
+                        hintText: '{ "schemaVersion": 1, "name": "...", ... }',
+                        border: OutlineInputBorder(),
+                        alignLabelWithHint: true,
+                      ),
+                    ),
+                    if (errorMsg != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        errorMsg!,
+                        style: const TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton.icon(
+                onPressed: () async {
+                  try {
+                    var parsed = FieldSchedulePdfTemplate.parseJson(
+                      jsonCtrl.text,
+                    );
+                    if (nameCtrl.text.trim().isNotEmpty) {
+                      parsed = parsed.copyWith(name: nameCtrl.text.trim());
+                    }
+                    final stored = await _manager.saveCustomPdfTemplate(parsed);
+                    if (ctx.mounted) Navigator.pop(ctx, stored);
+                  } catch (e) {
+                    setDState(() => errorMsg = 'JSON inválido: $e');
+                  }
+                },
+                icon: const Icon(Icons.check_outlined, size: 18),
+                label: const Text('Importar e Aplicar'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (saved != null && mounted) {
+        final nextDoc = doc.copyWith(
+          styleId: saved.id,
+          updatedAt: DateTime.now(),
+        );
+        await _updateAndSaveSchedule(nextDoc);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Modelo "${saved.name}" aplicado!')),
+          );
+        }
+      }
+    } finally {
+      jsonCtrl.dispose();
+      nameCtrl.dispose();
+    }
+  }
+
+  Future<void> _openCustomizeTemplateDialog(
+    FieldScheduleDocument doc, {
+    FieldSchedulePdfTemplate? baseTemplate,
+  }) async {
+    final seed = baseTemplate ?? _resolveEffectiveTemplate(doc.styleId);
+    final isCloneOfBuiltIn = seed.isBuiltIn;
+    final nameCtrl = TextEditingController(
+      text: isCloneOfBuiltIn ? '${seed.name} (Personalizado)' : seed.name,
+    );
+    final descCtrl = TextEditingController(text: seed.description);
+    final marginTopCtrl = TextEditingController(
+      text: seed.marginTopMm.toStringAsFixed(1),
+    );
+    final marginSideCtrl = TextEditingController(
+      text: seed.marginLeftMm.toStringAsFixed(1),
+    );
+    final marginBottomCtrl = TextEditingController(
+      text: seed.marginBottomMm.toStringAsFixed(1),
+    );
+    final titlePtCtrl = TextEditingController(
+      text: seed.typography.titlePt.toStringAsFixed(1),
+    );
+    final actMainPtCtrl = TextEditingController(
+      text: seed.typography.actMainPt.toStringAsFixed(1),
+    );
+    final headerStartCtrl = TextEditingController(
+      text: seed.colors.headerStartHex,
+    );
+    final headerBorderCtrl = TextEditingController(
+      text: seed.colors.headerBorderHex,
+    );
+    final tableHeaderBgCtrl = TextEditingController(
+      text: seed.colors.tableHeaderBgHex,
+    );
+    final dayNumBgCtrl = TextEditingController(text: seed.colors.dayNumBgHex);
+    final weekBarBgCtrl = TextEditingController(text: seed.colors.weekBarBgHex);
+    final pageBgCtrl = TextEditingController(text: seed.colors.pageBgHex);
+    final colsCtrl = TextEditingController(
+      text: seed.columnWidthsPct.map((e) => e.toStringAsFixed(1)).join(', '),
+    );
+
+    var pageFormat = seed.pageFormat;
+    var showLegend = seed.showLegendBar;
+    var showIllustrations = seed.showFooterIllustrations;
+    var showFooterBar = seed.showFooterBar;
+    var showMetaWeekBanner = seed.showMetaWeekBanner;
+    var saveAsNewCopy = isCloneOfBuiltIn;
+    String? formErr;
+
+    try {
+      final saved = await showDialog<FieldSchedulePdfTemplate>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDState) => AlertDialog(
+            title: Text(
+              isCloneOfBuiltIn
+                  ? 'Personalizar Cópia do Modelo'
+                  : 'Editar Modelo Visual',
+            ),
+            content: SizedBox(
+              width: 580,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Nome do Modelo',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: descCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Descrição',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      initialValue: pageFormat,
+                      decoration: const InputDecoration(
+                        labelText: 'Formato & Paginação',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'a4_portrait',
+                          child: Text('A4 Retrato Multi-Página (Oficial)'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'wide_270_multipage',
+                          child: Text('Cartão Largo 270mm Multi-Página'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'a4_landscape',
+                          child: Text('A4 Paisagem Multi-Página'),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDState(() => pageFormat = v);
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: marginTopCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Margem Sup (mm)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: marginSideCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Laterais (mm)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: marginBottomCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Margem Inf (mm)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: titlePtCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Título (pt)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: actMainPtCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Texto Atividade (pt)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: headerStartCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Cor Cabeçalho (Hex)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: headerBorderCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Borda Dourada (Hex)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: tableHeaderBgCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Cabeçalho Tabela (Hex)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: dayNumBgCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Pílula do Dia (Hex)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: weekBarBgCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Faixa Semana (Hex)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: pageBgCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Fundo Página (Hex)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: colsCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Largura das 6 Colunas (%)',
+                        hintText: '11.0, 8.5, 41.0, 17.5, 12.0, 10.0',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Mostrar barra de legendas das localidades',
+                      ),
+                      value: showLegend,
+                      onChanged: (v) => setDState(() => showLegend = v ?? true),
+                    ),
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Mostrar pílula da 1ª semana no meta-cabeçalho',
+                      ),
+                      value: showMetaWeekBanner,
+                      onChanged: (v) =>
+                          setDState(() => showMetaWeekBanner = v ?? false),
+                    ),
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Incluir ilustrações finais'),
+                      value: showIllustrations,
+                      onChanged: (v) =>
+                          setDState(() => showIllustrations = v ?? true),
+                    ),
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Incluir barra de rodapé em 3 colunas'),
+                      value: showFooterBar,
+                      onChanged: (v) =>
+                          setDState(() => showFooterBar = v ?? true),
+                    ),
+                    if (!isCloneOfBuiltIn)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Salvar como nova cópia'),
+                        value: saveAsNewCopy,
+                        onChanged: (v) =>
+                            setDState(() => saveAsNewCopy = v ?? false),
+                      ),
+                    if (formErr != null)
+                      Text(
+                        formErr!,
+                        style: const TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 12,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton.icon(
+                onPressed: () async {
+                  final parsedCols = colsCtrl.text
+                      .split(',')
+                      .map((s) => double.tryParse(s.trim()))
+                      .whereType<double>()
+                      .toList();
+                  if (parsedCols.length != 6 || parsedCols.any((w) => w <= 0)) {
+                    setDState(
+                      () => formErr = 'Informe 6 percentuais válidos separados por vírgula.',
+                    );
+                    return;
+                  }
+                  double parseD(String raw, double fb, double min, double max) {
+                    final v = double.tryParse(raw.trim().replaceAll(',', '.'));
+                    if (v == null) return fb;
+                    return v.clamp(min, max).toDouble();
+                  }
+
+                  final nextTpl = seed.copyWith(
+                    id: saveAsNewCopy ? '' : seed.id,
+                    name: nameCtrl.text.trim().isEmpty
+                        ? 'Modelo Customizado'
+                        : nameCtrl.text.trim(),
+                    description: descCtrl.text.trim(),
+                    isBuiltIn: false,
+                    pageFormat: pageFormat,
+                    marginTopMm: parseD(
+                      marginTopCtrl.text,
+                      seed.marginTopMm,
+                      2.0,
+                      30.0,
+                    ),
+                    marginRightMm: parseD(
+                      marginSideCtrl.text,
+                      seed.marginRightMm,
+                      2.0,
+                      30.0,
+                    ),
+                    marginBottomMm: parseD(
+                      marginBottomCtrl.text,
+                      seed.marginBottomMm,
+                      2.0,
+                      30.0,
+                    ),
+                    marginLeftMm: parseD(
+                      marginSideCtrl.text,
+                      seed.marginLeftMm,
+                      2.0,
+                      30.0,
+                    ),
+                    columnWidthsPct: parsedCols,
+                    colors: seed.colors.copyWith(
+                      headerStartHex: headerStartCtrl.text.trim(),
+                      headerBorderHex: headerBorderCtrl.text.trim(),
+                      tableHeaderBgHex: tableHeaderBgCtrl.text.trim(),
+                      dayNumBgHex: dayNumBgCtrl.text.trim(),
+                      weekBarBgHex: weekBarBgCtrl.text.trim(),
+                      pageBgHex: pageBgCtrl.text.trim(),
+                    ),
+                    typography: seed.typography.copyWith(
+                      titlePt: parseD(
+                        titlePtCtrl.text,
+                        seed.typography.titlePt,
+                        10.0,
+                        32.0,
+                      ),
+                      actMainPt: parseD(
+                        actMainPtCtrl.text,
+                        seed.typography.actMainPt,
+                        6.0,
+                        16.0,
+                      ),
+                    ),
+                    showLegendBar: showLegend,
+                    showMetaWeekBanner: showMetaWeekBanner,
+                    showFooterIllustrations: showIllustrations,
+                    showFooterBar: showFooterBar,
+                  );
+                  final stored = await _manager.saveCustomPdfTemplate(nextTpl);
+                  if (ctx.mounted) Navigator.pop(ctx, stored);
+                },
+                icon: const Icon(Icons.save_outlined, size: 18),
+                label: const Text('Salvar Modelo'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (saved != null && mounted) {
+        await _updateAndSaveSchedule(
+          doc.copyWith(styleId: saved.id, updatedAt: DateTime.now()),
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Modelo "${saved.name}" salvo e ativado!')),
+          );
+        }
+      }
+    } finally {
+      nameCtrl.dispose();
+      descCtrl.dispose();
+      marginTopCtrl.dispose();
+      marginSideCtrl.dispose();
+      marginBottomCtrl.dispose();
+      titlePtCtrl.dispose();
+      actMainPtCtrl.dispose();
+      headerStartCtrl.dispose();
+      headerBorderCtrl.dispose();
+      tableHeaderBgCtrl.dispose();
+      dayNumBgCtrl.dispose();
+      weekBarBgCtrl.dispose();
+      pageBgCtrl.dispose();
+      colsCtrl.dispose();
+    }
+  }
+
   Widget _buildVisualPreviewPane(bool isDark) {
     final doc = _editingSchedule!;
-    final currentStyle = FieldSchedulePdfStyle.fromId(doc.styleId);
-    final cacheKey =
-        '${doc.id}_${doc.styleId}_${doc.updatedAt.toIso8601String()}';
+    final isCustomActive = _resolveCustomTemplate(doc.styleId) != null;
+    final selectedBuiltIn = isCustomActive
+        ? null
+        : FieldSchedulePdfStyle.fromId(doc.styleId);
+    final cacheKey = _pdfCacheKeyFor(doc);
     final hasValidRaster =
         _previewPages != null &&
         _previewPages!.isNotEmpty &&
@@ -2540,7 +3282,7 @@ class _FieldScheduleWorkspaceState
       padding: const EdgeInsets.all(14),
       children: [
         const Text(
-          'Escolha 1 dos 6 Estilos Visuais para o PDF',
+          'Modelos de PDF (Oficiais & Importados)',
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
         ),
         const SizedBox(height: 8),
@@ -2550,7 +3292,7 @@ class _FieldScheduleWorkspaceState
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
               side: BorderSide(
-                color: currentStyle.id == style.id
+                color: selectedBuiltIn?.id == style.id
                     ? AppTheme.primaryBlue
                     : Colors.grey.shade300,
               ),
@@ -2558,7 +3300,7 @@ class _FieldScheduleWorkspaceState
             child: ListTile(
               dense: true,
               leading: Icon(
-                currentStyle.id == style.id
+                selectedBuiltIn?.id == style.id
                     ? Icons.radio_button_checked
                     : Icons.radio_button_unchecked,
                 color: AppTheme.primaryBlue,
@@ -2578,6 +3320,88 @@ class _FieldScheduleWorkspaceState
                   _updateAndSaveSchedule(doc.copyWith(styleId: style.id)),
             ),
           ),
+        if (_customTemplates.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'Modelos Customizados / Importados',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+          ),
+          const SizedBox(height: 6),
+          for (final custom in _customTemplates)
+            Card(
+              margin: const EdgeInsets.only(bottom: 6),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: BorderSide(
+                  color: doc.styleId == custom.id
+                      ? AppTheme.primaryBlue
+                      : Colors.grey.shade300,
+                ),
+              ),
+              child: ListTile(
+                dense: true,
+                leading: Icon(
+                  doc.styleId == custom.id
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  color: AppTheme.primaryBlue,
+                ),
+                title: Text(
+                  custom.name,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+                subtitle: Text(
+                  '${custom.pageFormat}${custom.description.trim().isNotEmpty ? ' · ${custom.description}' : ''}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Personalizar visual',
+                      icon: const Icon(Icons.tune_outlined, size: 18),
+                      onPressed: () => _openCustomizeTemplateDialog(
+                        doc,
+                        baseTemplate: custom,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Exportar JSON',
+                      icon: const Icon(Icons.download_outlined, size: 18),
+                      onPressed: () => _exportTemplateFile(custom),
+                    ),
+                    IconButton(
+                      tooltip: 'Excluir modelo',
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        size: 18,
+                        color: Colors.redAccent,
+                      ),
+                      onPressed: () async {
+                        await _manager.deleteCustomPdfTemplate(custom.id);
+                        if (!mounted) return;
+                        if (doc.styleId == custom.id) {
+                          await _updateAndSaveSchedule(
+                            doc.copyWith(
+                              styleId:
+                                  FieldSchedulePdfStyle.ticunaOfficialA4.id,
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                onTap: () =>
+                    _updateAndSaveSchedule(doc.copyWith(styleId: custom.id)),
+              ),
+            ),
+        ],
         const SizedBox(height: 10),
         Wrap(
           spacing: 8,
@@ -2611,6 +3435,60 @@ class _FieldScheduleWorkspaceState
                 _generatingPreview
                     ? 'Gerando prévia...'
                     : 'Gerar Prévia Real PDF',
+              ),
+            ),
+            OutlinedButton.icon(
+              key: const Key('btn_import_schedule_template'),
+              onPressed: () => _openImportTemplateDialog(doc),
+              icon: const Icon(Icons.file_upload_outlined, size: 18),
+              label: const Text('Importar Modelo (.json)'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('btn_customize_schedule_template'),
+              onPressed: () => _openCustomizeTemplateDialog(doc),
+              icon: const Icon(Icons.palette_outlined, size: 18),
+              label: const Text('Personalizar / Clonar Visual'),
+            ),
+            PopupMenuButton<String>(
+              key: const Key('btn_export_schedule_template'),
+              onSelected: (action) => _handleTemplateExportMenu(doc, action),
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'export_json',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.code_outlined, size: 18),
+                    title: Text('Exportar Modelo (.json)'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'copy_json',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.copy_all_outlined, size: 18),
+                    title: Text('Copiar JSON do Modelo'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'export_html',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.html_outlined, size: 18),
+                    title: Text('Exportar Programação em HTML (.html)'),
+                  ),
+                ),
+              ],
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.ios_share_outlined, size: 18),
+                    SizedBox(width: 6),
+                    Text('Exportar Modelo / HTML'),
+                    Icon(Icons.arrow_drop_down, size: 18),
+                  ],
+                ),
               ),
             ),
           ],
@@ -2671,6 +3549,31 @@ class _FieldScheduleWorkspaceState
   }
 
   Widget _buildInstantVisualSheetPreview(FieldScheduleDocument doc) {
+    final tpl = _resolveEffectiveTemplate(doc.styleId);
+    final hdrStart = _parseHexColor(
+      tpl.colors.headerStartHex,
+      const Color(0xFF0F2342),
+    );
+    final hdrMid = _parseHexColor(
+      tpl.colors.headerMidHex,
+      const Color(0xFF1B3B6F),
+    );
+    final hdrEnd = _parseHexColor(
+      tpl.colors.headerEndHex,
+      const Color(0xFF244C8A),
+    );
+    final hdrBorder = _parseHexColor(
+      tpl.colors.headerBorderHex,
+      const Color(0xFFD4A14A),
+    );
+    final eyebrowCol = _parseHexColor(
+      tpl.colors.eyebrowHex,
+      const Color(0xFFE8C988),
+    );
+    final dayNumBg = _parseHexColor(
+      tpl.colors.dayNumBgHex,
+      const Color(0xFF1B3B6F),
+    );
     final byDate = <String, List<FieldScheduleEntry>>{};
     final sorted = List<FieldScheduleEntry>.from(doc.entries)
       ..sort((a, b) {
@@ -2724,17 +3627,13 @@ class _FieldScheduleWorkspaceState
           children: [
             Container(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 gradient: LinearGradient(
-                  colors: [
-                    Color(0xFF0F2342),
-                    Color(0xFF1B3B6F),
-                    Color(0xFF244C8A),
-                  ],
-                  stops: [0.0, 0.6, 1.0],
+                  colors: [hdrStart, hdrMid, hdrEnd],
+                  stops: const [0.0, 0.6, 1.0],
                 ),
                 border: Border(
-                  bottom: BorderSide(color: Color(0xFFD4A14A), width: 3.5),
+                  bottom: BorderSide(color: hdrBorder, width: 3.5),
                 ),
               ),
               child: Column(
@@ -2742,11 +3641,11 @@ class _FieldScheduleWorkspaceState
                 children: [
                   Text(
                     doc.eyebrow.toUpperCase(),
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 9,
                       fontWeight: FontWeight.w600,
                       letterSpacing: 1.0,
-                      color: Color(0xFFE8C988),
+                      color: eyebrowCol,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -2867,9 +3766,7 @@ class _FieldScheduleWorkspaceState
                                     : Colors.white));
                     final pillBg = hasHoliday
                         ? const Color(0xFFB45309)
-                        : (hasSc
-                              ? const Color(0xFF1D4ED8)
-                              : const Color(0xFF1B3B6F));
+                        : (hasSc ? const Color(0xFF1D4ED8) : dayNumBg);
 
                     return Container(
                       decoration: const BoxDecoration(
@@ -3146,7 +4043,7 @@ class _FieldScheduleWorkspaceState
                     );
                   },
                 ),
-            if (doc.includeBottomIllustrations)
+            if (doc.includeBottomIllustrations && tpl.showFooterIllustrations)
               Container(
                 color: Colors.white,
                 padding: const EdgeInsets.symmetric(

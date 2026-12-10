@@ -3,36 +3,41 @@ import 'dart:convert';
 import 'package:uuid/uuid.dart';
 
 /// Estilos visuais disponíveis para geração em PDF da Programação Mensal de Campo
-/// (1 padrão fiel ao modelo Ticuna/PT enviado + 5 variações completas).
+/// (1º Padrão Oficial A4 Multi-Página + 2º Cartão Largo Multi-Página + 5 variações).
 enum FieldSchedulePdfStyle {
+  ticunaOfficialA4(
+    id: 'ticuna_official_a4',
+    name: '1 · Oficial A4 Multi-Página (Padrão Ticuna / PT)',
+    description: 'Novo padrão oficial em A4 Retrato: quebra automática entre páginas, cabeçalho repetido, divisores semanais sem órfãos, Noto Sans e rodapé protegido.',
+  ),
   ticunaOfficial(
     id: 'ticuna_official',
-    name: '1 · Padrão Original (Ticuna / PT)',
-    description: 'Modelo fiel ao PDF enviado: legenda colorida por região, cabeçalho bilíngue Ticuna/PT, separadores semanais e tarja lateral colorida.',
+    name: '2 · Cartão Largo Multi-Página (Ticuna / PT)',
+    description: 'Modelo cartão largo 270mm atualizado com quebra automática em múltiplas páginas, pílula de semana no topo, borda lateral e legenda colorida.',
   ),
   modernEditorial(
     id: 'modern_editorial',
-    name: '2 · Editorial Moderno Colorido',
+    name: '3 · Editorial Moderno Colorido',
     description: 'Cabeçalho azul/teal contemporâneo, cartões semanais com bordas suaves e leitura fluida no celular ou WhatsApp.',
   ),
   executiveCompactGrid(
     id: 'executive_compact',
-    name: '3 · Quadro Compacto (Mural)',
+    name: '4 · Quadro Compacto (Mural)',
     description: 'Grade densa e nítida projetada para imprimir todo o mês em poucas folhas para o quadro de anúncios.',
   ),
   weekendSplitCards(
     id: 'weekend_cards',
-    name: '4 · Blocos Semanais & Badges',
+    name: '5 · Blocos Semanais & Badges',
     description: 'Visual escaneável com badges de horário, destaques em pill para locais especiais e leitura rápida dos dirigentes.',
   ),
   highContrastOutdoor(
     id: 'high_contrast_outdoor',
-    name: '5 · Alto Contraste (Luz do Sol)',
+    name: '6 · Alto Contraste (Luz do Sol)',
     description: 'Tipografia robusta, contraste acentuado e marcadores espessos otimizados para uso externo no campo.',
   ),
   minimalistTypographic(
     id: 'minimalist_typographic',
-    name: '6 · Clássico Tipográfico Serifado',
+    name: '7 · Clássico Tipográfico Serifado',
     description: 'Composição institucional sóbria com tipografia serifada tradicional, linhas sutis e visual clássico de revista.',
   );
 
@@ -50,7 +55,7 @@ enum FieldSchedulePdfStyle {
     for (final s in values) {
       if (s.id == id) return s;
     }
-    return FieldSchedulePdfStyle.ticunaOfficial;
+    return FieldSchedulePdfStyle.ticunaOfficialA4;
   }
 }
 
@@ -347,7 +352,7 @@ class FieldScheduleDocument {
     required this.congregationSubtitle,
     required this.year,
     required this.month,
-    this.styleId = 'ticuna_official',
+    this.styleId = 'ticuna_official_a4',
     required this.regions,
     required this.entries,
     required this.weekHeaders,
@@ -378,7 +383,7 @@ class FieldScheduleDocument {
       congregationSubtitle: json['congregationSubtitle']?.toString() ?? '',
       year: (json['year'] as num?)?.toInt() ?? now.year,
       month: (json['month'] as num?)?.toInt() ?? now.month,
-      styleId: json['styleId']?.toString() ?? 'ticuna_official',
+      styleId: json['styleId']?.toString() ?? 'ticuna_official_a4',
       regions: ((json['regions'] as List?) ?? const [])
           .whereType<Map>()
           .map((e) => FieldRegionStyle.fromJson(Map<String, dynamic>.from(e)))

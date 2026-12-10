@@ -14,6 +14,7 @@ import '../hourglass/hourglass_sc_visit_models.dart';
 import '../ticuna/ticuna_unicode_helper.dart';
 import 'field_schedule_models.dart';
 import 'field_schedule_presets.dart';
+import 'field_schedule_template_models.dart';
 
 class FieldScheduleTemplateBundle {
   final List<FieldScheduleTemplateSlot> slots;
@@ -130,6 +131,7 @@ class FieldScheduleManager {
   static const String categoryWeeklyTemplate = 'official_field_schedule_tpl';
   static const String categoryTerritoryRegistry =
       'official_field_territory_reg';
+  static const String categoryCustomPdfTemplate = 'official_field_pdf_template';
 
   static const String _templateFixedId = 'official-field-schedule-template-v1';
   static const String _territoryFixedId =
@@ -398,7 +400,107 @@ class FieldScheduleManager {
     );
   }
 
-  Future<void> deleteSchedule(String id) async {
+  Future<void> deleteSchedule(String id) => _softDeleteKnowledgeNote(id);
+
+  // ===========================================================================
+  // MODELOS CUSTOMIZADOS DE PDF (IMPORTAÇÃO / EXPORTAÇÃO / EDIÇÃO VISUAL)
+  // ===========================================================================
+
+  Stream<List<FieldSchedulePdfTemplate>> watchCustomPdfTemplates() {
+    return (db.select(db.knowledgeNotes)
+          ..where(
+            (t) =>
+                t.category.equals(categoryCustomPdfTemplate) &
+                t.deletedAt.isNull(),
+          )
+          ..orderBy([
+            (t) => drift.OrderingTerm(
+              expression: t.updatedAt,
+              mode: drift.OrderingMode.desc,
+            ),
+          ]))
+        .watch()
+        .map((rows) {
+          final list = <FieldSchedulePdfTemplate>[];
+          for (final r in rows) {
+            final parsed = _parseCustomTemplateRow(r);
+            if (parsed != null) list.add(parsed);
+          }
+          return list;
+        });
+  }
+
+  Future<List<FieldSchedulePdfTemplate>> loadCustomPdfTemplates() async {
+    final rows =
+        await (db.select(db.knowledgeNotes)
+              ..where(
+                (t) =>
+                    t.category.equals(categoryCustomPdfTemplate) &
+                    t.deletedAt.isNull(),
+              )
+              ..orderBy([
+                (t) => drift.OrderingTerm(
+                  expression: t.updatedAt,
+                  mode: drift.OrderingMode.desc,
+                ),
+              ]))
+            .get();
+    final list = <FieldSchedulePdfTemplate>[];
+    for (final r in rows) {
+      final parsed = _parseCustomTemplateRow(r);
+      if (parsed != null) list.add(parsed);
+    }
+    return list;
+  }
+
+  FieldSchedulePdfTemplate? _parseCustomTemplateRow(KnowledgeNoteEntry row) {
+    try {
+      final decoded = jsonDecode(row.content);
+      if (decoded is Map) {
+        return FieldSchedulePdfTemplate.fromJson(
+          Map<String, dynamic>.from(decoded),
+        ).copyWith(id: row.id, isBuiltIn: false);
+      }
+    } catch (e, st) {
+      AppLogger.warning(
+        'Erro ao decodificar modelo customizado (${row.id})',
+        e,
+        st,
+      );
+    }
+    return null;
+  }
+
+  Future<FieldSchedulePdfTemplate> saveCustomPdfTemplate(
+    FieldSchedulePdfTemplate template,
+  ) async {
+    final builtInIds = FieldSchedulePdfStyle.values.map((s) => s.id).toSet();
+    final cleanId = template.id.trim();
+    final safeId = (cleanId.isEmpty || builtInIds.contains(cleanId))
+        ? 'custom_${_uuid.v4().substring(0, 8)}'
+        : cleanId;
+    final cleanName = template.name.trim().isEmpty
+        ? 'Modelo Customizado'
+        : template.name.trim();
+    final normalized = template.copyWith(
+      id: safeId,
+      name: cleanName,
+      isBuiltIn: false,
+    );
+    await _upsertNote(
+      id: normalized.id,
+      title: normalized.name,
+      content: normalized.toPrettyJson(),
+      category: categoryCustomPdfTemplate,
+      tags: '["official-field-pdf-template"]',
+    );
+    return normalized;
+  }
+
+  Future<void> deleteCustomPdfTemplate(String id) =>
+      _softDeleteKnowledgeNote(id);
+
+  Future<void> _softDeleteKnowledgeNote(String id) async {
     final existing = await (db.select(
       db.knowledgeNotes,
     )..where((t) => t.id.equals(id))).getSingleOrNull();
@@ -441,7 +543,7 @@ class FieldScheduleManager {
   Future<FieldScheduleDocument> generateMonthSchedule({
     required int year,
     required int month,
-    String styleId = 'ticuna_official',
+    String styleId = 'ticuna_official_a4',
     HourglassWorkspace? hourglassWorkspace,
     List<AppointmentEntry> agendaAppointments = const [],
     bool markHolidays = true,
