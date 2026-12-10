@@ -1,5 +1,7 @@
 import 'package:uuid/uuid.dart';
 
+import 'finance_category_catalog.dart';
+
 /// Utilitário de formatação monetária BRL (`R$ 1.250,00`) sem dependência externa.
 class FinanceFormatters {
   FinanceFormatters._();
@@ -39,6 +41,42 @@ class FinanceFormatters {
     if (dt == null) return iso;
     return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
   }
+
+  static const List<String> ptMonthsFull = [
+    'Janeiro',
+    'Fevereiro',
+    'Março',
+    'Abril',
+    'Maio',
+    'Junho',
+    'Julho',
+    'Agosto',
+    'Setembro',
+    'Outubro',
+    'Novembro',
+    'Dezembro',
+  ];
+
+  static const List<String> ptMonthsShort = [
+    'Jan',
+    'Fev',
+    'Mar',
+    'Abr',
+    'Mai',
+    'Jun',
+    'Jul',
+    'Ago',
+    'Set',
+    'Out',
+    'Nov',
+    'Dez',
+  ];
+
+  static String monthYearLabel(int year, int month) =>
+      '${ptMonthsFull[(month - 1).clamp(0, 11)]} $year';
+
+  static String monthYearShort(int year, int month) =>
+      '${ptMonthsShort[(month - 1).clamp(0, 11)]}/${year.toString().substring(2)}';
 }
 
 enum FinanceAccountType {
@@ -121,6 +159,10 @@ class FinanceAccount {
   final bool includeInTotal;
   final List<FinancePixKey> pixKeys;
   final String notes;
+  final String? brandId;
+  final String? iconKey;
+  final String? coverPresetId;
+  final String? imageBase64;
 
   const FinanceAccount({
     required this.id,
@@ -135,7 +177,20 @@ class FinanceAccount {
     this.includeInTotal = true,
     this.pixKeys = const [],
     this.notes = '',
+    this.brandId,
+    this.iconKey,
+    this.coverPresetId,
+    this.imageBase64,
   });
+
+  FinanceBrandMeta? get detectedBrand {
+    if (brandId != null && brandId!.isNotEmpty) {
+      for (final b in FinanceCategoryCatalog.knownBrands) {
+        if (b.id == brandId) return b;
+      }
+    }
+    return FinanceCategoryCatalog.detectBrand('$institution $name');
+  }
 
   factory FinanceAccount.fromJson(Map<String, dynamic> json) => FinanceAccount(
     id: json['id']?.toString() ?? const Uuid().v4(),
@@ -153,6 +208,10 @@ class FinanceAccount {
         .map((e) => FinancePixKey.fromJson(Map<String, dynamic>.from(e)))
         .toList(),
     notes: json['notes']?.toString() ?? '',
+    brandId: json['brandId']?.toString(),
+    iconKey: json['iconKey']?.toString(),
+    coverPresetId: json['coverPresetId']?.toString(),
+    imageBase64: json['imageBase64']?.toString(),
   );
 
   Map<String, dynamic> toJson() => {
@@ -168,6 +227,10 @@ class FinanceAccount {
     'includeInTotal': includeInTotal,
     'pixKeys': pixKeys.map((p) => p.toJson()).toList(),
     'notes': notes,
+    if (brandId != null) 'brandId': brandId,
+    if (iconKey != null) 'iconKey': iconKey,
+    if (coverPresetId != null) 'coverPresetId': coverPresetId,
+    if (imageBase64 != null) 'imageBase64': imageBase64,
   };
 
   FinanceAccount copyWith({
@@ -183,6 +246,10 @@ class FinanceAccount {
     bool? includeInTotal,
     List<FinancePixKey>? pixKeys,
     String? notes,
+    String? brandId,
+    String? iconKey,
+    String? coverPresetId,
+    String? imageBase64,
   }) => FinanceAccount(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -196,6 +263,10 @@ class FinanceAccount {
     includeInTotal: includeInTotal ?? this.includeInTotal,
     pixKeys: pixKeys ?? this.pixKeys,
     notes: notes ?? this.notes,
+    brandId: brandId ?? this.brandId,
+    iconKey: iconKey ?? this.iconKey,
+    coverPresetId: coverPresetId ?? this.coverPresetId,
+    imageBase64: imageBase64 ?? this.imageBase64,
   );
 }
 
@@ -209,6 +280,7 @@ class FinanceCreditCard {
   final int closingDay; // 1..31
   final int dueDay; // 1..31
   final String? linkedAccountId;
+  final bool autoPayFromLinkedAccount;
   final String colorHex;
   final String notes;
 
@@ -221,6 +293,7 @@ class FinanceCreditCard {
     this.closingDay = 5,
     this.dueDay = 12,
     this.linkedAccountId,
+    this.autoPayFromLinkedAccount = false,
     this.colorHex = '#7C3AED',
     this.notes = '',
   });
@@ -235,6 +308,7 @@ class FinanceCreditCard {
         closingDay: ((json['closingDay'] as num?)?.toInt() ?? 5).clamp(1, 31),
         dueDay: ((json['dueDay'] as num?)?.toInt() ?? 12).clamp(1, 31),
         linkedAccountId: json['linkedAccountId']?.toString(),
+        autoPayFromLinkedAccount: json['autoPayFromLinkedAccount'] == true,
         colorHex: json['colorHex']?.toString() ?? '#7C3AED',
         notes: json['notes']?.toString() ?? '',
       );
@@ -248,6 +322,8 @@ class FinanceCreditCard {
     'closingDay': closingDay,
     'dueDay': dueDay,
     if (linkedAccountId != null) 'linkedAccountId': linkedAccountId,
+    if (autoPayFromLinkedAccount)
+      'autoPayFromLinkedAccount': autoPayFromLinkedAccount,
     'colorHex': colorHex,
     'notes': notes,
   };
@@ -261,6 +337,7 @@ class FinanceCreditCard {
     int? closingDay,
     int? dueDay,
     String? linkedAccountId,
+    bool? autoPayFromLinkedAccount,
     String? colorHex,
     String? notes,
   }) => FinanceCreditCard(
@@ -272,6 +349,8 @@ class FinanceCreditCard {
     closingDay: closingDay ?? this.closingDay,
     dueDay: dueDay ?? this.dueDay,
     linkedAccountId: linkedAccountId ?? this.linkedAccountId,
+    autoPayFromLinkedAccount:
+        autoPayFromLinkedAccount ?? this.autoPayFromLinkedAccount,
     colorHex: colorHex ?? this.colorHex,
     notes: notes ?? this.notes,
   );
@@ -288,6 +367,9 @@ class FinancePiggyBank {
   final String? targetDateIso;
   final String colorHex;
   final String notes;
+  final String? iconKey;
+  final String? coverPresetId;
+  final String? imageBase64;
 
   const FinancePiggyBank({
     required this.id,
@@ -299,6 +381,9 @@ class FinancePiggyBank {
     this.targetDateIso,
     this.colorHex = '#0D9488',
     this.notes = '',
+    this.iconKey,
+    this.coverPresetId,
+    this.imageBase64,
   });
 
   double get progress =>
@@ -315,6 +400,9 @@ class FinancePiggyBank {
         targetDateIso: json['targetDateIso']?.toString(),
         colorHex: json['colorHex']?.toString() ?? '#0D9488',
         notes: json['notes']?.toString() ?? '',
+        iconKey: json['iconKey']?.toString(),
+        coverPresetId: json['coverPresetId']?.toString(),
+        imageBase64: json['imageBase64']?.toString(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -327,6 +415,9 @@ class FinancePiggyBank {
     if (targetDateIso != null) 'targetDateIso': targetDateIso,
     'colorHex': colorHex,
     'notes': notes,
+    if (iconKey != null) 'iconKey': iconKey,
+    if (coverPresetId != null) 'coverPresetId': coverPresetId,
+    if (imageBase64 != null) 'imageBase64': imageBase64,
   };
 
   FinancePiggyBank copyWith({
@@ -339,6 +430,9 @@ class FinancePiggyBank {
     String? targetDateIso,
     String? colorHex,
     String? notes,
+    String? iconKey,
+    String? coverPresetId,
+    String? imageBase64,
   }) => FinancePiggyBank(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -349,6 +443,9 @@ class FinancePiggyBank {
     targetDateIso: targetDateIso ?? this.targetDateIso,
     colorHex: colorHex ?? this.colorHex,
     notes: notes ?? this.notes,
+    iconKey: iconKey ?? this.iconKey,
+    coverPresetId: coverPresetId ?? this.coverPresetId,
+    imageBase64: imageBase64 ?? this.imageBase64,
   );
 }
 
@@ -467,6 +564,11 @@ class FinanceTransaction {
   final List<String> tags;
   final String notes;
   final List<FinanceReceiptRef> receipts;
+  final String? externalId;
+  final String paymentMethod;
+  final String? importSource;
+  final String? recurrenceGroupId;
+  final bool autoExecuteOnDueDate;
 
   const FinanceTransaction({
     required this.id,
@@ -488,6 +590,11 @@ class FinanceTransaction {
     this.tags = const [],
     this.notes = '',
     this.receipts = const [],
+    this.externalId,
+    this.paymentMethod = '',
+    this.importSource,
+    this.recurrenceGroupId,
+    this.autoExecuteOnDueDate = false,
   });
 
   DateTime? get parsedDate => DateTime.tryParse(dateIso);
@@ -538,6 +645,11 @@ class FinanceTransaction {
               (e) => FinanceReceiptRef.fromJson(Map<String, dynamic>.from(e)),
             )
             .toList(),
+        externalId: json['externalId']?.toString(),
+        paymentMethod: json['paymentMethod']?.toString() ?? '',
+        importSource: json['importSource']?.toString(),
+        recurrenceGroupId: json['recurrenceGroupId']?.toString(),
+        autoExecuteOnDueDate: json['autoExecuteOnDueDate'] == true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -561,6 +673,13 @@ class FinanceTransaction {
     'tags': tags,
     'notes': notes,
     'receipts': receipts.map((r) => r.toJson()).toList(),
+    if (externalId != null && externalId!.isNotEmpty) 'externalId': externalId,
+    if (paymentMethod.isNotEmpty) 'paymentMethod': paymentMethod,
+    if (importSource != null && importSource!.isNotEmpty)
+      'importSource': importSource,
+    if (recurrenceGroupId != null && recurrenceGroupId!.isNotEmpty)
+      'recurrenceGroupId': recurrenceGroupId,
+    if (autoExecuteOnDueDate) 'autoExecuteOnDueDate': autoExecuteOnDueDate,
   };
 
   FinanceTransaction copyWith({
@@ -583,6 +702,11 @@ class FinanceTransaction {
     List<String>? tags,
     String? notes,
     List<FinanceReceiptRef>? receipts,
+    String? externalId,
+    String? paymentMethod,
+    String? importSource,
+    String? recurrenceGroupId,
+    bool? autoExecuteOnDueDate,
   }) => FinanceTransaction(
     id: id ?? this.id,
     type: type ?? this.type,
@@ -603,6 +727,11 @@ class FinanceTransaction {
     tags: tags ?? this.tags,
     notes: notes ?? this.notes,
     receipts: receipts ?? this.receipts,
+    externalId: externalId ?? this.externalId,
+    paymentMethod: paymentMethod ?? this.paymentMethod,
+    importSource: importSource ?? this.importSource,
+    recurrenceGroupId: recurrenceGroupId ?? this.recurrenceGroupId,
+    autoExecuteOnDueDate: autoExecuteOnDueDate ?? this.autoExecuteOnDueDate,
   );
 }
 
@@ -670,12 +799,151 @@ class CashflowForecastResult {
   });
 }
 
+/// Ocorrência prevista virtualmente em um mês futuro oriunda de uma recorrência.
+class FinanceProjectedEntry {
+  final FinanceTransaction sourceTx;
+  final String effectiveDateIso;
+  final bool isCreditCardBill;
+
+  const FinanceProjectedEntry({
+    required this.sourceTx,
+    required this.effectiveDateIso,
+    this.isCreditCardBill = false,
+  });
+
+  FinanceTransaction toMaterializedTransaction({
+    required String newId,
+    FinanceTransactionStatus status = FinanceTransactionStatus.pending,
+  }) => sourceTx.copyWith(
+    id: newId,
+    dateIso: effectiveDateIso,
+    status: status,
+    recurrence: FinanceRecurrence.none,
+    recurrenceGroupId: sourceTx.recurrenceGroupId ?? sourceTx.id,
+  );
+}
+
+class FinanceCategoryTotal {
+  final String categoryName;
+  final FinanceCategoryMeta meta;
+  final int realizedCents;
+  final int pendingCents;
+  final int totalCents;
+  final int budgetCents;
+  final double sharePct;
+
+  const FinanceCategoryTotal({
+    required this.categoryName,
+    required this.meta,
+    required this.realizedCents,
+    required this.pendingCents,
+    required this.totalCents,
+    required this.budgetCents,
+    required this.sharePct,
+  });
+
+  bool get hasBudget => budgetCents > 0;
+  double get budgetUsageRatio =>
+      budgetCents <= 0 ? 0.0 : (totalCents / budgetCents).clamp(0.0, 2.0);
+  bool get isOverBudget => budgetCents > 0 && totalCents > budgetCents;
+}
+
+class FinanceCardMonthBill {
+  final FinanceCreditCard card;
+  final DateTime dueDate;
+  final int pendingCents;
+  final int paidCents;
+  final List<FinanceTransaction> items;
+
+  const FinanceCardMonthBill({
+    required this.card,
+    required this.dueDate,
+    required this.pendingCents,
+    required this.paidCents,
+    required this.items,
+  });
+
+  int get totalCents => pendingCents + paidCents;
+}
+
+/// Balancete contábil completo de um mês específico (passado, atual ou futuro até +12m),
+/// incluindo exatamente quanto sobrou do mês anterior (`openingBalanceCents`), entradas,
+/// gastos fixos/variáveis/cartão e sobra estimada para o mês seguinte (`closingBalanceCents`).
+class FinanceMonthBalanceSheet {
+  final int year;
+  final int month;
+  final String label;
+  final String shortLabel;
+  final bool isPastMonth;
+  final bool isCurrentMonth;
+  final bool isFutureMonth;
+
+  final int openingBalanceCents;
+  final int realizedIncomeCents;
+  final int expectedIncomeCents;
+  final int totalIncomeCents;
+
+  final int realizedExpenseCents;
+  final int pendingExpenseNonCardCents;
+  final int projectedRecurringExpenseCents;
+  final int creditCardBillsCents;
+  final int totalExpenseCents;
+
+  final int fixedExpenseCents;
+  final int variableExpenseCents;
+
+  final int netResultCents;
+  final int closingBalanceCents;
+  final double savingsRatePct;
+
+  final List<FinanceTransaction> monthTransactions;
+  final List<FinanceProjectedEntry> projectedEntries;
+  final List<FinanceCardMonthBill> cardBills;
+  final List<FinanceCategoryTotal> categoryBreakdown;
+  final List<FinanceCategoryTotal> incomeBreakdown;
+
+  const FinanceMonthBalanceSheet({
+    required this.year,
+    required this.month,
+    required this.label,
+    required this.shortLabel,
+    required this.isPastMonth,
+    required this.isCurrentMonth,
+    required this.isFutureMonth,
+    required this.openingBalanceCents,
+    required this.realizedIncomeCents,
+    required this.expectedIncomeCents,
+    required this.totalIncomeCents,
+    required this.realizedExpenseCents,
+    required this.pendingExpenseNonCardCents,
+    required this.projectedRecurringExpenseCents,
+    required this.creditCardBillsCents,
+    required this.totalExpenseCents,
+    required this.fixedExpenseCents,
+    required this.variableExpenseCents,
+    required this.netResultCents,
+    required this.closingBalanceCents,
+    required this.savingsRatePct,
+    required this.monthTransactions,
+    required this.projectedEntries,
+    required this.cardBills,
+    required this.categoryBreakdown,
+    required this.incomeBreakdown,
+  });
+
+  bool get isDeficitMonth => netResultCents < 0;
+  bool get endsNegative => closingBalanceCents < 0;
+  int get totalCardInvoicesCents =>
+      cardBills.fold<int>(0, (sum, b) => sum + b.totalCents);
+}
+
 class FinanceLedger {
   final List<FinanceAccount> accounts;
   final List<FinanceCreditCard> creditCards;
   final List<FinancePiggyBank> piggyBanks;
   final List<FinanceTransaction> transactions;
   final List<String> customCategories;
+  final List<FinanceCategoryMeta> categoryConfigs;
   final DateTime updatedAt;
 
   const FinanceLedger({
@@ -684,27 +952,40 @@ class FinanceLedger {
     this.piggyBanks = const [],
     this.transactions = const [],
     this.customCategories = const [],
+    this.categoryConfigs = const [],
     required this.updatedAt,
   });
 
   static const List<String> defaultCategories = [
-    'Salário / Renda',
-    'Serviços / Extras',
-    'Moradia / Energia / Água',
-    'Mercado / Alimentação',
+    'Mercado / Supermercado',
+    'Aluguel / Moradia',
+    'Energia / Luz',
+    'Água & Saneamento',
+    'Internet & Telefonia',
+    'Assinaturas & Streaming',
+    'Alimentação / Restaurantes',
     'Transporte / Combustível',
     'Saúde / Farmácia',
-    'Internet / Telefonia',
+    'Salário / Renda',
+    'Serviços / Extras',
     'Doações / Congregação',
     'Educação / Livros',
     'Viagens / Assembleias',
     'Cartão de Crédito',
-    'Lazer',
+    'Reserva / Cofrinho',
+    'Lazer & Compras',
+    'Taxas & Impostos',
     'Outros',
   ];
 
+  List<FinanceCategoryMeta> get effectiveCategories =>
+      FinanceCategoryCatalog.mergeCategories(categoryConfigs, customCategories);
+
+  FinanceCategoryMeta resolveCategoryMeta(String name) =>
+      FinanceCategoryCatalog.resolveCategoryMeta(name, effectiveCategories);
+
   List<String> get allCategories =>
-      {...defaultCategories, ...customCategories}.toList();
+      effectiveCategories.map((c) => c.name).toList();
 
   factory FinanceLedger.empty() => FinanceLedger(updatedAt: DateTime.now());
 
@@ -729,6 +1010,10 @@ class FinanceLedger {
         .map((e) => e.toString())
         .where((e) => e.trim().isNotEmpty)
         .toList(),
+    categoryConfigs: ((json['categoryConfigs'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => FinanceCategoryMeta.fromJson(Map<String, dynamic>.from(e)))
+        .toList(),
     updatedAt:
         DateTime.tryParse(json['updatedAt']?.toString() ?? '') ??
         DateTime.now(),
@@ -740,6 +1025,7 @@ class FinanceLedger {
     'piggyBanks': piggyBanks.map((p) => p.toJson()).toList(),
     'transactions': transactions.map((t) => t.toJson()).toList(),
     'customCategories': customCategories,
+    'categoryConfigs': categoryConfigs.map((c) => c.toJson()).toList(),
     'updatedAt': updatedAt.toIso8601String(),
   };
 
@@ -749,6 +1035,7 @@ class FinanceLedger {
     List<FinancePiggyBank>? piggyBanks,
     List<FinanceTransaction>? transactions,
     List<String>? customCategories,
+    List<FinanceCategoryMeta>? categoryConfigs,
     DateTime? updatedAt,
   }) => FinanceLedger(
     accounts: accounts ?? this.accounts,
@@ -756,6 +1043,7 @@ class FinanceLedger {
     piggyBanks: piggyBanks ?? this.piggyBanks,
     transactions: transactions ?? this.transactions,
     customCategories: customCategories ?? this.customCategories,
+    categoryConfigs: categoryConfigs ?? this.categoryConfigs,
     updatedAt: updatedAt ?? this.updatedAt,
   );
 
@@ -860,15 +1148,6 @@ class FinanceLedger {
       final maxD = DateTime(nm.year, nm.month + 1, 0).day;
       nextDue = DateTime(nm.year, nm.month, card.dueDay.clamp(1, maxD));
     }
-    final closingBoundary = DateTime(
-      nextDue.year,
-      nextDue.month,
-      card.closingDay.clamp(
-        1,
-        DateTime(nextDue.year, nextDue.month + 1, 0).day,
-      ),
-    );
-
     var currentCycle = 0;
     var futureCycles = 0;
     for (final t in transactions) {
@@ -879,7 +1158,8 @@ class FinanceLedger {
       }
       final dt = t.parsedDate;
       if (dt == null) continue;
-      if (!dt.isAfter(closingBoundary)) {
+      final due = cardDueDateForPurchase(card, dt);
+      if (!due.isAfter(nextDue)) {
         currentCycle += t.amountCents;
       } else {
         futureCycles += t.amountCents;
@@ -981,4 +1261,537 @@ class FinanceLedger {
       firstNegativeDate: firstNegative,
     );
   }
+
+  /// Determina a data exata de vencimento da fatura do cartão para uma compra na data [txDate].
+  static DateTime cardDueDateForPurchase(
+    FinanceCreditCard card,
+    DateTime txDate,
+  ) {
+    final maxInTxMonth = DateTime(txDate.year, txDate.month + 1, 0).day;
+    final closingInTxMonth = DateTime(
+      txDate.year,
+      txDate.month,
+      card.closingDay.clamp(1, maxInTxMonth),
+    );
+    var closingMonth = DateTime(txDate.year, txDate.month, 1);
+    if (txDate.isAfter(closingInTxMonth)) {
+      closingMonth = DateTime(txDate.year, txDate.month + 1, 1);
+    }
+    final dueMonth = card.dueDay >= card.closingDay
+        ? closingMonth
+        : DateTime(closingMonth.year, closingMonth.month + 1, 1);
+    final maxInDue = DateTime(dueMonth.year, dueMonth.month + 1, 0).day;
+    return DateTime(
+      dueMonth.year,
+      dueMonth.month,
+      card.dueDay.clamp(1, maxInDue),
+    );
+  }
+
+  /// Calcula o horizonte completo encadeado de [-monthsBack .. 0 .. +monthsForward] meses (padrão ±1 ano = 25 meses).
+  /// Garante fidelidade contábil onde o saldo final de cada mês é exatamente a sobra inicial do mês seguinte.
+  List<FinanceMonthBalanceSheet> buildTwelveMonthHorizon(
+    DateTime anchorNow, {
+    int monthsBack = 12,
+    int monthsForward = 12,
+  }) {
+    final anchorYM = DateTime(anchorNow.year, anchorNow.month, 1);
+    final m0Flow = _computeSingleMonthFlow(
+      anchorYM.year,
+      anchorYM.month,
+      anchorNow,
+    );
+
+    // O saldo atual em conta já contém entradas/saídas EFETIVADAS no mês corrente.
+    final m0Opening =
+        totalConsolidatedBalanceCents -
+        m0Flow.realizedIncomeCents +
+        m0Flow.realizedExpenseCents;
+    final m0Closing = m0Opening + m0Flow.netResultCents;
+    final m0Sheet = _finalizeMonthSheet(
+      m0Flow,
+      openingBalanceCents: m0Opening,
+      closingBalanceCents: m0Closing,
+      anchorYM: anchorYM,
+    );
+
+    // Meses anteriores (-1 .. -monthsBack): caminha de trás para frente a partir de m0Opening
+    final pastSheets = <FinanceMonthBalanceSheet>[];
+    var nextMonthOpening = m0Opening;
+    for (var i = 1; i <= monthsBack; i++) {
+      final ym = DateTime(anchorYM.year, anchorYM.month - i, 1);
+      final flow = _computeSingleMonthFlow(ym.year, ym.month, anchorNow);
+      final closing = nextMonthOpening;
+      // Para histórico consolidado já refletido no saldo atual, variação real = pagos no mês
+      final realizedDelta =
+          flow.realizedIncomeCents - flow.realizedExpenseCents;
+      final opening = closing - realizedDelta;
+      pastSheets.add(
+        _finalizeMonthSheet(
+          flow,
+          openingBalanceCents: opening,
+          closingBalanceCents: closing,
+          anchorYM: anchorYM,
+        ),
+      );
+      nextMonthOpening = opening;
+    }
+
+    // Meses futuros (+1 .. +monthsForward): encadeia para frente a partir de m0Closing
+    final futureSheets = <FinanceMonthBalanceSheet>[];
+    var prevClosing = m0Closing;
+    for (var i = 1; i <= monthsForward; i++) {
+      final ym = DateTime(anchorYM.year, anchorYM.month + i, 1);
+      final flow = _computeSingleMonthFlow(ym.year, ym.month, anchorNow);
+      final opening = prevClosing;
+      final closing = opening + flow.netResultCents;
+      futureSheets.add(
+        _finalizeMonthSheet(
+          flow,
+          openingBalanceCents: opening,
+          closingBalanceCents: closing,
+          anchorYM: anchorYM,
+        ),
+      );
+      prevClosing = closing;
+    }
+
+    return [...pastSheets.reversed, m0Sheet, ...futureSheets];
+  }
+
+  /// Retorna o Balancete completo do mês `(year, month)` conectado em cadeia com `anchorNow`.
+  FinanceMonthBalanceSheet buildMonthBalanceSheet(
+    int year,
+    int month, {
+    DateTime? anchorNow,
+  }) {
+    final anchor = anchorNow ?? DateTime.now();
+    final anchorYM = DateTime(anchor.year, anchor.month, 1);
+    final targetYM = DateTime(year, month, 1);
+    final monthDiff =
+        (targetYM.year - anchorYM.year) * 12 +
+        (targetYM.month - anchorYM.month);
+    final back = monthDiff < 0 ? (-monthDiff).clamp(12, 36) : 12;
+    final fwd = monthDiff > 0 ? monthDiff.clamp(12, 36) : 12;
+    final horizon = buildTwelveMonthHorizon(
+      anchor,
+      monthsBack: back,
+      monthsForward: fwd,
+    );
+    return horizon.firstWhere(
+      (s) => s.year == year && s.month == month,
+      orElse: () => horizon.first,
+    );
+  }
+
+  _RawMonthFlow _computeSingleMonthFlow(
+    int year,
+    int month,
+    DateTime anchorNow,
+  ) {
+    final anchorYM = DateTime(anchorNow.year, anchorNow.month, 1);
+    final targetYM = DateTime(year, month, 1);
+    final isPast = targetYM.isBefore(anchorYM);
+    final isCurrent =
+        targetYM.year == anchorYM.year && targetYM.month == anchorYM.month;
+    final isFuture = targetYM.isAfter(anchorYM);
+
+    final cardsById = {for (final c in creditCards) c.id: c};
+    final monthTxs = <FinanceTransaction>[];
+
+    var realizedIncome = 0;
+    var expectedIncome = 0;
+    var realizedExpense = 0;
+    var pendingExpenseNonCard = 0;
+
+    final catRealizedExp = <String, int>{};
+    final catPendingExp = <String, int>{};
+    final catRealizedInc = <String, int>{};
+    final catPendingInc = <String, int>{};
+
+    // Rastrear recorrências já materializadas fisicamente neste mês para não duplicar projeções
+    final coveredRecIds = <String>{};
+    final coveredRecNames = <String>{};
+    String recNameKey(FinanceTransaction t) =>
+        '${t.type.id}|${t.description.trim().toLowerCase()}|${resolveCategoryMeta(t.category).name.toLowerCase()}';
+
+    for (final t in transactions) {
+      final dt = t.parsedDate;
+      if (dt == null) continue;
+      if (dt.year == year && dt.month == month) {
+        monthTxs.add(t);
+        if (t.recurrence != FinanceRecurrence.none ||
+            t.recurrenceGroupId != null) {
+          coveredRecIds.add(t.id);
+          if (t.recurrenceGroupId != null && t.recurrenceGroupId!.isNotEmpty) {
+            coveredRecIds.add(t.recurrenceGroupId!);
+          }
+          coveredRecNames.add(recNameKey(t));
+        }
+
+        if (t.type == FinanceTransactionType.transfer) continue;
+
+        final resolvedCat = resolveCategoryMeta(t.category).name;
+
+        if (t.type == FinanceTransactionType.income) {
+          if (t.status == FinanceTransactionStatus.paid) {
+            realizedIncome += t.amountCents;
+            catRealizedInc[resolvedCat] =
+                (catRealizedInc[resolvedCat] ?? 0) + t.amountCents;
+          } else {
+            expectedIncome += t.amountCents;
+            catPendingInc[resolvedCat] =
+                (catPendingInc[resolvedCat] ?? 0) + t.amountCents;
+          }
+        } else if (t.type == FinanceTransactionType.expense) {
+          if (t.creditCardId != null) {
+            // Despesa no cartão é contabilizada via vencimento da fatura (abaixo), exceto já paga em dinheiro fora do payCreditCardCycle?
+            // Se marcada 'paid' sem transação de fatura separada no histórico, contabilizamos apenas em breakdown por categoria quando vencida no mês.
+            continue;
+          }
+          if (t.status == FinanceTransactionStatus.paid) {
+            realizedExpense += t.amountCents;
+            catRealizedExp[resolvedCat] =
+                (catRealizedExp[resolvedCat] ?? 0) + t.amountCents;
+          } else {
+            pendingExpenseNonCard += t.amountCents;
+            catPendingExp[resolvedCat] =
+                (catPendingExp[resolvedCat] ?? 0) + t.amountCents;
+          }
+        }
+      }
+    }
+
+    // Faturas / parcelas de cartão de crédito cuja data de vencimento cai neste mês (year, month)
+    final realCardItems = <String, List<FinanceTransaction>>{};
+    final realCardPending = <String, int>{};
+    final realCardPaid = <String, int>{};
+    var cardPendingBillsTotal = 0;
+    for (final card in creditCards) {
+      final items = <FinanceTransaction>[];
+      var pending = 0;
+      var paid = 0;
+      for (final t in transactions) {
+        if (t.creditCardId != card.id ||
+            t.type != FinanceTransactionType.expense) {
+          continue;
+        }
+        final dt = t.parsedDate;
+        if (dt == null) continue;
+        final due = cardDueDateForPurchase(card, dt);
+        if (due.year == year && due.month == month) {
+          items.add(t);
+          if (t.recurrence != FinanceRecurrence.none ||
+              t.recurrenceGroupId != null) {
+            coveredRecIds.add(t.id);
+            if (t.recurrenceGroupId != null &&
+                t.recurrenceGroupId!.isNotEmpty) {
+              coveredRecIds.add(t.recurrenceGroupId!);
+            }
+            coveredRecNames.add(recNameKey(t));
+          }
+          final resolvedCat = resolveCategoryMeta(t.category).name;
+          if (t.status == FinanceTransactionStatus.pending) {
+            pending += t.amountCents;
+            catPendingExp[resolvedCat] =
+                (catPendingExp[resolvedCat] ?? 0) + t.amountCents;
+          } else {
+            paid += t.amountCents;
+            // Se ainda não houve lançamento de "Pagamento Fatura" consolidado no mesmo mês, somamos apenas informativo no extrato do cartão
+          }
+        }
+      }
+      realCardItems[card.id] = items;
+      realCardPending[card.id] = pending;
+      realCardPaid[card.id] = paid;
+      cardPendingBillsTotal += pending;
+    }
+
+    // Projeções recorrentes virtuais (para mês atual datas restantes ou meses futuros)
+    final projectedEntries = <FinanceProjectedEntry>[];
+    final projectedCardItems = <String, List<FinanceTransaction>>{};
+    final projectedCardPending = <String, int>{};
+    var projectedRecExpense = 0;
+    var projectedRecIncome = 0;
+    if (!isPast) {
+      final maxDayInMonth = DateTime(year, month + 1, 0).day;
+      final addedIds = <String>{...coveredRecIds};
+      final addedNames = <String>{...coveredRecNames};
+
+      for (final t in transactions) {
+        if (t.recurrence == FinanceRecurrence.none ||
+            t.type == FinanceTransactionType.transfer) {
+          continue;
+        }
+        final origin = t.parsedDate;
+        if (origin == null) continue;
+        final originYM = DateTime(origin.year, origin.month, 1);
+        if (originYM.isAfter(targetYM)) continue;
+        if (origin.year == year && origin.month == month) continue;
+
+        final nameKey = recNameKey(t);
+        if (addedIds.contains(t.id) ||
+            (t.recurrenceGroupId != null &&
+                addedIds.contains(t.recurrenceGroupId)) ||
+            addedNames.contains(nameKey)) {
+          continue;
+        }
+
+        bool appliesToMonth = false;
+        var occurrencesInMonth = 1;
+        if (t.recurrence == FinanceRecurrence.monthly) {
+          appliesToMonth = true;
+        } else if (t.recurrence == FinanceRecurrence.yearly) {
+          appliesToMonth = origin.month == month;
+        } else if (t.recurrence == FinanceRecurrence.weekly) {
+          appliesToMonth = true;
+          occurrencesInMonth = 4;
+        }
+        if (!appliesToMonth) continue;
+
+        final targetDay = origin.day.clamp(1, maxDayInMonth);
+        final effDate = DateTime(year, month, targetDay);
+        if (isCurrent &&
+            effDate.isBefore(
+              DateTime(anchorNow.year, anchorNow.month, anchorNow.day),
+            )) {
+          continue;
+        }
+        addedIds.add(t.id);
+        if (t.recurrenceGroupId != null && t.recurrenceGroupId!.isNotEmpty) {
+          addedIds.add(t.recurrenceGroupId!);
+        }
+        addedNames.add(nameKey);
+
+        final amt = t.amountCents * occurrencesInMonth;
+        final iso =
+            '${effDate.year}-${effDate.month.toString().padLeft(2, '0')}-${effDate.day.toString().padLeft(2, '0')}';
+        final effTx = t.copyWith(amountCents: amt, dateIso: iso);
+        projectedEntries.add(
+          FinanceProjectedEntry(sourceTx: effTx, effectiveDateIso: iso),
+        );
+
+        final resolvedCat = resolveCategoryMeta(t.category).name;
+        if (t.type == FinanceTransactionType.income) {
+          projectedRecIncome += amt;
+          catPendingInc[resolvedCat] = (catPendingInc[resolvedCat] ?? 0) + amt;
+        } else {
+          // Se for recorrente de cartão de crédito, soma no mês selecionado e exibe na fatura do cartão
+          if (t.creditCardId != null && cardsById.containsKey(t.creditCardId)) {
+            cardPendingBillsTotal += amt;
+            (projectedCardItems[t.creditCardId!] ??= <FinanceTransaction>[])
+                .add(effTx);
+            projectedCardPending[t.creditCardId!] =
+                (projectedCardPending[t.creditCardId!] ?? 0) + amt;
+          } else {
+            projectedRecExpense += amt;
+          }
+          catPendingExp[resolvedCat] = (catPendingExp[resolvedCat] ?? 0) + amt;
+        }
+      }
+    }
+
+    final cardBills = <FinanceCardMonthBill>[];
+    for (final card in creditCards) {
+      final items = <FinanceTransaction>[
+        ...(realCardItems[card.id] ?? const []),
+        ...(projectedCardItems[card.id] ?? const []),
+      ];
+      if (items.isEmpty) continue;
+      final maxDay = DateTime(year, month + 1, 0).day;
+      final dueDt = DateTime(year, month, card.dueDay.clamp(1, maxDay));
+      cardBills.add(
+        FinanceCardMonthBill(
+          card: card,
+          dueDate: dueDt,
+          pendingCents:
+              (realCardPending[card.id] ?? 0) +
+              (projectedCardPending[card.id] ?? 0),
+          paidCents: realCardPaid[card.id] ?? 0,
+          items: items,
+        ),
+      );
+    }
+
+    // Total de entradas & saídas considerado para fluxo do mês
+    final totalIncome =
+        realizedIncome + (isPast ? 0 : (expectedIncome + projectedRecIncome));
+    final totalExpense =
+        realizedExpense +
+        (isPast
+            ? 0
+            : (pendingExpenseNonCard +
+                  projectedRecExpense +
+                  cardPendingBillsTotal));
+
+    // Separação Custos Fixos / Essenciais vs Variáveis
+    var fixedExpense = 0;
+    var variableExpense = 0;
+    final allExpCats = {...catRealizedExp.keys, ...catPendingExp.keys};
+    final expTotals = <FinanceCategoryTotal>[];
+    for (final catName in allExpCats) {
+      final meta = resolveCategoryMeta(catName);
+      final r = catRealizedExp[catName] ?? 0;
+      final p = isPast ? 0 : (catPendingExp[catName] ?? 0);
+      final sum = r + p;
+      if (sum <= 0) continue;
+      if (meta.isEssential) {
+        fixedExpense += sum;
+      } else {
+        variableExpense += sum;
+      }
+      expTotals.add(
+        FinanceCategoryTotal(
+          categoryName: catName,
+          meta: meta,
+          realizedCents: r,
+          pendingCents: p,
+          totalCents: sum,
+          budgetCents: meta.monthlyBudgetCents,
+          sharePct: totalExpense <= 0 ? 0.0 : (sum / totalExpense) * 100.0,
+        ),
+      );
+    }
+    expTotals.sort((a, b) => b.totalCents.compareTo(a.totalCents));
+
+    final allIncCats = {...catRealizedInc.keys, ...catPendingInc.keys};
+    final incTotals = <FinanceCategoryTotal>[];
+    for (final catName in allIncCats) {
+      final meta = resolveCategoryMeta(catName);
+      final r = catRealizedInc[catName] ?? 0;
+      final p = isPast ? 0 : (catPendingInc[catName] ?? 0);
+      final sum = r + p;
+      if (sum <= 0) continue;
+      incTotals.add(
+        FinanceCategoryTotal(
+          categoryName: catName,
+          meta: meta,
+          realizedCents: r,
+          pendingCents: p,
+          totalCents: sum,
+          budgetCents: 0,
+          sharePct: totalIncome <= 0 ? 0.0 : (sum / totalIncome) * 100.0,
+        ),
+      );
+    }
+    incTotals.sort((a, b) => b.totalCents.compareTo(a.totalCents));
+
+    monthTxs.sort((a, b) => b.dateIso.compareTo(a.dateIso));
+    projectedEntries.sort(
+      (a, b) => a.effectiveDateIso.compareTo(b.effectiveDateIso),
+    );
+
+    return _RawMonthFlow(
+      year: year,
+      month: month,
+      isPastMonth: isPast,
+      isCurrentMonth: isCurrent,
+      isFutureMonth: isFuture,
+      realizedIncomeCents: realizedIncome,
+      expectedIncomeCents: isPast ? 0 : (expectedIncome + projectedRecIncome),
+      totalIncomeCents: totalIncome,
+      realizedExpenseCents: realizedExpense,
+      pendingExpenseNonCardCents: isPast ? 0 : pendingExpenseNonCard,
+      projectedRecurringExpenseCents: isPast ? 0 : projectedRecExpense,
+      creditCardBillsCents: isPast ? 0 : cardPendingBillsTotal,
+      totalExpenseCents: totalExpense,
+      fixedExpenseCents: fixedExpense,
+      variableExpenseCents: variableExpense,
+      monthTransactions: monthTxs,
+      projectedEntries: projectedEntries,
+      cardBills: cardBills,
+      categoryBreakdown: expTotals,
+      incomeBreakdown: incTotals,
+    );
+  }
+
+  FinanceMonthBalanceSheet _finalizeMonthSheet(
+    _RawMonthFlow flow, {
+    required int openingBalanceCents,
+    required int closingBalanceCents,
+    required DateTime anchorYM,
+  }) {
+    final savingsPct = flow.totalIncomeCents <= 0
+        ? 0.0
+        : ((flow.netResultCents / flow.totalIncomeCents) * 100.0).clamp(
+            -999.0,
+            100.0,
+          );
+    return FinanceMonthBalanceSheet(
+      year: flow.year,
+      month: flow.month,
+      label: FinanceFormatters.monthYearLabel(flow.year, flow.month),
+      shortLabel: FinanceFormatters.monthYearShort(flow.year, flow.month),
+      isPastMonth: flow.isPastMonth,
+      isCurrentMonth: flow.isCurrentMonth,
+      isFutureMonth: flow.isFutureMonth,
+      openingBalanceCents: openingBalanceCents,
+      realizedIncomeCents: flow.realizedIncomeCents,
+      expectedIncomeCents: flow.expectedIncomeCents,
+      totalIncomeCents: flow.totalIncomeCents,
+      realizedExpenseCents: flow.realizedExpenseCents,
+      pendingExpenseNonCardCents: flow.pendingExpenseNonCardCents,
+      projectedRecurringExpenseCents: flow.projectedRecurringExpenseCents,
+      creditCardBillsCents: flow.creditCardBillsCents,
+      totalExpenseCents: flow.totalExpenseCents,
+      fixedExpenseCents: flow.fixedExpenseCents,
+      variableExpenseCents: flow.variableExpenseCents,
+      netResultCents: flow.netResultCents,
+      closingBalanceCents: closingBalanceCents,
+      savingsRatePct: savingsPct,
+      monthTransactions: flow.monthTransactions,
+      projectedEntries: flow.projectedEntries,
+      cardBills: flow.cardBills,
+      categoryBreakdown: flow.categoryBreakdown,
+      incomeBreakdown: flow.incomeBreakdown,
+    );
+  }
+}
+
+class _RawMonthFlow {
+  final int year;
+  final int month;
+  final bool isPastMonth;
+  final bool isCurrentMonth;
+  final bool isFutureMonth;
+  final int realizedIncomeCents;
+  final int expectedIncomeCents;
+  final int totalIncomeCents;
+  final int realizedExpenseCents;
+  final int pendingExpenseNonCardCents;
+  final int projectedRecurringExpenseCents;
+  final int creditCardBillsCents;
+  final int totalExpenseCents;
+  final int fixedExpenseCents;
+  final int variableExpenseCents;
+  final List<FinanceTransaction> monthTransactions;
+  final List<FinanceProjectedEntry> projectedEntries;
+  final List<FinanceCardMonthBill> cardBills;
+  final List<FinanceCategoryTotal> categoryBreakdown;
+  final List<FinanceCategoryTotal> incomeBreakdown;
+
+  int get netResultCents => totalIncomeCents - totalExpenseCents;
+
+  const _RawMonthFlow({
+    required this.year,
+    required this.month,
+    required this.isPastMonth,
+    required this.isCurrentMonth,
+    required this.isFutureMonth,
+    required this.realizedIncomeCents,
+    required this.expectedIncomeCents,
+    required this.totalIncomeCents,
+    required this.realizedExpenseCents,
+    required this.pendingExpenseNonCardCents,
+    required this.projectedRecurringExpenseCents,
+    required this.creditCardBillsCents,
+    required this.totalExpenseCents,
+    required this.fixedExpenseCents,
+    required this.variableExpenseCents,
+    required this.monthTransactions,
+    required this.projectedEntries,
+    required this.cardBills,
+    required this.categoryBreakdown,
+    required this.incomeBreakdown,
+  });
 }

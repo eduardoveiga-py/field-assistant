@@ -1,16 +1,22 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ministerio_pessoal/core/biometric_auth_service.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
+import 'package:ministerio_pessoal/finance/finance_category_catalog.dart';
 import 'package:ministerio_pessoal/finance/finance_models.dart';
 import 'package:ministerio_pessoal/finance/finance_pdf_service.dart';
 import 'package:ministerio_pessoal/finance/finance_repository.dart';
+import 'package:ministerio_pessoal/finance/finance_statement_importer.dart';
 import 'package:ministerio_pessoal/sync/synced_kv_bridge.dart';
 import 'package:ministerio_pessoal/ui/providers.dart';
 import 'package:ministerio_pessoal/ui/screens/finance_screen.dart';
@@ -219,6 +225,770 @@ void main() {
         await tester.tap(find.byKey(const Key('btn_lock_finance')));
         await tester.pumpAndSettle();
         expect(find.text('Área Financeira Protegida'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
+
+    test('Horizonte ±12 meses com carryover encadeado, recorrências, cartões, categorias/orçamento e Balancete PDF', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = FinanceRepository(db: db);
+
+      await repo.upsertAccount(
+        const FinanceAccount(
+          id: 'acc-mp',
+          name: 'Mercado Pago Principal',
+          institution: 'Mercado Pago',
+          balanceCents: 150000, // R$ 1.500,00 em Dez/2026
+        ),
+      );
+      await repo.upsertCreditCard(
+        const FinanceCreditCard(
+          id: 'card-mp',
+          name: 'Cartão MP',
+          limitCents: 400000,
+          closingDay: 10,
+          dueDay: 17,
+          linkedAccountId: 'acc-mp',
+        ),
+      );
+
+      // Salário recorrente em Dezembro/2026 -> deve projetar para Jan/2027 .. Dez/2027
+      await repo.recordTransaction(
+        const FinanceTransaction(
+          id: 'tx-sal-dec',
+          type: FinanceTransactionType.income,
+          amountCents: 400000, // R$ 4.000,00
+          description: 'Salário Mensal',
+          category: 'Salário / Renda',
+          accountId: 'acc-mp',
+          dateIso: '2026-12-05',
+          status: FinanceTransactionStatus.paid,
+          recurrence: FinanceRecurrence.monthly,
+        ),
+      );
+      // Aluguel mensal recorrente dia 10
+      await repo.recordTransaction(
+        const FinanceTransaction(
+          id: 'tx-rent-dec',
+          type: FinanceTransactionType.expense,
+          amountCents: 120000, // R$ 1.200,00
+          description: 'Aluguel Casa',
+          category: 'Aluguel / Moradia',
+          accountId: 'acc-mp',
+          dateIso: '2026-12-10',
+          status: FinanceTransactionStatus.paid,
+          recurrence: FinanceRecurrence.monthly,
+        ),
+      );
+      // Compra no cartão dia 15/12 (após fechamento dia 10) -> vence em Jan/2027!
+      await repo.recordTransaction(
+        const FinanceTransaction(
+          id: 'tx-card-dec15',
+          type: FinanceTransactionType.expense,
+          amountCents: 35000, // R$ 350,00
+          description: 'Supermercado Atacadão',
+          category: 'Mercado / Supermercado',
+          creditCardId: 'card-mp',
+          dateIso: '2026-12-15',
+          status: FinanceTransactionStatus.pending,
+        ),
+      );
+      // Compra em Janeiro já agendada (Energia / Luz)
+      await repo.recordTransaction(
+        const FinanceTransaction(
+          id: 'tx-luz-jan',
+          type: FinanceTransactionType.expense,
+          amountCents: 25000, // R$ 250,00
+          description: 'Conta de Luz Equatorial',
+          category: 'Energia / Luz',
+          accountId: 'acc-mp',
+          dateIso: '2027-01-12',
+          status: FinanceTransactionStatus.pending,
+        ),
+      );
+
+      // Teto de orçamento R$ 300 em Mercado para validar alerta
+      await repo.upsertCategoryConfig(
+        FinanceCategoryCatalog.builtInCategories.first.copyWith(
+          monthlyBudgetCents: 30000,
+        ),
+      );
+
+      var ledger = await repo.loadLedger();
+      final anchor = DateTime(2026, 12, 10);
+      final horizon = ledger.buildTwelveMonthHorizon(
+        anchor,
+        monthsBack: 12,
+        monthsForward: 12,
+      );
+      expect(horizon.length, 25);
+      expect('${horizon.first.year}-${horizon.first.month}', '2025-12');
+      expect('${horizon.last.year}-${horizon.last.month}', '2027-12');
+
+      final dec26 = horizon.firstWhere((m) => m.year == 2026 && m.month == 12);
+      final jan27 = horizon.firstWhere((m) => m.year == 2027 && m.month == 1);
+      final feb27 = horizon.firstWhere((m) => m.year == 2027 && m.month == 2);
+
+      // Sobra inicial de Janeiro = Sobra final de Dezembro (carryover exato!)
+      expect(jan27.openingBalanceCents, equals(dec26.closingBalanceCents));
+      expect(feb27.openingBalanceCents, equals(jan27.closingBalanceCents));
+
+      // Janeiro inclui salário projetado (+400.000), aluguel projetado (-120.000), luz agendada (-25.000) e fatura cartão de 15/12 (-35.000)!
+      expect(jan27.totalIncomeCents, 400000);
+      expect(jan27.creditCardBillsCents, 35000);
+      expect(jan27.totalExpenseCents, 120000 + 25000 + 35000);
+      expect(jan27.netResultCents, 400000 - 180000);
+
+      // Categoria Mercado (350,00) excedeu teto (300,00)
+      final mercadoCat = jan27.categoryBreakdown.firstWhere(
+        (c) => c.categoryName == 'Mercado / Supermercado',
+      );
+      expect(mercadoCat.isOverBudget, isTrue);
+
+      // Efetivar projeção de Aluguel em Janeiro não duplica despesa em Janeiro!
+      final rentProj = jan27.projectedEntries.firstWhere(
+        (p) => p.sourceTx.description == 'Aluguel Casa',
+      );
+      ledger = await repo.materializeProjectedTransaction(rentProj);
+      final jan27After = ledger.buildMonthBalanceSheet(
+        2027,
+        1,
+        anchorNow: anchor,
+      );
+      expect(jan27After.totalExpenseCents, equals(jan27.totalExpenseCents));
+      final horizonAfter = ledger.buildTwelveMonthHorizon(anchor);
+
+      // PDF Balancete completo
+      final pdfBytes = await FinancePdfService.generateMonthlyReportPdf(
+        ledger: ledger,
+        filteredTransactions: jan27After.monthTransactions,
+        periodLabel: jan27After.label,
+        referenceDate: DateTime(2027, 1, 1),
+        monthSheet: jan27After,
+        horizon: horizonAfter,
+      );
+      expect(utf8.decode(pdfBytes.take(5).toList()), '%PDF-');
+      final scratch = Directory(
+        'C:/Users/vanes/.gemini/antigravity/brain/0398e017-87d5-453f-9162-2d292c52f86e/scratch',
+      );
+      if (!scratch.existsSync()) scratch.createSync(recursive: true);
+      File('${scratch.path}/verify_finance_balancete_sample.pdf')
+          .writeAsBytesSync(pdfBytes);
+    });
+
+    test('Importador Mercado Pago (CSV, XLSX, OFX, PDF texto) extrai campos ricos, deduplica e concilia saldo', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = FinanceRepository(db: db);
+
+      await repo.upsertAccount(
+        const FinanceAccount(
+          id: 'acc-mp',
+          name: 'Mercado Pago',
+          institution: 'Mercado Pago',
+          balanceCents: 100000,
+        ),
+      );
+      var ledger = await repo.loadLedger();
+
+      // 1. Mercado Pago CSV (padrão RELEASE_DATE;TRANSACTION_TYPE;REFERENCE_ID...)
+      const mpCsv = '''
+RELEASE_DATE;TRANSACTION_TYPE;REFERENCE_ID;TRANSACTION_NET_AMOUNT;PARTIAL_BALANCE;DESCRIPTION
+2026-12-02T10:15:00-03:00;Transferencia Pix enviada;9988776655;-150,50;2349,50;Pix enviado para Supermercado Atacadao
+2026-12-04T14:20:00-03:00;Pagamento de conta;9988776656;-120,00;2229,50;Energia Equatorial Luz Dezembro
+2026-12-05T08:00:00-03:00;Pix recebido;9988776657;3500,00;5729,50;Salario Mensal Empresa
+2026-12-06T19:00:00-03:00;Pagamento assinatura;9988776658;-55,90;5673,60;Netflix Assinatura Mensal
+2026-12-08T09:10:00-03:00;Pagamento de conta;9988776659;-99,90;5573,70;Claro Fibra Internet
+''';
+      final csvSummary = FinanceStatementImporter.parseBytes(
+        bytes: Uint8List.fromList(utf8.encode(mpCsv)),
+        fileName: 'extrato_mercado_pago_dez.csv',
+        existingLedger: ledger,
+      );
+      expect(csvSummary.detectedFormat, 'mercado_pago_csv');
+      expect(csvSummary.rows.length, 5);
+      expect(csvSummary.detectedEndingBalanceCents, 557370);
+      expect(csvSummary.totalInflowCents, 350000);
+      expect(
+        csvSummary.rows
+            .firstWhere((r) => r.externalId == '9988776655')
+            .suggestedCategory,
+        'Mercado / Supermercado',
+      );
+      expect(
+        csvSummary.rows
+            .firstWhere((r) => r.externalId == '9988776656')
+            .suggestedCategory,
+        'Energia / Luz',
+      );
+      expect(
+        csvSummary.rows
+            .firstWhere((r) => r.externalId == '9988776658')
+            .suggestedCategory,
+        'Assinaturas & Streaming',
+      );
+      expect(
+        csvSummary.rows
+            .firstWhere((r) => r.externalId == '9988776659')
+            .suggestedCategory,
+        'Internet & Telefonia',
+      );
+
+      // Importa e concilia saldo
+      ledger = await repo.importStatementRows(
+        rows: csvSummary.rows,
+        accountId: 'acc-mp',
+        importSource: csvSummary.detectedFormat,
+        reconcileEndingBalanceCents: csvSummary.detectedEndingBalanceCents,
+      );
+      expect(ledger.accounts.first.balanceCents, 557370);
+      expect(ledger.transactions.length, 5);
+
+      // Reimportar o mesmo CSV deve marcar 100% como duplicado!
+      final dupCheck = FinanceStatementImporter.parseBytes(
+        bytes: Uint8List.fromList(utf8.encode(mpCsv)),
+        fileName: 'extrato_mercado_pago_dez.csv',
+        existingLedger: ledger,
+      );
+      expect(dupCheck.duplicateCount, 5);
+      expect(dupCheck.selectedCount, 0);
+
+      // 2. Planilha XLSX real gerada em memória (simulando cabeçalho deslocado do Mercado Pago)
+      final arch = Archive()
+        ..addFile(
+          ArchiveFile.string(
+            'xl/sharedStrings.xml',
+            '''<?xml version="1.0" encoding="UTF-8"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <si><t>Relatório Mercado Pago</t></si>
+  <si><t>Data</t></si>
+  <si><t>Descrição</t></si>
+  <si><t>ID da operação</t></si>
+  <si><t>Valor líquido</t></si>
+  <si><t>Saldo parcial</t></si>
+  <si><t>10/12/2026</t></si>
+  <si><t>Vivo Fibra Internet Residencial</t></si>
+  <si><t>7766554433</t></si>
+  <si><t>-119,90</t></si>
+  <si><t>5453,80</t></si>
+</sst>''',
+          ),
+        )
+        ..addFile(
+          ArchiveFile.string(
+            'xl/worksheets/sheet1.xml',
+            '''<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="s"><v>0</v></c></row>
+    <row r="3">
+      <c r="A3" t="s"><v>1</v></c>
+      <c r="B3" t="s"><v>2</v></c>
+      <c r="C3" t="s"><v>3</v></c>
+      <c r="D3" t="s"><v>4</v></c>
+      <c r="E3" t="s"><v>5</v></c>
+    </row>
+    <row r="4">
+      <c r="A4" t="s"><v>6</v></c>
+      <c r="B4" t="s"><v>7</v></c>
+      <c r="C4" t="s"><v>8</v></c>
+      <c r="D4" t="s"><v>9</v></c>
+      <c r="E4" t="s"><v>10</v></c>
+    </row>
+  </sheetData>
+</worksheet>''',
+          ),
+        );
+      final xlsxBytes = Uint8List.fromList(ZipEncoder().encode(arch));
+      final xlsxSummary = FinanceStatementImporter.parseBytes(
+        bytes: xlsxBytes,
+        fileName: 'movimentacoes_mercadopago.xlsx',
+        existingLedger: ledger,
+      );
+      expect(xlsxSummary.detectedFormat, 'mercado_pago_xlsx');
+      expect(xlsxSummary.rows.length, 1);
+      expect(xlsxSummary.rows.first.externalId, '7766554433');
+      expect(xlsxSummary.rows.first.suggestedCategory, 'Internet & Telefonia');
+      expect(xlsxSummary.detectedEndingBalanceCents, 545380);
+
+      // 3. OFX SGML padrão brasileiro
+      const ofxSample = '''
+OFXHEADER:100
+<OFX>
+<BANKMSGSRSV1><STMTTRNRS><STMTRS>
+<BANKACCTFROM><BANKID>0323<ACCTID>123456</BANKACCTFROM>
+<BANKTRANLIST>
+<STMTTRN>
+<TRNTYPE>DEBIT
+<DTPOSTED>20261211120000[-3:BRT]
+<TRNAMT>-89.90
+<FITID>FIT-901
+<MEMO>Spotify Premium Assinatura
+</BANKTRANLIST>
+<LEDGERBAL><BALAMT>5363.90</LEDGERBAL>
+</STMTRS></STMTTRNRS></BANKMSGSRSV1>
+</OFX>''';
+      final ofxSummary = FinanceStatementImporter.parseText(
+        rawText: ofxSample,
+        fileName: 'banco.ofx',
+        existingLedger: ledger,
+      );
+      expect(ofxSummary.detectedFormat, 'ofx');
+      expect(ofxSummary.rows.length, 1);
+      expect(ofxSummary.rows.first.amountCents, 8990);
+      expect(
+        ofxSummary.rows.first.suggestedCategory,
+        'Assinaturas & Streaming',
+      );
+
+      // 4. Texto estilo PDF do Mercado Pago
+      const mpFreeText = '''
+12/12/2026 Transferencia Pix enviada Supermercado Mateus 8877665544 -R\$ 210,45 R\$ 5.153,45
+''';
+      final txtSummary = FinanceStatementImporter.parseText(
+        rawText: mpFreeText,
+        fileName: 'extrato_pdf.txt',
+        existingLedger: ledger,
+      );
+      expect(txtSummary.rows.length, 1);
+      expect(txtSummary.rows.first.externalId, '8877665544');
+      expect(txtSummary.rows.first.suggestedCategory, 'Mercado / Supermercado');
+      expect(txtSummary.detectedEndingBalanceCents, 515345);
+    });
+
+    testWidgets(
+      'FinanceScreen navega entre meses (±1 ano), exibe gráficos fl_chart e abre importador Mercado Pago',
+      (tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = FinanceRepository(db: db);
+        await repo.upsertAccount(
+          const FinanceAccount(
+            id: 'acc-1',
+            name: 'Mercado Pago',
+            institution: 'Mercado Pago',
+            balanceCents: 250000,
+          ),
+        );
+        await repo.recordTransaction(
+          FinanceTransaction(
+            id: 'tx-ui-1',
+            type: FinanceTransactionType.expense,
+            amountCents: 45000,
+            description: 'Supermercado Dezembro',
+            category: 'Mercado / Supermercado',
+            accountId: 'acc-1',
+            dateIso:
+                '${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')}-05',
+            status: FinanceTransactionStatus.paid,
+          ),
+        );
+
+        final fakeAuth = _FakeBiometricAuthService(
+          unlocked: true,
+          allowAuthenticate: true,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              biometricAuthServiceProvider.overrideWithValue(fakeAuth),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: [Locale('pt', 'BR')],
+              home: FinanceScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Navega para próximo mês usando botão '>'
+        await tester.tap(find.byKey(const Key('btn_finance_next_month')));
+        await tester.pumpAndSettle();
+        expect(find.text('Planejamento'), findsOneWidget);
+
+        // Abre aba Balancete & Gráficos e confirma fl_chart PieChart/BarChart
+        await tester.tap(find.text('Balancete & Gráficos'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Balancete Contábil'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.byType(BarChart),
+          250,
+          scrollable: find
+              .descendant(
+                of: find.byType(ListView),
+                matching: find.byType(Scrollable),
+              )
+              .last,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(BarChart), findsOneWidget);
+
+        // Abre Importador Mercado Pago e testa colar extrato
+        await tester.tap(find.byKey(const Key('btn_appbar_import_statement')));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Importar Extrato (Mercado Pago'),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('btn_toggle_paste_statement')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('field_paste_statement_text')),
+          'RELEASE_DATE;TRANSACTION_TYPE;REFERENCE_ID;TRANSACTION_NET_AMOUNT;PARTIAL_BALANCE;DESCRIPTION\n2027-01-03;Pix enviado;555444333;-80,00;2420,00;Mercado Central',
+        );
+        await tester.tap(find.byKey(const Key('btn_analyze_pasted_statement')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Importar 1 lançamento(s)'), findsOneWidget);
+
+        await tester.tap(find.text('Cancelar'));
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
+
+    testWidgets(
+      'Permite criar despesa no cartão (inclusive cadastrando cartão inline) e exibe total da fatura no final do mês',
+      (tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = FinanceRepository(db: db);
+        await repo.upsertAccount(
+          const FinanceAccount(
+            id: 'acc-main',
+            name: 'Conta Corrente',
+            balanceCents: 300000,
+          ),
+        );
+
+        final fakeAuth = _FakeBiometricAuthService(
+          unlocked: true,
+          allowAuthenticate: true,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              biometricAuthServiceProvider.overrideWithValue(fakeAuth),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: [Locale('pt', 'BR')],
+              home: FinanceScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Scroll até card "Faturas de Cartão" e clica "+ Gasto no Cartão"
+        final cardExpBtn = find.byKey(
+          const Key('btn_summary_add_card_expense'),
+        );
+        await tester.scrollUntilVisible(
+          cardExpBtn,
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byKey(const Key('finance_summary_listview')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.tap(cardExpBtn);
+        await tester.pumpAndSettle();
+
+        // Sem cartões ainda -> botão inline para cadastrar cartão aparece
+        expect(
+          find.byKey(const Key('btn_inline_add_card_in_tx')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('btn_inline_add_card_in_tx')));
+        await tester.pumpAndSettle();
+
+        final now = DateTime.now();
+        final closingDay = 28;
+        final dueDay = DateTime(now.year, now.month + 1, 0).day;
+        await tester.enterText(
+          find.byKey(const Key('field_card_name')),
+          'Nubank Violeta',
+        );
+        await tester.enterText(
+          find.byKey(const Key('field_card_closing_day')),
+          '$closingDay',
+        );
+        await tester.enterText(
+          find.byKey(const Key('field_card_due_day')),
+          '$dueDay',
+        );
+        await tester.tap(find.byKey(const Key('btn_save_finance_card')));
+        await tester.pumpAndSettle();
+
+        // Agora com cartão criado, exibe preview da fatura e permite lançar a despesa
+        expect(find.textContaining('Entra na fatura de '), findsOneWidget);
+        await tester.enterText(
+          find.byKey(const Key('field_tx_desc')),
+          'Compra Supermercado Cartão',
+        );
+        await tester.enterText(
+          find.byKey(const Key('field_tx_amount')),
+          '320,50',
+        );
+        await tester.tap(find.byKey(const Key('btn_save_finance_tx')));
+        await tester.pumpAndSettle();
+
+        // Confere persistência no ledger + atualização na tela (e na fatura mensal)
+        final savedLedger = await repo.loadLedger();
+        expect(savedLedger.creditCards.length, 1);
+        final cardTx = savedLedger.transactions
+            .where((t) => t.description == 'Compra Supermercado Cartão')
+            .firstOrNull;
+        expect(cardTx, isNotNull);
+        expect(cardTx!.creditCardId, savedLedger.creditCards.first.id);
+        expect(cardTx.amountCents, 32050);
+
+        final dueDt = FinanceLedger.cardDueDateForPurchase(
+          savedLedger.creditCards.first,
+          cardTx.parsedDate!,
+        );
+        final dueSheet = savedLedger.buildMonthBalanceSheet(
+          dueDt.year,
+          dueDt.month,
+          anchorNow: now,
+        );
+        expect(dueSheet.totalCardInvoicesCents, 32050);
+        expect(dueSheet.cardBills.single.totalCents, 32050);
+
+        // Quando hoje já caiu dentro do mesmo ciclo de fatura, aparece direto no card do mês
+        if (dueDt.year == now.year && dueDt.month == now.month) {
+          expect(find.textContaining('320,50'), findsWidgets);
+        }
+
+        // Test cardStatement alignment quando dueDay < closingDay (ex.: fecha 25, vence 05)
+        final cardJanDue = const FinanceCreditCard(
+          id: 'c-jan',
+          name: 'Inter',
+          limitCents: 200000,
+          closingDay: 25,
+          dueDay: 5,
+        );
+        final ledger2 = FinanceLedger(
+          updatedAt: DateTime(2026, 12, 10),
+          creditCards: [cardJanDue],
+          transactions: [
+            const FinanceTransaction(
+              id: 't1',
+              type: FinanceTransactionType.expense,
+              amountCents: 15000,
+              description: 'Compra Dez',
+              creditCardId: 'c-jan',
+              dateIso: '2026-12-10',
+              status: FinanceTransactionStatus.pending,
+            ),
+            const FinanceTransaction(
+              id: 't2',
+              type: FinanceTransactionType.expense,
+              amountCents: 20000,
+              description: 'Compra Jan após fechamento',
+              creditCardId: 'c-jan',
+              dateIso: '2027-01-10',
+              status: FinanceTransactionStatus.pending,
+            ),
+          ],
+        );
+        final st = ledger2.cardStatement(cardJanDue, DateTime(2026, 12, 10));
+        expect(st.nextDueDate, DateTime(2027, 1, 5));
+        expect(st.currentCycleCents, 15000);
+        expect(st.futureCyclesCents, 20000);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
+
+    testWidgets(
+      'Efetivação automática (débito, crédito, recorrências vencidas e fatura automática) atualiza saldo sem ação manual e é idempotente',
+      (tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = FinanceRepository(db: db);
+
+        await repo.upsertAccount(
+          const FinanceAccount(
+            id: 'acc-auto',
+            name: 'Mercado Pago',
+            balanceCents: 100000, // R$ 1.000,00
+          ),
+        );
+        await repo.upsertCreditCard(
+          const FinanceCreditCard(
+            id: 'card-auto',
+            name: 'Nubank Auto',
+            limitCents: 500000,
+            closingDay: 25,
+            dueDay: 5,
+            linkedAccountId: 'acc-auto',
+            autoPayFromLinkedAccount: true,
+          ),
+        );
+
+        // 1. Pendente agendado vencido (entrada + saída)
+        await repo.recordTransaction(
+          const FinanceTransaction(
+            id: 'p-inc',
+            type: FinanceTransactionType.income,
+            amountCents: 50000, // +500
+            description: 'Freela Agendado',
+            accountId: 'acc-auto',
+            dateIso: '2026-12-08',
+            status: FinanceTransactionStatus.pending,
+            autoExecuteOnDueDate: true,
+          ),
+        );
+        await repo.recordTransaction(
+          const FinanceTransaction(
+            id: 'p-exp',
+            type: FinanceTransactionType.expense,
+            amountCents: 20000, // -200
+            description: 'Energia Programada',
+            category: 'Energia / Luz',
+            accountId: 'acc-auto',
+            dateIso: '2026-12-10',
+            status: FinanceTransactionStatus.pending,
+            autoExecuteOnDueDate: true,
+          ),
+        );
+        // Futuro ainda não vencido NÃO deve ser efetivado hoje (10/12)
+        await repo.recordTransaction(
+          const FinanceTransaction(
+            id: 'p-future',
+            type: FinanceTransactionType.expense,
+            amountCents: 30000,
+            description: 'Conta Futura Dez 28',
+            accountId: 'acc-auto',
+            dateIso: '2026-12-28',
+            status: FinanceTransactionStatus.pending,
+            autoExecuteOnDueDate: true,
+          ),
+        );
+
+        // 2. Recorrência mensal originada em Nov/2026 (venceu dia 05/12) -> materializa em Dez e credita
+        await repo.recordTransaction(
+          const FinanceTransaction(
+            id: 'rec-sal',
+            type: FinanceTransactionType.income,
+            amountCents: 300000, // +3000 em 05/12
+            description: 'Salário Mensal',
+            category: 'Salário / Renda',
+            accountId: 'acc-auto',
+            dateIso: '2026-11-05',
+            status: FinanceTransactionStatus.paid,
+            recurrence: FinanceRecurrence.monthly,
+            autoExecuteOnDueDate: true,
+          ),
+        );
+
+        // 3. Compra no cartão feita em 2026-11-20 (fecha 25/11, vence 05/12 <= 10/12) -> fatura automática
+        await repo.recordTransaction(
+          const FinanceTransaction(
+            id: 'cc-nov',
+            type: FinanceTransactionType.expense,
+            amountCents: 15000, // -150 na fatura 05/12
+            description: 'Supermercado Nov',
+            creditCardId: 'card-auto',
+            dateIso: '2026-11-20',
+            status: FinanceTransactionStatus.pending,
+          ),
+        );
+
+        final rep1 = await repo.processDueAutomaticTransactions(
+          DateTime(2026, 12, 10),
+        );
+        expect(rep1.promotedPendingCount, 2);
+        expect(rep1.materializedRecurringCount, 1);
+        expect(rep1.paidCardCyclesCount, 1);
+        expect(rep1.totalChanges, 4);
+
+        // Saldo: 1000 + 500 - 200 + 3000 - 150 = R$ 4.150,00 (415000)
+        // Nota: recordTransaction da rec-sal com status paid em Nov já havia somado +3000 no início -> saldo era 4000,
+        // então: 4000 + 500 - 200 + 3000 (Dez) - 150 (fatura) = 715000!
+        expect(rep1.ledger.accounts.single.balanceCents, 715000);
+        expect(
+          rep1.ledger.transactions
+              .where((t) => t.id == 'p-future')
+              .single
+              .status,
+          FinanceTransactionStatus.pending,
+        );
+
+        // Segunda chamada no mesmo dia é 100% idempotente
+        final rep2 = await repo.processDueAutomaticTransactions(
+          DateTime(2026, 12, 10),
+        );
+        expect(rep2.totalChanges, 0);
+        expect(rep2.ledger.accounts.single.balanceCents, 715000);
+
+        // UI: abrir Novo Lançamento, marcar switch automático p/ data de hoje e salvar -> saldo debita imediatamente
+        final fakeAuth = _FakeBiometricAuthService(
+          unlocked: true,
+          allowAuthenticate: true,
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              biometricAuthServiceProvider.overrideWithValue(fakeAuth),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: [Locale('pt', 'BR')],
+              home: FinanceScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('fab_finance_new_tx')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('field_tx_desc')),
+          'Água Automática UI',
+        );
+        await tester.enterText(
+          find.byKey(const Key('field_tx_amount')),
+          '50,00',
+        );
+        final autoSw = find.byKey(const Key('switch_tx_auto_execute'));
+        await tester.ensureVisible(autoSw);
+        await tester.tap(autoSw);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('btn_save_finance_tx')));
+        await tester.pumpAndSettle();
+
+        final afterUi = await repo.loadLedger();
+        final uiTx = afterUi.transactions
+            .where((t) => t.description == 'Água Automática UI')
+            .single;
+        expect(uiTx.autoExecuteOnDueDate, isTrue);
+        expect(uiTx.status, FinanceTransactionStatus.paid);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 50));

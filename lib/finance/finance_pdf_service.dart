@@ -17,6 +17,8 @@ class FinancePdfService {
     required List<FinanceTransaction> filteredTransactions,
     required String periodLabel,
     required DateTime referenceDate,
+    FinanceMonthBalanceSheet? monthSheet,
+    List<FinanceMonthBalanceSheet>? horizon,
   }) async {
     final sans = await OfficialDocFonts.loadPdfBundle('lato');
     final caladea = await OfficialDocFonts.loadPdfBundle('caladea');
@@ -25,10 +27,25 @@ class FinancePdfService {
     final cobalt = PdfColor.fromInt(0xFF1D4ED8);
     final teal = PdfColor.fromInt(0xFF0F766E);
     final rose = PdfColor.fromInt(0xFFBE123C);
+    final amber = PdfColor.fromInt(0xFFB45309);
     final border = PdfColor.fromInt(0xFFE2E8F0);
     final slate = PdfColor.fromInt(0xFF475569);
 
-    final forecast = ledger.buildCashflowForecast(referenceDate, days: 30);
+    final effectiveHorizon =
+        horizon ??
+        ledger.buildTwelveMonthHorizon(
+          DateTime.now(),
+          monthsBack: 6,
+          monthsForward: 12,
+        );
+    final sheet =
+        monthSheet ??
+        ledger.buildMonthBalanceSheet(
+          referenceDate.year,
+          referenceDate.month,
+          anchorNow: DateTime.now(),
+        );
+    final forecast = ledger.buildCashflowForecast(DateTime.now(), days: 30);
     final incomeTotal = filteredTransactions
         .where((t) => t.type == FinanceTransactionType.income)
         .fold<int>(0, (s, t) => s + t.amountCents);
@@ -131,92 +148,361 @@ class FinancePdfService {
             children: [
               _kpiBox(
                 sans,
-                'Saldo Livre Estimado',
-                FinanceFormatters.brl(
-                  ledger.freeAvailableCashCents(referenceDate),
-                ),
+                'Sobra Mês Anterior',
+                FinanceFormatters.brl(sheet.openingBalanceCents),
                 cobalt,
                 border,
               ),
               pw.SizedBox(width: 8),
               _kpiBox(
                 sans,
-                'Total em Cofrinhos',
-                FinanceFormatters.brl(ledger.totalPiggyBanksCents),
+                'Entradas (${sheet.label})',
+                FinanceFormatters.brl(sheet.totalIncomeCents),
                 teal,
                 border,
               ),
               pw.SizedBox(width: 8),
               _kpiBox(
                 sans,
-                'Entradas (Filtro)',
-                FinanceFormatters.brl(incomeTotal),
-                teal,
-                border,
-              ),
-              pw.SizedBox(width: 8),
-              _kpiBox(
-                sans,
-                'Saídas (Filtro)',
-                FinanceFormatters.brl(expenseTotal),
+                'Saídas (${sheet.label})',
+                FinanceFormatters.brl(sheet.totalExpenseCents),
                 rose,
+                border,
+              ),
+              pw.SizedBox(width: 8),
+              _kpiBox(
+                sans,
+                'Sobra p/ Próx. Mês',
+                FinanceFormatters.brl(sheet.closingBalanceCents),
+                sheet.closingBalanceCents < 0 ? rose : cobalt,
                 border,
               ),
             ],
           ),
           pw.SizedBox(height: 12),
 
-          // Divisão por Conta
-          if (ledger.accounts.isNotEmpty) ...[
+          // Balancete Contábil Estruturado do Mês
+          pw.Text(
+            'BALANCETE CONTÁBIL — ${sheet.label.toUpperCase()}',
+            style: pw.TextStyle(font: sans.bold, fontSize: 10, color: navy),
+          ),
+          pw.SizedBox(height: 5),
+          pw.Table(
+            border: pw.TableBorder.all(color: border, width: 0.6),
+            columnWidths: const {
+              0: pw.FlexColumnWidth(2.8),
+              1: pw.FlexColumnWidth(1.4),
+              2: pw.FlexColumnWidth(1.4),
+            },
+            children: [
+              pw.TableRow(
+                decoration: pw.BoxDecoration(color: navy),
+                children: [
+                  _hdrCell(sans, 'Rubrica Contábil'),
+                  _hdrCell(sans, 'Detalhamento'),
+                  _hdrCell(sans, 'Valor'),
+                ],
+              ),
+              pw.TableRow(
+                children: [
+                  _cell(
+                    sans,
+                    '(+) Saldo Transportado do Mês Anterior',
+                    bold: true,
+                  ),
+                  _cell(sans, 'Carryover inicial'),
+                  _cell(
+                    sans,
+                    FinanceFormatters.brl(sheet.openingBalanceCents),
+                    bold: true,
+                    color: cobalt,
+                  ),
+                ],
+              ),
+              pw.TableRow(
+                children: [
+                  _cell(
+                    sans,
+                    '(+) Entradas Efetivadas + Previstas',
+                    bold: true,
+                  ),
+                  _cell(
+                    sans,
+                    'Pago ${FinanceFormatters.brl(sheet.realizedIncomeCents)} · Prev. ${FinanceFormatters.brl(sheet.expectedIncomeCents)}',
+                  ),
+                  _cell(
+                    sans,
+                    '+ ${FinanceFormatters.brl(sheet.totalIncomeCents)}',
+                    bold: true,
+                    color: teal,
+                  ),
+                ],
+              ),
+              pw.TableRow(
+                children: [
+                  _cell(sans, '(-) Saídas Efetivadas (Pagas em Conta)'),
+                  _cell(
+                    sans,
+                    'Fixos ${FinanceFormatters.brl(sheet.fixedExpenseCents)} · Var. ${FinanceFormatters.brl(sheet.variableExpenseCents)}',
+                  ),
+                  _cell(
+                    sans,
+                    '- ${FinanceFormatters.brl(sheet.realizedExpenseCents)}',
+                    color: rose,
+                  ),
+                ],
+              ),
+              pw.TableRow(
+                children: [
+                  _cell(sans, '(-) Pendentes & Assinaturas Recorrentes'),
+                  _cell(
+                    sans,
+                    'Agend. ${FinanceFormatters.brl(sheet.pendingExpenseNonCardCents)} · Rec. ${FinanceFormatters.brl(sheet.projectedRecurringExpenseCents)}',
+                  ),
+                  _cell(
+                    sans,
+                    '- ${FinanceFormatters.brl(sheet.pendingExpenseNonCardCents + sheet.projectedRecurringExpenseCents)}',
+                    color: rose,
+                  ),
+                ],
+              ),
+              pw.TableRow(
+                children: [
+                  _cell(sans, '(-) Faturas de Cartão no Mês'),
+                  _cell(sans, '${sheet.cardBills.length} cartão(ões) vencendo'),
+                  _cell(
+                    sans,
+                    '- ${FinanceFormatters.brl(sheet.creditCardBillsCents)}',
+                    color: amber,
+                  ),
+                ],
+              ),
+              pw.TableRow(
+                decoration: pw.BoxDecoration(
+                  color: PdfColor.fromInt(0xFFF8FAFC),
+                ),
+                children: [
+                  _cell(sans, '(=) Resultado Líquido do Mês', bold: true),
+                  _cell(
+                    sans,
+                    'Poupança: ${sheet.savingsRatePct.toStringAsFixed(1)}%',
+                  ),
+                  _cell(
+                    sans,
+                    FinanceFormatters.brl(sheet.netResultCents),
+                    bold: true,
+                    color: sheet.netResultCents < 0 ? rose : teal,
+                  ),
+                ],
+              ),
+              pw.TableRow(
+                decoration: pw.BoxDecoration(
+                  color: PdfColor.fromInt(0xFFEFF6FF),
+                ),
+                children: [
+                  _cell(
+                    sans,
+                    '(=) Saldo Final Projetado (Próx. Mês)',
+                    bold: true,
+                  ),
+                  _cell(
+                    sans,
+                    'Filtrado no extrato: +${FinanceFormatters.brl(incomeTotal)} / -${FinanceFormatters.brl(expenseTotal)}',
+                  ),
+                  _cell(
+                    sans,
+                    FinanceFormatters.brl(sheet.closingBalanceCents),
+                    bold: true,
+                    color: sheet.closingBalanceCents < 0 ? rose : cobalt,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          pw.SizedBox(height: 12),
+
+          // Gastos & Orçamentos por Categoria
+          if (sheet.categoryBreakdown.isNotEmpty) ...[
             pw.Text(
-              'CONTAS BANCÁRIAS & DIVISÃO DE VALORES',
+              'DISTRIBUIÇÃO POR CATEGORIA (${sheet.label.toUpperCase()})',
               style: pw.TextStyle(font: sans.bold, fontSize: 10, color: navy),
             ),
             pw.SizedBox(height: 5),
             pw.Table(
               border: pw.TableBorder.all(color: border, width: 0.6),
+              columnWidths: const {
+                0: pw.FlexColumnWidth(2.2),
+                1: pw.FlexColumnWidth(1.1),
+                2: pw.FlexColumnWidth(1.1),
+                3: pw.FlexColumnWidth(1.1),
+                4: pw.FlexColumnWidth(0.9),
+              },
               children: [
                 pw.TableRow(
                   decoration: pw.BoxDecoration(color: navy),
                   children: [
-                    _hdrCell(sans, 'Conta / Instituição'),
-                    _hdrCell(sans, 'Saldo Total'),
-                    _hdrCell(sans, 'Cofrinhos'),
-                    _hdrCell(sans, 'A Pagar (Mês)'),
-                    _hdrCell(sans, 'Saldo Livre'),
+                    _hdrCell(sans, 'Categoria'),
+                    _hdrCell(sans, 'Pago'),
+                    _hdrCell(sans, 'Previsto'),
+                    _hdrCell(sans, 'Orçamento'),
+                    _hdrCell(sans, 'Partic.'),
                   ],
                 ),
-                for (final acc in ledger.accounts)
-                  () {
-                    final alloc = ledger.accountAllocation(acc, referenceDate);
-                    return pw.TableRow(
-                      children: [
-                        _cell(
-                          sans,
-                          acc.institution.isNotEmpty
-                              ? '${acc.name} (${acc.institution})'
-                              : acc.name,
-                          bold: true,
-                        ),
-                        _cell(sans, FinanceFormatters.brl(acc.balanceCents)),
-                        _cell(
-                          sans,
-                          FinanceFormatters.brl(alloc.piggyReservedCents),
-                        ),
-                        _cell(
-                          sans,
-                          FinanceFormatters.brl(alloc.pendingOutflowsCents),
-                        ),
-                        _cell(
-                          sans,
-                          FinanceFormatters.brl(alloc.freeCashCents),
-                          bold: true,
-                          color: alloc.freeCashCents < 0 ? rose : teal,
-                        ),
-                      ],
-                    );
-                  }(),
+                for (final c in sheet.categoryBreakdown.take(15))
+                  pw.TableRow(
+                    children: [
+                      _cell(sans, c.categoryName, bold: true),
+                      _cell(sans, FinanceFormatters.brl(c.realizedCents)),
+                      _cell(sans, FinanceFormatters.brl(c.pendingCents)),
+                      _cell(
+                        sans,
+                        c.hasBudget
+                            ? FinanceFormatters.brl(c.budgetCents)
+                            : '-',
+                        color: c.isOverBudget ? rose : slate,
+                      ),
+                      _cell(
+                        sans,
+                        '${c.sharePct.toStringAsFixed(1)}%',
+                        bold: true,
+                      ),
+                    ],
+                  ),
               ],
+            ),
+            pw.SizedBox(height: 12),
+          ],
+
+          // Projeção Encadeada Multi-Mês
+          if (effectiveHorizon.isNotEmpty) ...[
+            pw.Text(
+              'HORIZONTE DE FLUXO MENSAL (SOBRA ENCADEADA)',
+              style: pw.TextStyle(font: sans.bold, fontSize: 10, color: navy),
+            ),
+            pw.SizedBox(height: 5),
+            pw.Table(
+              border: pw.TableBorder.all(color: border, width: 0.5),
+              children: [
+                pw.TableRow(
+                  decoration: pw.BoxDecoration(color: navy),
+                  children: [
+                    _hdrCell(sans, 'Mês'),
+                    _hdrCell(sans, 'Sobra Ant.'),
+                    _hdrCell(sans, 'Entradas'),
+                    _hdrCell(sans, 'Saídas'),
+                    _hdrCell(sans, 'Sobra Final'),
+                  ],
+                ),
+                for (final m
+                    in effectiveHorizon
+                        .where(
+                          (m) =>
+                              m.totalIncomeCents > 0 ||
+                              m.totalExpenseCents > 0 ||
+                              m.isCurrentMonth ||
+                              (m.year == sheet.year && m.month == sheet.month),
+                        )
+                        .take(14))
+                  pw.TableRow(
+                    decoration: (m.year == sheet.year && m.month == sheet.month)
+                        ? pw.BoxDecoration(color: PdfColor.fromInt(0xFFEFF6FF))
+                        : null,
+                    children: [
+                      _cell(sans, m.label, bold: true),
+                      _cell(sans, FinanceFormatters.brl(m.openingBalanceCents)),
+                      _cell(
+                        sans,
+                        FinanceFormatters.brl(m.totalIncomeCents),
+                        color: teal,
+                      ),
+                      _cell(
+                        sans,
+                        FinanceFormatters.brl(m.totalExpenseCents),
+                        color: rose,
+                      ),
+                      _cell(
+                        sans,
+                        FinanceFormatters.brl(m.closingBalanceCents),
+                        bold: true,
+                        color: m.closingBalanceCents < 0 ? rose : cobalt,
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+            pw.SizedBox(height: 12),
+          ],
+
+          // Divisão por Conta
+          if (ledger.accounts.isNotEmpty) ...[
+            pw.Inseparable(
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    'CONTAS BANCÁRIAS & DIVISÃO DE VALORES',
+                    style: pw.TextStyle(
+                      font: sans.bold,
+                      fontSize: 10,
+                      color: navy,
+                    ),
+                  ),
+                  pw.SizedBox(height: 5),
+                  pw.Table(
+                    border: pw.TableBorder.all(color: border, width: 0.6),
+                    children: [
+                      pw.TableRow(
+                        decoration: pw.BoxDecoration(color: navy),
+                        children: [
+                          _hdrCell(sans, 'Conta / Instituição'),
+                          _hdrCell(sans, 'Saldo Total'),
+                          _hdrCell(sans, 'Cofrinhos'),
+                          _hdrCell(sans, 'A Pagar (Mês)'),
+                          _hdrCell(sans, 'Saldo Livre'),
+                        ],
+                      ),
+                      for (final acc in ledger.accounts)
+                        () {
+                          final alloc = ledger.accountAllocation(
+                            acc,
+                            referenceDate,
+                          );
+                          return pw.TableRow(
+                            children: [
+                              _cell(
+                                sans,
+                                acc.institution.isNotEmpty
+                                    ? '${acc.name} (${acc.institution})'
+                                    : acc.name,
+                                bold: true,
+                              ),
+                              _cell(
+                                sans,
+                                FinanceFormatters.brl(acc.balanceCents),
+                              ),
+                              _cell(
+                                sans,
+                                FinanceFormatters.brl(alloc.piggyReservedCents),
+                              ),
+                              _cell(
+                                sans,
+                                FinanceFormatters.brl(
+                                  alloc.pendingOutflowsCents,
+                                ),
+                              ),
+                              _cell(
+                                sans,
+                                FinanceFormatters.brl(alloc.freeCashCents),
+                                bold: true,
+                                color: alloc.freeCashCents < 0 ? rose : teal,
+                              ),
+                            ],
+                          );
+                        }(),
+                    ],
+                  ),
+                ],
+              ),
             ),
             pw.SizedBox(height: 12),
           ],
