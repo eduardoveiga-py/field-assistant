@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 /// Utilitário central de renderização tipográfica e normalização canônica Unicode
 /// para os caracteres especiais e diacríticos sobrepostos da língua Ticuna.
@@ -241,32 +240,17 @@ class TicunaUnicodeHelper {
     TextDecoration? decoration,
     double? height,
   }) {
-    TextStyle style;
-    if (GoogleFonts.config.allowRuntimeFetching) {
-      style = GoogleFonts.notoSans(
-        textStyle: TextStyle(
-          fontSize: fontSize,
-          fontWeight: fontWeight,
-          color: color,
-          letterSpacing: letterSpacing,
-          fontStyle: fontStyle,
-          decoration: decoration,
-          height: height,
-        ),
-      );
-    } else {
-      style = TextStyle(
-        fontFamily: 'Noto Sans',
-        fontSize: fontSize,
-        fontWeight: fontWeight,
-        color: color,
-        letterSpacing: letterSpacing,
-        fontStyle: fontStyle,
-        decoration: decoration,
-        height: height,
-      );
-    }
-    return style.copyWith(fontFamilyFallback: fontFallback);
+    return TextStyle(
+      fontFamily: 'NotoSans',
+      fontFamilyFallback: fontFallback,
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      color: color,
+      letterSpacing: letterSpacing,
+      fontStyle: fontStyle,
+      decoration: decoration,
+      height: height,
+    );
   }
 }
 

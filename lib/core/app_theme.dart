@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import '../ticuna/ticuna_unicode_helper.dart';
 
@@ -54,9 +53,7 @@ class AppTheme {
   static ThemeData get lightTheme {
     return ThemeData(
       useMaterial3: true,
-      fontFamily: GoogleFonts.config.allowRuntimeFetching
-          ? GoogleFonts.notoSans().fontFamily
-          : 'Noto Sans',
+      fontFamily: 'NotoSans',
       fontFamilyFallback: TicunaUnicodeHelper.fontFallback,
       colorScheme: const ColorScheme(
         brightness: Brightness.light,
@@ -178,9 +175,7 @@ class AppTheme {
   static ThemeData get darkTheme {
     return ThemeData(
       useMaterial3: true,
-      fontFamily: GoogleFonts.config.allowRuntimeFetching
-          ? GoogleFonts.notoSans().fontFamily
-          : 'Noto Sans',
+      fontFamily: 'NotoSans',
       fontFamilyFallback: TicunaUnicodeHelper.fontFallback,
       colorScheme: ColorScheme(
         brightness: Brightness.dark,
@@ -345,6 +340,8 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
+      fontFamily: 'NotoSans',
+      fontFamilyFallback: TicunaUnicodeHelper.fontFallback,
       colorScheme: const ColorScheme(
         brightness: Brightness.light,
         primary: Color(0xFF000000),
