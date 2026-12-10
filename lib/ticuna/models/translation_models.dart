@@ -143,6 +143,7 @@ class TranslationDocument {
   final String pdfLayoutStyleId; // 'clean' | OfficialDocLayoutStyle.id
   final String pdfBodyFontId;
   final String? headerProfileId;
+  final String? coverJson;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -157,8 +158,9 @@ class TranslationDocument {
     this.references = const [],
     this.viewMode = 'interlinear',
     this.pdfLayoutStyleId = 'clean',
-    this.pdfBodyFontId = 'lato',
+    this.pdfBodyFontId = 'noto_sans',
     this.headerProfileId,
+    this.coverJson,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -275,8 +277,9 @@ class TranslationDocument {
           ? 'parallel'
           : 'interlinear',
       pdfLayoutStyleId: json['pdfLayoutStyleId']?.toString() ?? 'clean',
-      pdfBodyFontId: json['pdfBodyFontId']?.toString() ?? 'lato',
+      pdfBodyFontId: json['pdfBodyFontId']?.toString() ?? 'noto_sans',
       headerProfileId: json['headerProfileId']?.toString(),
+      coverJson: json['coverJson']?.toString(),
       createdAt:
           DateTime.tryParse(json['createdAt']?.toString() ?? '')?.toUtc() ??
           now,
@@ -299,6 +302,8 @@ class TranslationDocument {
     'pdfLayoutStyleId': pdfLayoutStyleId,
     'pdfBodyFontId': pdfBodyFontId,
     if (headerProfileId != null) 'headerProfileId': headerProfileId,
+    if (coverJson != null && coverJson!.trim().isNotEmpty)
+      'coverJson': coverJson,
     'createdAt': createdAt.toUtc().toIso8601String(),
     'updatedAt': updatedAt.toUtc().toIso8601String(),
   };
@@ -316,6 +321,8 @@ class TranslationDocument {
     String? pdfBodyFontId,
     String? headerProfileId,
     bool clearHeaderProfile = false,
+    String? coverJson,
+    bool clearCover = false,
     DateTime? updatedAt,
   }) => TranslationDocument(
     id: id,
@@ -332,6 +339,7 @@ class TranslationDocument {
     headerProfileId: clearHeaderProfile
         ? null
         : (headerProfileId ?? this.headerProfileId),
+    coverJson: clearCover ? null : (coverJson ?? this.coverJson),
     createdAt: createdAt,
     updatedAt: (updatedAt ?? DateTime.now()).toUtc(),
   );
@@ -348,6 +356,7 @@ class TranslationDocumentSummary {
   final int reviewedSegments;
   final List<String> tags;
   final List<String> references;
+  final String? coverJson;
   final DateTime updatedAt;
   final bool isDeleted;
 
@@ -361,6 +370,7 @@ class TranslationDocumentSummary {
     required this.reviewedSegments,
     this.tags = const [],
     this.references = const [],
+    this.coverJson,
     required this.updatedAt,
     this.isDeleted = false,
   });
@@ -380,6 +390,7 @@ class TranslationDocumentSummary {
         reviewedSegments: doc.reviewedCount,
         tags: doc.tags,
         references: doc.references,
+        coverJson: doc.coverJson,
         updatedAt: doc.updatedAt,
       );
 
@@ -400,6 +411,7 @@ class TranslationDocumentSummary {
             .map((e) => e.toString())
             .where((e) => e.trim().isNotEmpty)
             .toList(),
+        coverJson: json['coverJson']?.toString(),
         updatedAt:
             DateTime.tryParse(json['updatedAt']?.toString() ?? '')?.toUtc() ??
             DateTime.now().toUtc(),
@@ -416,6 +428,8 @@ class TranslationDocumentSummary {
     'reviewedSegments': reviewedSegments,
     'tags': tags,
     'references': references,
+    if (coverJson != null && coverJson!.trim().isNotEmpty)
+      'coverJson': coverJson,
     'updatedAt': updatedAt.toUtc().toIso8601String(),
     'isDeleted': isDeleted,
   };

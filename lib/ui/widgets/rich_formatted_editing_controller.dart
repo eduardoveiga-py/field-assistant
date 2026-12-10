@@ -484,7 +484,10 @@ class RichFormattedEditingController extends TextEditingController {
       );
     }
 
-    final cleanVisible = outBuf.toString().trimRight();
+    final cleanVisible = outBuf.toString().replaceFirst(
+      RegExp(r'[\r\n]+$'),
+      '',
+    );
     final clippedSpans = spans
         .where((s) => s.start < cleanVisible.length)
         .map(

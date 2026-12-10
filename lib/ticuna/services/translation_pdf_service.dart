@@ -29,7 +29,7 @@ class TranslationPdfService {
     bool targetOnly = false,
     OfficialHeaderProfile? headerProfile,
   }) async {
-    final sans = await OfficialDocFonts.loadPdfBundle('lato');
+    final sans = await OfficialDocFonts.loadPdfBundle('noto_sans');
     final caladea = await OfficialDocFonts.loadPdfBundle('caladea');
     final bodyFonts = await OfficialDocFonts.loadPdfBundle(doc.pdfBodyFontId);
 
@@ -429,7 +429,19 @@ class TranslationPdfService {
 
   static List<({String text, bool bold, bool italic, bool underline})>
   _runsFromMarkup(String text, {bool forceBold = false}) {
-    final parsed = OfficialMarkupParser.parseInlineRuns(text, bold: forceBold);
+    final cleaned = text
+        .replaceAllMapped(
+          RegExp(r'\[([^\]]+)\]\((?:app://ref/|https?://)[^)\s]+\)'),
+          (m) => m.group(1) ?? '',
+        )
+        .replaceAllMapped(RegExp(r'\[\[([^\]]+)\]\]'), (m) => m.group(1) ?? '')
+        .replaceAll(RegExp(r'</?mark(?:\s+[^>]*)?>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'</?p(?:\s+[^>]*)?>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'!\[[^\]]*\]\([^)]*\)'), '');
+    final parsed = OfficialMarkupParser.parseInlineRuns(
+      cleaned,
+      bold: forceBold,
+    );
     return [
       for (final r in parsed)
         (

@@ -9,6 +9,7 @@ import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
 import '../database/app_database.dart';
 import '../hourglass/hourglass_models.dart';
+import '../hourglass/hourglass_repository.dart';
 import '../hourglass/hourglass_sc_visit_models.dart';
 import '../ticuna/ticuna_unicode_helper.dart';
 import 'field_schedule_models.dart';
@@ -277,10 +278,36 @@ class FieldScheduleManager {
     return merged;
   }
 
-  static String _inferRegionIdForTerritory(HourglassTerritory ht) {
-    final combined = '${ht.locality} ${ht.primaryRegionTagName}'.toLowerCase();
-    if (combined.contains('bet')) return 'betania';
-    if (combined.contains('lago')) return 'lago_grande';
+  static String _inferRegionIdForTerritory(
+    HourglassTerritory ht, {
+    String? compactHintRegionId,
+  }) {
+    final explicit =
+        '${ht.locality} ${ht.primaryRegionTagName} ${ht.tags.join(' ')}'
+            .toLowerCase();
+    if (explicit.contains('bet')) return 'betania';
+    if (explicit.contains('lago')) return 'lago_grande';
+    if (explicit.contains('cid') || explicit.contains('sede')) return 'cidade';
+
+    final meeting = '${ht.meetingPointPt} ${ht.meetingPointTicuna} ${ht.notes}'
+        .toLowerCase();
+    if (meeting.contains('betânia') ||
+        meeting.contains('betania') ||
+        meeting.contains('eduardo') ||
+        meeting.contains('marna')) {
+      return 'betania';
+    }
+    if (meeting.contains('lago grande') || meeting.contains('rodrigo')) {
+      return 'lago_grande';
+    }
+
+    if (compactHintRegionId != null && compactHintRegionId.trim().isNotEmpty) {
+      return compactHintRegionId;
+    }
+
+    final code = ht.number.trim().toUpperCase();
+    if (RegExp(r'^B\d').hasMatch(code)) return 'betania';
+    if (code.startsWith('LG')) return 'lago_grande';
     return 'cidade';
   }
 
@@ -423,6 +450,17 @@ class FieldScheduleManager {
     String? customCongregationSubtitle,
     FieldScheduleTemplateBundle? overrideBundle,
   }) async {
+    if (hourglassWorkspace == null) {
+      try {
+        hourglassWorkspace = await HourglassRepository(db: db).loadWorkspace();
+      } catch (e, st) {
+        AppLogger.warning(
+          'Não foi possível carregar HourglassWorkspace para geração da programação',
+          e,
+          st,
+        );
+      }
+    }
     final bundle = overrideBundle ?? await loadWeeklyTemplate();
     final rules = bundle.rules;
     final holidays = markHolidays
@@ -446,26 +484,148 @@ class FieldScheduleManager {
       for (final c in compactList) c.code.trim().toUpperCase(): c,
     };
 
-    // Territórios priorizados do Hourglass (ou fallback do cadastro compacto)
-    final idleRotation = suggestIdleTerritories && hourglassWorkspace != null
-        ? hourglassWorkspace
-              .suggestedTerritoriesForSchedule(limit: 80)
-              .map((h) => h.territory)
-              .toList()
-        : const <HourglassTerritory>[];
+    // Identifica territórios já utilizados na programação do mês anterior para evitar repetições
+    final existingScheduleRows =
+        await (db.select(db.knowledgeNotes)..where(
+              (t) => t.category.equals(categorySchedule) & t.deletedAt.isNull(),
+            ))
+            .get();
+    final priorSchedules =
+        existingScheduleRows
+            .map(_parseScheduleRow)
+            .whereType<FieldScheduleDocument>()
+            .where((s) => (s.year * 100 + s.month) < (year * 100 + month))
+            .toList()
+          ..sort(
+            (a, b) =>
+                (b.year * 100 + b.month).compareTo(a.year * 100 + a.month),
+          );
+    final lastScheduledByCode = <String, String>{};
+    for (final prior in priorSchedules) {
+      for (final e in prior.entries) {
+        final raw = e.territory.trim().toUpperCase();
+        if (raw.isEmpty || raw == 'TPL') continue;
+        for (final part in raw.split(RegExp(r'\s*/\s*'))) {
+          final clean = part.trim();
+          if (clean.isEmpty) continue;
+          final prev = lastScheduledByCode[clean] ?? '';
+          if (e.dateIso.compareTo(prev) > 0) {
+            lastScheduledByCode[clean] = e.dateIso;
+          }
+        }
+      }
+    }
 
-    final cidadePool = idleRotation
-        .where((t) => _inferRegionIdForTerritory(t) == 'cidade')
-        .toList();
-    final betaniaPool = idleRotation
-        .where((t) => _inferRegionIdForTerritory(t) == 'betania')
-        .toList();
+    // Seleciona e ordena territórios S-13 disponíveis (nunca trabalhados e mais antigos primeiro,
+    // priorizando quem NÃO saiu nas programações anteriores — e, em esgotamento, o mais antigo)
+    final allHealth = (suggestIdleTerritories && hourglassWorkspace != null)
+        ? hourglassWorkspace
+              .buildTerritoryHealthList()
+              .where(
+                (h) =>
+                    h.healthStatus != HourglassTerritoryHealthStatus.disabled &&
+                    h.healthStatus != HourglassTerritoryHealthStatus.assigned,
+              )
+              .toList()
+        : const <HourglassTerritoryHealth>[];
+
+    List<HourglassTerritory> buildSortedRegionPool(String regionId) {
+      final filtered = <HourglassTerritoryHealth>[];
+      for (final h in allHealth) {
+        final hint =
+            compactByCode[h.territory.number.trim().toUpperCase()]?.regionId;
+        if (_inferRegionIdForTerritory(
+              h.territory,
+              compactHintRegionId: hint,
+            ) ==
+            regionId) {
+          filtered.add(h);
+        }
+      }
+      filtered.sort((a, b) {
+        final aLast =
+            lastScheduledByCode[a.territory.number.trim().toUpperCase()] ?? '';
+        final bLast =
+            lastScheduledByCode[b.territory.number.trim().toUpperCase()] ?? '';
+        // 1º: nunca escalado anteriormente vem na frente; se ambos já saíram, quem saiu há mais tempo vem primeiro
+        if (aLast != bLast) {
+          if (aLast.isEmpty) return -1;
+          if (bLast.isEmpty) return 1;
+          return aLast.compareTo(bLast);
+        }
+
+        final da = a.daysSinceLastWorked;
+        final dbVal = b.daysSinceLastWorked;
+        if (da == null && dbVal != null) return -1;
+        if (da != null && dbVal == null) return 1;
+        if (da != null && dbVal != null && da != dbVal) {
+          return dbVal.compareTo(da);
+        }
+        final workCmp = a.totalCheckoutsCount.compareTo(b.totalCheckoutsCount);
+        if (workCmp != 0) return workCmp;
+        return HourglassWorkspace.compareNaturalTerritoryNumber(
+          a.territory.number,
+          b.territory.number,
+        );
+      });
+      return filtered.map((h) => h.territory).toList();
+    }
+
+    final cidadePool = buildSortedRegionPool('cidade');
+    final betaniaPool = buildSortedRegionPool('betania');
+    final lagoGrandePool = buildSortedRegionPool('lago_grande');
+
+    // Fallback caso o usuário cadastre apenas no Cadastro Compacto (sem Hourglass)
+    List<CompactTerritoryItem> compactFallbackPool(String regionId) {
+      final list = compactList
+          .where((c) => !c.archived && c.regionId == regionId)
+          .toList();
+      list.sort((a, b) {
+        final aLast = lastScheduledByCode[a.code.trim().toUpperCase()] ?? '';
+        final bLast = lastScheduledByCode[b.code.trim().toUpperCase()] ?? '';
+        if (aLast != bLast) {
+          if (aLast.isEmpty) return -1;
+          if (bLast.isEmpty) return 1;
+          return aLast.compareTo(bLast);
+        }
+        final la = a.lastWorkedIso ?? '';
+        final lb = b.lastWorkedIso ?? '';
+        if (la.isEmpty && lb.isNotEmpty) return -1;
+        if (la.isNotEmpty && lb.isEmpty) return 1;
+        return la.compareTo(lb);
+      });
+      return list;
+    }
+
+    final cidadeCompactFallback = compactFallbackPool('cidade');
+    final betaniaCompactFallback = compactFallbackPool('betania');
+    final lagoCompactFallback = compactFallbackPool('lago_grande');
 
     final usedCidadeIds = <int>{};
     final usedBetaniaIds = <int>{};
+    final usedLagoIds = <int>{};
+    final usedCompactIds = <String>{};
+
+    _TerritoryPick? pickFromCompact(List<CompactTerritoryItem> pool) {
+      if (!suggestIdleTerritories || pool.isEmpty) return null;
+      final item = pool.firstWhere(
+        (c) => !usedCompactIds.contains(c.id),
+        orElse: () {
+          usedCompactIds.removeAll(pool.map((c) => c.id));
+          return pool.first;
+        },
+      );
+      usedCompactIds.add(item.id);
+      return _TerritoryPick(
+        code: item.code.trim(),
+        meetingPointPt: item.defaultDepartureLocation.trim(),
+        meetingPointTicuna: item.defaultDepartureLocationTicuna.trim(),
+      );
+    }
 
     _TerritoryPick? pickNextCidade({bool combineSubparts = false}) {
-      if (!suggestIdleTerritories || cidadePool.isEmpty) return null;
+      if (!suggestIdleTerritories) return null;
+      if (cidadePool.isEmpty) return pickFromCompact(cidadeCompactFallback);
       HourglassTerritory? first;
       for (final t in cidadePool) {
         if (!usedCidadeIds.contains(t.id)) {
@@ -521,7 +681,8 @@ class FieldScheduleManager {
     }
 
     _TerritoryPick? pickNextBetania() {
-      if (!suggestIdleTerritories || betaniaPool.isEmpty) return null;
+      if (!suggestIdleTerritories) return null;
+      if (betaniaPool.isEmpty) return pickFromCompact(betaniaCompactFallback);
       HourglassTerritory? chosen;
       for (final t in betaniaPool) {
         if (!usedBetaniaIds.contains(t.id)) {
@@ -534,11 +695,42 @@ class FieldScheduleManager {
         chosen = betaniaPool.first;
       }
       if (chosen == null) {
-        // Se betaniaNoRepeat=true e esgotou, ainda respeita lista sequencial evitando repetição imediata
         usedBetaniaIds.clear();
         chosen = betaniaPool.first;
       }
       usedBetaniaIds.add(chosen.id);
+      var pt = chosen.meetingPointPt.trim();
+      var tic = chosen.meetingPointTicuna.trim();
+      final code = chosen.number.trim();
+      if (pt.isEmpty && tic.isEmpty) {
+        final cmp = compactByCode[code.toUpperCase()];
+        if (cmp != null) {
+          pt = cmp.defaultDepartureLocation.trim();
+          tic = cmp.defaultDepartureLocationTicuna.trim();
+        }
+      }
+      return _TerritoryPick(
+        code: code,
+        meetingPointPt: pt,
+        meetingPointTicuna: tic,
+      );
+    }
+
+    _TerritoryPick? pickNextLagoGrande() {
+      if (!suggestIdleTerritories) return null;
+      if (lagoGrandePool.isEmpty) return pickFromCompact(lagoCompactFallback);
+      HourglassTerritory? chosen;
+      for (final t in lagoGrandePool) {
+        if (!usedLagoIds.contains(t.id)) {
+          chosen = t;
+          break;
+        }
+      }
+      if (chosen == null) {
+        usedLagoIds.clear();
+        chosen = lagoGrandePool.first;
+      }
+      usedLagoIds.add(chosen.id);
       var pt = chosen.meetingPointPt.trim();
       var tic = chosen.meetingPointTicuna.trim();
       final code = chosen.number.trim();
@@ -731,7 +923,7 @@ class FieldScheduleManager {
 
         final isHouseToHouse =
             actPt.toLowerCase().contains('casa em casa') ||
-            actPt.toLowerCase().contains('busca');
+            actTic.toLowerCase().contains('orearü utchigüwa');
 
         // Regras de dirigente de Sábado (Cidade)
         if (date.weekday == DateTime.saturday && slot.regionId == 'cidade') {
@@ -753,11 +945,13 @@ class FieldScheduleManager {
           sunBetaniaCursor++;
         }
 
-        // Sugestão inteligente de territórios + Locais de saída PT/Ticuna
+        // Sugestão inteligente de territórios S-13 por localidade + Locais de saída PT/Ticuna
         if (suggestIdleTerritories && isHouseToHouse) {
           _TerritoryPick? pick;
           if (slot.regionId == 'betania') {
             pick = pickNextBetania();
+          } else if (slot.regionId == 'lago_grande') {
+            pick = pickNextLagoGrande();
           } else if (slot.regionId == 'cidade') {
             if (date.weekday == DateTime.friday && slot.time.startsWith('17')) {
               pick = pickNextCidade(
@@ -801,6 +995,9 @@ class FieldScheduleManager {
               locTic = TicunaUnicodeHelper.normalize(pick.meetingPointTicuna);
             }
           }
+        } else if (!isHouseToHouse && territory.trim().toUpperCase() != 'TPL') {
+          // Modalidades que não são casa em casa nem TPL não devem carregar códigos S-13 residuais
+          territory = '';
         } else if (territory.trim().isNotEmpty) {
           final matchedCompact = compactByCode[territory.trim().toUpperCase()];
           if (matchedCompact != null) {
@@ -904,8 +1101,9 @@ class FieldScheduleManager {
     final monthStart = DateTime(year, month, 1);
     final monthEnd = DateTime(year, month + 1, 0, 23, 59, 59);
     return visits.where((v) {
-      final start = DateTime.tryParse(v.tuesdayStartIso);
-      if (start == null) return false;
+      final raw = DateTime.tryParse(v.tuesdayStartIso.trim());
+      if (raw == null) return false;
+      final start = ScVisitDays.snapToTuesday(raw);
       final end = start.add(const Duration(days: 5));
       return !end.isBefore(monthStart) && !start.isAfter(monthEnd);
     }).toList();
@@ -917,9 +1115,9 @@ class FieldScheduleManager {
   ) {
     final dayOnly = DateTime(date.year, date.month, date.day);
     for (final v in visits) {
-      final start = DateTime.tryParse(v.tuesdayStartIso);
-      if (start == null) continue;
-      final sOnly = DateTime(start.year, start.month, start.day);
+      final raw = DateTime.tryParse(v.tuesdayStartIso.trim());
+      if (raw == null) continue;
+      final sOnly = ScVisitDays.snapToTuesday(raw);
       final eOnly = sOnly.add(const Duration(days: 5));
       if (!dayOnly.isBefore(sOnly) && !dayOnly.isAfter(eOnly)) {
         return v;
@@ -950,6 +1148,9 @@ class FieldScheduleManager {
 
     final result = <FieldScheduleEntry>[];
     for (final f in items) {
+      final isTplModality =
+          f.modality.toLowerCase().contains('tpl') ||
+          f.modality.toLowerCase().contains('público');
       final isBetania =
           f.location.toLowerCase().contains('eduardo') ||
           f.location.toLowerCase().contains('marna') ||
@@ -963,13 +1164,17 @@ class FieldScheduleManager {
       final matched = compactByCode[f.territory.trim().toUpperCase()];
       final locPt = f.location.trim().isNotEmpty
           ? f.location.trim()
-          : (matched?.defaultDepartureLocation ?? 'Salão do Reino');
+          : (matched?.defaultDepartureLocation ??
+                (isTplModality ? 'Praça Central' : 'Salão do Reino'));
       final locTic = TicunaUnicodeHelper.normalize(
         FieldSchedulePresets.inferTicunaForLocation(
           locPt,
           matched?.defaultDepartureLocationTicuna ?? '',
         ),
       );
+      final resolvedTerritory = f.territory.trim().isNotEmpty
+          ? f.territory.trim()
+          : (isTplModality ? 'TPL' : '');
       result.add(
         FieldScheduleEntry(
           id: _uuid.v4(),
@@ -989,7 +1194,7 @@ class FieldScheduleManager {
           conductor: f.conductor.trim().isNotEmpty
               ? f.conductor.trim()
               : scVisit.circuitOverseerName,
-          territory: f.territory.trim(),
+          territory: resolvedTerritory,
           note: [
             if (f.frontLabel.trim().isNotEmpty) f.frontLabel.trim(),
             if (f.notes.trim().isNotEmpty) f.notes.trim(),

@@ -8,6 +8,8 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
+import '../../../hourglass/hourglass_models.dart';
+import '../../../hourglass/hourglass_sc_visit_models.dart';
 import '../../../official_docs/field_schedule_manager.dart';
 import '../../../official_docs/field_schedule_models.dart';
 import '../../../official_docs/field_schedule_pdf_generator.dart';
@@ -37,9 +39,13 @@ class _FieldScheduleWorkspaceState
   bool _showPreviewMobile = false;
   Timer? _autoSaveTimer;
 
-  // Prévia rasterizada opcional do PDF escolhido (atualizada sob demanda)
+  // Prévia rasterizada opcional do PDF escolhido (atualizada sob demanda sem travar build/Web)
   Uint8List? _lastPdfBytes;
   String? _lastPdfCacheKey;
+  List<Uint8List>? _previewPages;
+  String? _previewPagesCacheKey;
+  bool _generatingPreview = false;
+  String? _previewError;
 
   final TextEditingController _titleCtrl = TextEditingController();
   final TextEditingController _headingCtrl = TextEditingController();
@@ -71,8 +77,23 @@ class _FieldScheduleWorkspaceState
       _footerCtrl.text = doc.footerNote;
       _lastPdfBytes = null;
       _lastPdfCacheKey = null;
+      _previewPages = null;
+      _previewPagesCacheKey = null;
+      _previewError = null;
+      _generatingPreview = false;
     });
     _suppressCtrlSync = false;
+  }
+
+  Future<HourglassWorkspace?> _loadFreshHourglassWorkspace() async {
+    final cached = ref.read(hourglassWorkspaceStreamProvider).value;
+    if (cached != null) return cached;
+    try {
+      return await ref.read(hourglassRepositoryProvider).loadWorkspace();
+    } catch (e, st) {
+      AppLogger.warning('Falha ao carregar workspace Hourglass', e, st);
+      return null;
+    }
   }
 
   void _scheduleAutoSave() {
@@ -89,6 +110,8 @@ class _FieldScheduleWorkspaceState
     setState(() {
       _editingSchedule = current;
       _lastPdfCacheKey = null;
+      _previewPages = null;
+      _previewPagesCacheKey = null;
     });
     _autoSaveTimer?.cancel();
     _autoSaveTimer = Timer(const Duration(milliseconds: 500), () async {
@@ -101,6 +124,9 @@ class _FieldScheduleWorkspaceState
     setState(() {
       _editingSchedule = next;
       _lastPdfCacheKey = null;
+      _previewPages = null;
+      _previewPagesCacheKey = null;
+      _previewError = null;
     });
     await _manager.saveSchedule(next);
   }
@@ -113,7 +139,7 @@ class _FieldScheduleWorkspaceState
     var selStyle = FieldSchedulePdfStyle.ticunaOfficial.id;
     var markHolidays = true;
 
-    final hgWs = ref.read(hourglassWorkspaceStreamProvider).value;
+    final hgWs = await _loadFreshHourglassWorkspace();
     var suggestIdleTerritories = hgWs != null && hgWs.territories.isNotEmpty;
     final bundle = await _manager.loadWeeklyTemplate();
     var diffWeek = bundle.rules.differentiatedWeekNumber;
@@ -248,6 +274,75 @@ class _FieldScheduleWorkspaceState
                     value: markHolidays,
                     onChanged: (v) => setDState(() => markHolidays = v),
                   ),
+                  if (hgWs != null) ...[
+                    const SizedBox(height: 8),
+                    Builder(
+                      builder: (_) {
+                        final monthStart = DateTime(selYear, selMonth, 1);
+                        final monthEnd = DateTime(
+                          selYear,
+                          selMonth + 1,
+                          0,
+                          23,
+                          59,
+                          59,
+                        );
+                        final visitsInMonth = hgWs.scVisits.where((v) {
+                          final raw = DateTime.tryParse(
+                            v.tuesdayStartIso.trim(),
+                          );
+                          if (raw == null) return false;
+                          final s = ScVisitDays.snapToTuesday(raw);
+                          final e = s.add(const Duration(days: 5));
+                          return !e.isBefore(monthStart) &&
+                              !s.isAfter(monthEnd);
+                        }).toList();
+                        final terrCount = hgWs.territories
+                            .where((t) => !t.disabled)
+                            .length;
+                        return Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppTheme.primaryBlue.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: AppTheme.primaryBlue.withValues(
+                                alpha: 0.25,
+                              ),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Hourglass conectado · $terrCount territórios S-13 ativos',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                visitsInMonth.isEmpty
+                                    ? 'Nenhuma Visita do SC cadastrada em $selMonth/$selYear.'
+                                    : 'Visita do SC detectada (${visitsInMonth.first.tuesdayStartIso}): ${visitsInMonth.first.fieldItems.length} saídas, ${visitsInMonth.first.studyArrangements.length} estudos.',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: visitsInMonth.isEmpty
+                                      ? Colors.grey.shade600
+                                      : const Color(0xFF1D4ED8),
+                                  fontWeight: visitsInMonth.isEmpty
+                                      ? FontWeight.normal
+                                      : FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
                   if (hgWs != null && hgWs.territories.isNotEmpty)
                     SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
@@ -255,7 +350,7 @@ class _FieldScheduleWorkspaceState
                         'Rodízio automático de territórios (Hourglass)',
                       ),
                       subtitle: const Text(
-                        'Preenche saídas de casa em casa priorizando territórios há mais tempo sem trabalhar.',
+                        'Preenche saídas de casa em casa priorizando territórios S-13 há mais tempo sem trabalhar por localidade.',
                       ),
                       value: suggestIdleTerritories,
                       onChanged: (v) =>
@@ -329,7 +424,7 @@ class _FieldScheduleWorkspaceState
     final schedule = _editingSchedule;
     if (schedule == null) return;
 
-    final hgWs = ref.read(hourglassWorkspaceStreamProvider).value;
+    final hgWs = await _loadFreshHourglassWorkspace();
     final unifiedTerritories = await _manager.loadCompactTerritories(
       hourglassWorkspace: hgWs,
     );
@@ -809,7 +904,7 @@ class _FieldScheduleWorkspaceState
   }
 
   Future<void> _openTerritoryRegistryModal() async {
-    final hgWs = ref.read(hourglassWorkspaceStreamProvider).value;
+    final hgWs = await _loadFreshHourglassWorkspace();
     var items = await _manager.loadCompactTerritories(hourglassWorkspace: hgWs);
     if (!mounted) return;
 
@@ -1950,6 +2045,8 @@ class _FieldScheduleWorkspaceState
 
   @override
   Widget build(BuildContext context) {
+    // Mantém HourglassWorkspace aquecido para leitura instantânea de Visita SC & S-13
+    ref.watch(hourglassWorkspaceStreamProvider);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isWide = MediaQuery.of(context).size.width >= 960;
 
@@ -2378,9 +2475,67 @@ class _FieldScheduleWorkspaceState
     );
   }
 
+  Future<void> _generatePreviewNow(FieldScheduleDocument doc) async {
+    if (_generatingPreview) return;
+    final cacheKey =
+        '${doc.id}_${doc.styleId}_${doc.updatedAt.toIso8601String()}';
+    setState(() {
+      _generatingPreview = true;
+      _previewError = null;
+    });
+    try {
+      final bytes = (_lastPdfCacheKey == cacheKey && _lastPdfBytes != null)
+          ? _lastPdfBytes!
+          : await FieldSchedulePdfGenerator.generatePdfBytes(doc);
+      if (!mounted) return;
+      _lastPdfBytes = bytes;
+      _lastPdfCacheKey = cacheKey;
+
+      List<Uint8List> pages = const [];
+      try {
+        pages = await FieldSchedulePdfGenerator.renderPngPages(
+          bytes,
+          dpi: 130,
+        ).timeout(const Duration(seconds: 7));
+      } catch (e, st) {
+        AppLogger.warning(
+          'Rasterização PDF indisponível neste ambiente, exibindo prévia vetorial',
+          e,
+          st,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _generatingPreview = false;
+        if (pages.isNotEmpty) {
+          _previewPages = pages;
+          _previewPagesCacheKey = cacheKey;
+          _previewError = null;
+        } else {
+          _previewPages = null;
+          _previewError = 'Prévia rasterizada indisponível neste navegador/dispositivo. Exibindo prévia visual interativa — toque em "Baixar PDF" para abrir o arquivo final.';
+        }
+      });
+    } catch (e, st) {
+      AppLogger.warning('Falha ao gerar prévia da programação de campo', e, st);
+      if (!mounted) return;
+      setState(() {
+        _generatingPreview = false;
+        _previewError = 'Não foi possível gerar o PDF: $e';
+      });
+    }
+  }
+
   Widget _buildVisualPreviewPane(bool isDark) {
     final doc = _editingSchedule!;
     final currentStyle = FieldSchedulePdfStyle.fromId(doc.styleId);
+    final cacheKey =
+        '${doc.id}_${doc.styleId}_${doc.updatedAt.toIso8601String()}';
+    final hasValidRaster =
+        _previewPages != null &&
+        _previewPages!.isNotEmpty &&
+        _previewPagesCacheKey == cacheKey;
+
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
@@ -2441,102 +2596,589 @@ class _FieldScheduleWorkspaceState
               label: const Text('Compartilhar / Imprimir'),
             ),
             OutlinedButton.icon(
-              onPressed: () async {
-                final bytes = await FieldSchedulePdfGenerator.generatePdfBytes(
-                  doc,
-                );
-                if (!mounted) return;
-                setState(() {
-                  _lastPdfBytes = bytes;
-                  _lastPdfCacheKey =
-                      '${doc.id}_${doc.styleId}_${doc.updatedAt.toIso8601String()}';
-                });
-              },
-              icon: const Icon(Icons.refresh, size: 18),
-              label: const Text('Gerar Prévia Real A4'),
+              key: const Key('btn_generate_schedule_preview'),
+              onPressed: _generatingPreview
+                  ? null
+                  : () => _generatePreviewNow(doc),
+              icon: _generatingPreview
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh, size: 18),
+              label: Text(
+                _generatingPreview
+                    ? 'Gerando prévia...'
+                    : 'Gerar Prévia Real PDF',
+              ),
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        if (_lastPdfBytes != null)
-          FutureBuilder<List<Uint8List>>(
-            future: FieldSchedulePdfGenerator.renderPngPages(
-              _lastPdfBytes!,
-              dpi: 130,
+        if (_previewError != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.amber.withValues(alpha: 0.4)),
             ),
-            builder: (ctx, snap) {
-              if (snap.connectionState == ConnectionState.waiting) {
-                return const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(24),
-                    child: CircularProgressIndicator(),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.info_outline_rounded,
+                  size: 16,
+                  color: Color(0xFFB45309),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _previewError!,
+                    style: const TextStyle(fontSize: 11.5),
                   ),
-                );
-              }
-              final pages = snap.data ?? const [];
-              return Column(
-                children: [
-                  for (var p = 0; p < pages.length; p++)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: Colors.grey.shade300),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.08),
-                            blurRadius: 8,
-                          ),
-                        ],
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        if (hasValidRaster)
+          Column(
+            children: [
+              for (var p = 0; p < _previewPages!.length; p++)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.grey.shade300),
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.08),
+                        blurRadius: 8,
                       ),
-                      child: Image.memory(pages[p]),
-                    ),
-                ],
-              );
-            },
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Image.memory(_previewPages![p]),
+                ),
+            ],
           )
         else
-          Card(
-            color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
+          _buildInstantVisualSheetPreview(doc),
+      ],
+    );
+  }
+
+  Widget _buildInstantVisualSheetPreview(FieldScheduleDocument doc) {
+    final byDate = <String, List<FieldScheduleEntry>>{};
+    final sorted = List<FieldScheduleEntry>.from(doc.entries)
+      ..sort((a, b) {
+        final cmp = a.dateIso.compareTo(b.dateIso);
+        return cmp != 0 ? cmp : a.time.compareTo(b.time);
+      });
+    for (final e in sorted) {
+      byDate.putIfAbsent(e.dateIso, () => []).add(e);
+    }
+    final dateKeys = byDate.keys.toList()..sort();
+
+    Color regionAccent(String id, String hex) {
+      final low = id.toLowerCase();
+      if (low.contains('bet')) return const Color(0xFF15803D);
+      if (low.contains('lago')) return const Color(0xFFC2590A);
+      if (low.contains('zoom')) return const Color(0xFF6D28D9);
+      return const Color(0xFF1D4ED8);
+    }
+
+    Color regionTagBg(String id) {
+      final low = id.toLowerCase();
+      if (low.contains('bet')) return const Color(0xFFDCFCE7);
+      if (low.contains('lago')) return const Color(0xFFFFEDD5);
+      if (low.contains('zoom')) return const Color(0xFFEDE9FE);
+      return const Color(0xFFDBEAFE);
+    }
+
+    Color regionTagFg(String id) {
+      final low = id.toLowerCase();
+      if (low.contains('bet')) return const Color(0xFF166534);
+      if (low.contains('lago')) return const Color(0xFF9A3412);
+      if (low.contains('zoom')) return const Color(0xFF5B21B6);
+      return const Color(0xFF1E40AF);
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEEF2F8),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFFD4DDEA), width: 1.2),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Color(0xFF0F2342),
+                    Color(0xFF1B3B6F),
+                    Color(0xFF244C8A),
+                  ],
+                  stops: [0.0, 0.6, 1.0],
+                ),
+                border: Border(
+                  bottom: BorderSide(color: Color(0xFFD4A14A), width: 3.5),
+                ),
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    doc.mainHeading,
+                    doc.eyebrow.toUpperCase(),
                     style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 1.0,
+                      color: Color(0xFFE8C988),
                     ),
                   ),
+                  const SizedBox(height: 4),
                   Text(
-                    doc.congregationSubtitle,
-                    style: const TextStyle(fontSize: 12),
+                    doc.mainHeading,
+                    style: TicunaUnicodeHelper.textStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final r in doc.regions)
-                        Chip(
-                          label: Text(
-                            r.name,
-                            style: const TextStyle(fontSize: 11),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Estilo selecionado: ${currentStyle.name}\nTotal de saídas: ${doc.entries.length}\nToque em "Gerar Prévia Real A4" ou "Baixar PDF".',
-                    style: const TextStyle(fontSize: 12),
-                  ),
+                  if (doc.congregationSubtitle.trim().isNotEmpty)
+                    Text(
+                      doc.congregationSubtitle,
+                      style: TicunaUnicodeHelper.textStyle(
+                        fontSize: 10.5,
+                        color: const Color(0xFFD6E3F8),
+                      ),
+                    ),
                 ],
               ),
             ),
-          ),
-      ],
+            Container(
+              color: const Color(0xFFF8FAFD),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final r in doc.regions)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: const Color(0xFFDCE4F0)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: regionAccent(r.id, r.colorHex),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            r.name,
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF334155),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 1, color: Color(0xFFE2E8F0)),
+            if (dateKeys.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(
+                  child: Text(
+                    'Nenhuma saída programada neste documento.',
+                    style: TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                  ),
+                ),
+              )
+            else
+              for (var dIdx = 0; dIdx < dateKeys.length; dIdx++)
+                Builder(
+                  builder: (_) {
+                    final dayEntries = byDate[dateKeys[dIdx]]!;
+                    final first = dayEntries.first;
+                    final dt = first.parsedDate;
+                    final wd = dt != null
+                        ? FieldSchedulePresets.ptWeekdaysUpper[dt.weekday - 1]
+                        : first.dayLabel.toUpperCase();
+                    final dayNum = dt != null
+                        ? dt.day.toString().padLeft(2, '0')
+                        : '';
+                    final hasHoliday = dayEntries.any(
+                      (e) =>
+                          e.isHolidayOrSpecial &&
+                          e.highlightBadge.toLowerCase().contains('feriado'),
+                    );
+                    final hasSc =
+                        !hasHoliday &&
+                        dayEntries.any(
+                          (e) =>
+                              e.isHolidayOrSpecial &&
+                              e.highlightBadge.toLowerCase().contains('sc'),
+                        );
+                    final isEven = dIdx.isOdd;
+                    final dayBg = hasHoliday
+                        ? const Color(0xFFFEF3C7)
+                        : (hasSc
+                              ? const Color(0xFFDBEAFE)
+                              : (isEven
+                                    ? const Color(0xFFE9F0FA)
+                                    : const Color(0xFFF1F5FB)));
+                    final rowBg = hasHoliday
+                        ? const Color(0xFFFFFBEB)
+                        : (hasSc
+                              ? const Color(0xFFF0F7FF)
+                              : (isEven
+                                    ? const Color(0xFFF8FAFD)
+                                    : Colors.white));
+                    final pillBg = hasHoliday
+                        ? const Color(0xFFB45309)
+                        : (hasSc
+                              ? const Color(0xFF1D4ED8)
+                              : const Color(0xFF1B3B6F));
+
+                    return Container(
+                      decoration: const BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            color: Color(0xFFC8D5E6),
+                            width: 1.5,
+                          ),
+                        ),
+                      ),
+                      child: IntrinsicHeight(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Container(
+                              width: 72,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: dayBg,
+                                border: const Border(
+                                  right: BorderSide(color: Color(0xFFD5DFEC)),
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    wd,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF1E3A5F),
+                                    ),
+                                  ),
+                                  if (dayNum.isNotEmpty) ...[
+                                    const SizedBox(height: 3),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: pillBg,
+                                        borderRadius: BorderRadius.circular(7),
+                                      ),
+                                      child: Text(
+                                        dayNum,
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              child: Container(
+                                color: rowBg,
+                                child: Column(
+                                  children: [
+                                    for (
+                                      var j = 0;
+                                      j < dayEntries.length;
+                                      j++
+                                    ) ...[
+                                      if (j > 0)
+                                        const Divider(
+                                          height: 1,
+                                          color: Color(0xFFE6ECF4),
+                                        ),
+                                      Builder(
+                                        builder: (_) {
+                                          final e = dayEntries[j];
+                                          final reg =
+                                              FieldSchedulePresets.resolveRegion(
+                                                doc.regions,
+                                                e.regionId,
+                                              );
+                                          final accent = regionAccent(
+                                            reg.id,
+                                            reg.colorHex,
+                                          );
+                                          final actP =
+                                              doc.showTicunaFirst &&
+                                                  e.activityTicuna
+                                                      .trim()
+                                                      .isNotEmpty
+                                              ? e.activityTicuna
+                                              : e.activityPt;
+                                          final actS =
+                                              doc.showTicunaFirst &&
+                                                  e.activityTicuna
+                                                      .trim()
+                                                      .isNotEmpty
+                                              ? '(${e.activityPt})'
+                                              : (e.activityTicuna
+                                                        .trim()
+                                                        .isNotEmpty
+                                                    ? '(${e.activityTicuna})'
+                                                    : '');
+                                          final locP =
+                                              doc.showTicunaFirst &&
+                                                  e.locationTicuna
+                                                      .trim()
+                                                      .isNotEmpty
+                                              ? e.locationTicuna
+                                              : e.locationPt;
+
+                                          return Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 6,
+                                            ),
+                                            child: Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.center,
+                                              children: [
+                                                Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 2,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(
+                                                      0xFFEEF3FA,
+                                                    ),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          6,
+                                                        ),
+                                                    border: Border.all(
+                                                      color: const Color(
+                                                        0xFFD5E0F0,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    e.time,
+                                                    style: const TextStyle(
+                                                      fontSize: 10,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: Color(0xFF0F2342),
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Container(
+                                                  width: 3,
+                                                  height: 30,
+                                                  color: accent,
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Wrap(
+                                                        spacing: 5,
+                                                        runSpacing: 2,
+                                                        crossAxisAlignment:
+                                                            WrapCrossAlignment
+                                                                .center,
+                                                        children: [
+                                                          Container(
+                                                            padding:
+                                                                const EdgeInsets.symmetric(
+                                                                  horizontal: 5,
+                                                                  vertical: 1,
+                                                                ),
+                                                            decoration: BoxDecoration(
+                                                              color:
+                                                                  regionTagBg(
+                                                                    reg.id,
+                                                                  ),
+                                                              borderRadius:
+                                                                  BorderRadius.circular(
+                                                                    4,
+                                                                  ),
+                                                            ),
+                                                            child: Text(
+                                                              reg.name
+                                                                  .toUpperCase(),
+                                                              style: TextStyle(
+                                                                fontSize: 8.5,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w700,
+                                                                color:
+                                                                    regionTagFg(
+                                                                      reg.id,
+                                                                    ),
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          Text(
+                                                            actP,
+                                                            style: TicunaUnicodeHelper.textStyle(
+                                                              fontSize: 10.5,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w600,
+                                                              color:
+                                                                  const Color(
+                                                                    0xFF0F172A,
+                                                                  ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                      if (actS.isNotEmpty)
+                                                        Text(
+                                                          '$actS · $locP · ${e.conductor}',
+                                                          style:
+                                                              TicunaUnicodeHelper.textStyle(
+                                                                fontSize: 9.5,
+                                                                color:
+                                                                    const Color(
+                                                                      0xFF52627A,
+                                                                    ),
+                                                              ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Text(
+                                                  e.territory.trim().isEmpty
+                                                      ? '*'
+                                                      : e.territory.trim(),
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w700,
+                                                    color:
+                                                        e.territory.trim() ==
+                                                            'TPL'
+                                                        ? const Color(
+                                                            0xFF92400E,
+                                                          )
+                                                        : (e.territory
+                                                                  .trim()
+                                                                  .isEmpty
+                                                              ? const Color(
+                                                                  0xFF94A3B8,
+                                                                )
+                                                              : const Color(
+                                                                  0xFF1E3A5F,
+                                                                )),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+            if (doc.includeBottomIllustrations)
+              Container(
+                color: Colors.white,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    Flexible(
+                      child: Image.asset(
+                        'assets/official_docs/field_schedule_study.jpg',
+                        height: 76,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Flexible(
+                      child: Image.asset(
+                        'assets/official_docs/field_schedule_tpl.jpg',
+                        height: 76,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

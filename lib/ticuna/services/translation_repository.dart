@@ -169,6 +169,7 @@ class TranslationRepository {
             totalSegments: item.totalSegments,
             translatedSegments: item.translatedSegments,
             reviewedSegments: item.reviewedSegments,
+            coverJson: item.coverJson,
             updatedAt: now,
             isDeleted: true,
           ),

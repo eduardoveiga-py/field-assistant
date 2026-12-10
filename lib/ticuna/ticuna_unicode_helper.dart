@@ -10,6 +10,7 @@ class TicunaUnicodeHelper {
   /// Famílias de fontes em cadeia de fallback com suporte a OpenType GPOS
   /// (posicionamento de glifos mark-to-base e mark-to-mark para múltiplos diacríticos).
   static const List<String> fontFallback = [
+    'NotoSans',
     'Noto Sans',
     'Charis SIL',
     'Gentium Plus',

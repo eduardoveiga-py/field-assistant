@@ -10,12 +10,21 @@ import 'package:uuid/uuid.dart';
 import '../../core/app_logger.dart';
 import '../../database/app_database.dart';
 import '../../finance/finance_attachment_store.dart';
+import '../../knowledge/note_cover_config.dart';
 import '../../official_docs/official_doc_fonts.dart';
 import '../../official_docs/official_doc_models.dart';
+import '../../references/app_reference.dart';
 import '../../reports/binary_file_saver.dart';
 import '../../ui/providers.dart';
+import '../../ui/widgets/app_reference_viewer.dart';
 import '../../ui/widgets/bible_verse_popup_dialog.dart';
+import '../../ui/widgets/knowledge/knowledge_ui_components.dart';
+import '../../ui/widgets/knowledge/note_cover_picker_dialog.dart';
+import '../../ui/widgets/knowledge/rich_block_markdown_view.dart';
+import '../../ui/widgets/knowledge/second_brain_rich_editor.dart';
 import '../../ui/widgets/managed_text_controllers.dart';
+import '../../ui/widgets/rich_formatted_editing_controller.dart';
+import '../../ui/widgets/rich_markdown_toolbar.dart';
 import '../models/ticuna_models.dart';
 import '../models/translation_models.dart';
 import '../services/translation_assistant_service.dart';
@@ -65,7 +74,7 @@ class TranslationWorkbenchTabState
   final TextEditingController _listSearchCtrl = TextEditingController();
   Timer? _autoSaveTimer;
 
-  final Map<String, TextEditingController> _targetCtrls = {};
+  final Map<String, RichFormattedEditingController> _targetCtrls = {};
   final Map<String, FocusNode> _targetFocusNodes = {};
   final ScrollController _editorScrollCtrl = ScrollController();
 
@@ -86,12 +95,38 @@ class TranslationWorkbenchTabState
   /// Acionado pelo FAB da `TicunaScreen` quando a aba Traduções está ativa.
   Future<void> openNewTranslationFlow() => _showNewTranslationDialog();
 
-  TextEditingController _controllerFor(TranslationSegment seg) {
+  RichFormattedEditingController _controllerFor(TranslationSegment seg) {
     return _targetCtrls.putIfAbsent(seg.id, () {
-      final ctrl = TextEditingController(text: seg.translatedText);
-      ctrl.addListener(() => _onSegmentTranslationTyped(seg.id, ctrl.text));
+      final ctrl = RichFormattedEditingController.fromMarkup(
+        seg.translatedText,
+      );
+      ctrl.setSpellCheckEnabled(widget.activeLang.id != 'tca');
+      ctrl.addListener(
+        () => _onSegmentTranslationTyped(
+          seg.id,
+          RichFormattedEditingController.readMarkup(ctrl),
+        ),
+      );
       return ctrl;
     });
+  }
+
+  void _replaceSegmentCtrlContent(String segId, String rawMarkup) {
+    final old = _targetCtrls.remove(segId);
+    final fresh = RichFormattedEditingController.fromMarkup(rawMarkup);
+    fresh.setSpellCheckEnabled(widget.activeLang.id != 'tca');
+    fresh.selection = TextSelection.collapsed(offset: fresh.text.length);
+    fresh.addListener(
+      () => _onSegmentTranslationTyped(
+        segId,
+        RichFormattedEditingController.readMarkup(fresh),
+      ),
+    );
+    _targetCtrls[segId] = fresh;
+    if (old != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    }
+    _onSegmentTranslationTyped(segId, rawMarkup);
   }
 
   FocusNode _focusNodeFor(TranslationSegment seg) {
@@ -498,134 +533,7 @@ class TranslationWorkbenchTabState
           )
         else
           for (final s in filtered)
-            Card(
-              margin: const EdgeInsets.only(bottom: 10),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () => _openDocument(s.id),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF0D9488)
-                                  .withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              _docTypeLabel(s.documentType),
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.bold,
-                                color: Color(0xFF0D9488),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '${s.translatedSegments}/${s.totalSegments} partes · ${s.reviewedSegments} revisadas',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: isDark
-                                    ? Colors.grey.shade400
-                                    : Colors.grey.shade600,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'Excluir tradução',
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(
-                              Icons.delete_outline,
-                              size: 19,
-                              color: Colors.redAccent,
-                            ),
-                            onPressed: () => _confirmDeleteDoc(s),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        s.title,
-                        style: const TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      if (s.tags.isNotEmpty || s.references.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: [
-                            for (final tg in s.tags.take(4))
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.teal.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: Text(
-                                  '#$tg',
-                                  style: const TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Color(0xFF0F766E),
-                                  ),
-                                ),
-                              ),
-                            for (final rf in s.references.take(3))
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.blue.withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: Text(
-                                  rf,
-                                  style: const TextStyle(
-                                    fontSize: 10.5,
-                                    color: Color(0xFF1D4ED8),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 8),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: LinearProgressIndicator(
-                          value: s.progress,
-                          minHeight: 6,
-                          backgroundColor: isDark
-                              ? Colors.white10
-                              : Colors.grey.shade200,
-                          color: s.progress >= 0.99
-                              ? const Color(0xFF10B981)
-                              : const Color(0xFF0D9488),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+            _buildDocumentSummaryCard(s, isDark: isDark),
       ],
     );
   }
@@ -677,238 +585,323 @@ class TranslationWorkbenchTabState
             targetLanguageId: doc.targetLanguageId,
           );
 
+    final docCover = NoteCoverConfig.fromPropertiesJson(doc.coverJson ?? '');
+    final hasHeaderCover = docCover != null && docCover.hasCustomCover;
+
     return Column(
       children: [
-        // Barra superior do documento ativo
-        Container(
-          color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
-          padding: const EdgeInsets.fromLTRB(8, 8, 10, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Voltar à lista de traduções',
-                    icon: const Icon(Icons.arrow_back_rounded),
-                    onPressed: _closeDocument,
+        // Barra superior do documento ativo (com suporte a capa estilo Base de Conhecimento)
+        Stack(
+          children: [
+            if (hasHeaderCover) ...[
+              Positioned.fill(
+                child: NoteCoverHeaderBackground(cover: docCover, height: 112),
+              ),
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withValues(alpha: 0.48),
+                        Colors.black.withValues(alpha: 0.72),
+                      ],
+                    ),
                   ),
-                  Expanded(
-                    child: InkWell(
-                      onTap: () => _editDocumentTitleAndMetaDialog(doc),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            doc.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14.5,
+                ),
+              ),
+            ],
+            Container(
+              color: hasHeaderCover
+                  ? Colors.transparent
+                  : (isDark
+                        ? const Color(0xFF0F172A)
+                        : const Color(0xFFF1F5F9)),
+              padding: const EdgeInsets.fromLTRB(8, 8, 10, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      IconButton(
+                        tooltip: 'Voltar à lista de traduções',
+                        icon: Icon(
+                          Icons.arrow_back_rounded,
+                          color: hasHeaderCover ? Colors.white : null,
+                        ),
+                        onPressed: _closeDocument,
+                      ),
+                      Expanded(
+                        child: InkWell(
+                          onTap: () => _editDocumentTitleAndMetaDialog(doc),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                doc.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14.5,
+                                  color: hasHeaderCover ? Colors.white : null,
+                                ),
+                              ),
+                              Text(
+                                '${doc.translatedCount}/${doc.totalCount} partes · ${doc.targetWordCount} palavras · ~${doc.estimatedSpeakingMinutes} min${_saving ? ' · Salvando...' : ''}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: hasHeaderCover
+                                      ? Colors.white70
+                                      : (isDark
+                                            ? Colors.grey.shade400
+                                            : Colors.grey.shade700),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('btn_toggle_view_mode'),
+                        tooltip: _sideBySideView
+                            ? 'Modo Interlinear (abaixo)'
+                            : 'Modo Paralelo (lado a lado)',
+                        icon: Icon(
+                          _sideBySideView
+                              ? Icons.view_agenda_outlined
+                              : Icons.view_column_outlined,
+                          color: hasHeaderCover
+                              ? Colors.tealAccent.shade200
+                              : const Color(0xFF0D9488),
+                        ),
+                        onPressed: () {
+                          final next = !_sideBySideView;
+                          setState(() {
+                            _sideBySideView = next;
+                            _activeDoc = doc.copyWith(
+                              viewMode: next ? 'parallel' : 'interlinear',
+                            );
+                          });
+                          unawaited(_persistActiveDoc(silent: true));
+                        },
+                      ),
+                      IconButton(
+                        key: const Key('btn_translation_cover'),
+                        tooltip: 'Personalizar Capa do Cartão',
+                        icon: Icon(
+                          Icons.photo_library_outlined,
+                          size: 20,
+                          color: hasHeaderCover ? Colors.white : null,
+                        ),
+                        onPressed: () => _customizeDocumentCover(doc),
+                      ),
+                      IconButton(
+                        key: const Key('btn_translation_pdf_style'),
+                        tooltip: 'Estilo PDF (Cartas & Atas / Fontes)',
+                        icon: Icon(
+                          Icons.palette_outlined,
+                          size: 20,
+                          color: hasHeaderCover ? Colors.white : null,
+                        ),
+                        onPressed: () => _showPdfStyleSettingsDialog(doc),
+                      ),
+                      TextButton.icon(
+                        key: const Key('btn_translation_qa'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          foregroundColor: warningCount > 0
+                              ? Colors.orangeAccent
+                              : (hasHeaderCover
+                                    ? Colors.greenAccent.shade200
+                                    : const Color(0xFF10B981)),
+                        ),
+                        icon: Icon(
+                          warningCount > 0
+                              ? Icons.warning_amber_rounded
+                              : Icons.verified_outlined,
+                          size: 17,
+                        ),
+                        label: Text(
+                          warningCount > 0 ? 'QA ($warningCount)' : 'QA OK',
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                        onPressed: () => _showQaAuditSheet(doc, qaIssues),
+                      ),
+                      PopupMenuButton<String>(
+                        key: const Key('btn_translation_export_menu'),
+                        tooltip: 'Exportar / Salvar',
+                        icon: Icon(
+                          Icons.ios_share_rounded,
+                          size: 20,
+                          color: hasHeaderCover ? Colors.white : null,
+                        ),
+                        onSelected: (val) => _handleExportAction(doc, val),
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'pdf_interlinear',
+                            child: Text(
+                              'Gerar PDF Interlinear (PT + Tradução)',
                             ),
                           ),
-                          Text(
-                            '${doc.translatedCount}/${doc.totalCount} partes · ${doc.targetWordCount} palavras · ~${doc.estimatedSpeakingMinutes} min${_saving ? ' · Salvando...' : ''}',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: isDark
-                                  ? Colors.grey.shade400
-                                  : Colors.grey.shade700,
+                          PopupMenuItem(
+                            value: 'pdf_target',
+                            child: Text('Gerar PDF Somente Tradução'),
+                          ),
+                          PopupMenuItem(
+                            value: 'copy_interlinear',
+                            child: Text(
+                              'Copiar Texto Interlinear (PT + Trad.)',
                             ),
+                          ),
+                          PopupMenuItem(
+                            value: 'copy_target',
+                            child: Text('Copiar Somente Tradução'),
+                          ),
+                          PopupMenuItem(
+                            value: 'copy_table',
+                            child: Text('Copiar Tabela Paralela (Markdown)'),
+                          ),
+                          PopupMenuItem(
+                            value: 'save_kb',
+                            child: Text('Salvar na Base de Conhecimento'),
                           ),
                         ],
                       ),
-                    ),
-                  ),
-                  IconButton(
-                    key: const Key('btn_toggle_view_mode'),
-                    tooltip: _sideBySideView
-                        ? 'Modo Interlinear (abaixo)'
-                        : 'Modo Paralelo (lado a lado)',
-                    icon: Icon(
-                      _sideBySideView
-                          ? Icons.view_agenda_outlined
-                          : Icons.view_column_outlined,
-                      color: const Color(0xFF0D9488),
-                    ),
-                    onPressed: () {
-                      final next = !_sideBySideView;
-                      setState(() {
-                        _sideBySideView = next;
-                        _activeDoc = doc.copyWith(
-                          viewMode: next ? 'parallel' : 'interlinear',
-                        );
-                      });
-                      unawaited(_persistActiveDoc(silent: true));
-                    },
-                  ),
-                  IconButton(
-                    key: const Key('btn_translation_pdf_style'),
-                    tooltip: 'Estilo PDF (Cartas & Atas / Fontes)',
-                    icon: const Icon(Icons.palette_outlined, size: 20),
-                    onPressed: () => _showPdfStyleSettingsDialog(doc),
-                  ),
-                  TextButton.icon(
-                    key: const Key('btn_translation_qa'),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      foregroundColor: warningCount > 0
-                          ? Colors.orange
-                          : const Color(0xFF10B981),
-                    ),
-                    icon: Icon(
-                      warningCount > 0
-                          ? Icons.warning_amber_rounded
-                          : Icons.verified_outlined,
-                      size: 17,
-                    ),
-                    label: Text(
-                      warningCount > 0 ? 'QA ($warningCount)' : 'QA OK',
-                      style: const TextStyle(fontSize: 11.5),
-                    ),
-                    onPressed: () => _showQaAuditSheet(doc, qaIssues),
-                  ),
-                  PopupMenuButton<String>(
-                    key: const Key('btn_translation_export_menu'),
-                    tooltip: 'Exportar / Salvar',
-                    icon: const Icon(Icons.ios_share_rounded, size: 20),
-                    onSelected: (val) => _handleExportAction(doc, val),
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(
-                        value: 'pdf_interlinear',
-                        child: Text('Gerar PDF Interlinear (PT + Tradução)'),
-                      ),
-                      PopupMenuItem(
-                        value: 'pdf_target',
-                        child: Text('Gerar PDF Somente Tradução'),
-                      ),
-                      PopupMenuItem(
-                        value: 'copy_interlinear',
-                        child: Text('Copiar Texto Interlinear (PT + Trad.)'),
-                      ),
-                      PopupMenuItem(
-                        value: 'copy_target',
-                        child: Text('Copiar Somente Tradução'),
-                      ),
-                      PopupMenuItem(
-                        value: 'copy_table',
-                        child: Text('Copiar Tabela Paralela (Markdown)'),
-                      ),
-                      PopupMenuItem(
-                        value: 'save_kb',
-                        child: Text('Salvar na Base de Conhecimento'),
-                      ),
                     ],
                   ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    ChoiceChip(
-                      label: Text('Todas (${doc.totalCount})'),
-                      selected: _segmentFilter == 'all',
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) => setState(() => _segmentFilter = 'all'),
+                  const SizedBox(height: 4),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        ChoiceChip(
+                          label: Text('Todas (${doc.totalCount})'),
+                          selected: _segmentFilter == 'all',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              setState(() => _segmentFilter = 'all'),
+                        ),
+                        const SizedBox(width: 6),
+                        ChoiceChip(
+                          label: Text(
+                            'Faltantes (${doc.totalCount - doc.translatedCount})',
+                          ),
+                          selected: _segmentFilter == 'pending',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              setState(() => _segmentFilter = 'pending'),
+                        ),
+                        const SizedBox(width: 6),
+                        ChoiceChip(
+                          label: Text(
+                            'Por Revisar (${doc.totalCount - doc.reviewedCount})',
+                          ),
+                          selected: _segmentFilter == 'unreviewed',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              setState(() => _segmentFilter = 'unreviewed'),
+                        ),
+                        const SizedBox(width: 6),
+                        ActionChip(
+                          avatar: Icon(
+                            _metadataExpanded
+                                ? Icons.expand_less
+                                : Icons.tune_rounded,
+                            size: 15,
+                          ),
+                          label: const Text(
+                            'Cabeçalho (Wiyae/Natchiga)',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => setState(
+                            () => _metadataExpanded = !_metadataExpanded,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        ActionChip(
+                          avatar: const Icon(Icons.add, size: 15),
+                          label: const Text(
+                            '+ Parte',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () =>
+                              _addSegmentAfter(doc, doc.segments.length - 1),
+                        ),
+                        if (focusedSeg != null) ...[
+                          const SizedBox(width: 6),
+                          ActionChip(
+                            key: const Key('btn_translation_insert_ref_top'),
+                            avatar: const Icon(
+                              Icons.add_link_rounded,
+                              size: 15,
+                            ),
+                            label: const Text(
+                              '+ Referência',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () =>
+                                _insertReferenceIntoSegment(doc, focusedSeg!),
+                          ),
+                        ],
+                        const SizedBox(width: 6),
+                        ActionChip(
+                          avatar: Icon(
+                            _showKeyboard
+                                ? Icons.keyboard_hide_outlined
+                                : Icons.keyboard_outlined,
+                            size: 15,
+                          ),
+                          label: Text(
+                            _showKeyboard
+                                ? 'Ocultar Teclado'
+                                : 'Teclado Ticuna',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () =>
+                              setState(() => _showKeyboard = !_showKeyboard),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    ChoiceChip(
-                      label: Text(
-                        'Faltantes (${doc.totalCount - doc.translatedCount})',
-                      ),
-                      selected: _segmentFilter == 'pending',
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) =>
-                          setState(() => _segmentFilter = 'pending'),
-                    ),
-                    const SizedBox(width: 6),
-                    ChoiceChip(
-                      label: Text(
-                        'Por Revisar (${doc.totalCount - doc.reviewedCount})',
-                      ),
-                      selected: _segmentFilter == 'unreviewed',
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) =>
-                          setState(() => _segmentFilter = 'unreviewed'),
-                    ),
-                    const SizedBox(width: 6),
-                    ActionChip(
-                      avatar: Icon(
-                        _metadataExpanded
-                            ? Icons.expand_less
-                            : Icons.tune_rounded,
-                        size: 15,
-                      ),
-                      label: const Text(
-                        'Cabeçalho (Wiyae/Natchiga)',
-                        style: TextStyle(fontSize: 11.5),
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => setState(
-                        () => _metadataExpanded = !_metadataExpanded,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    ActionChip(
-                      avatar: const Icon(Icons.add, size: 15),
-                      label: const Text(
-                        '+ Parte',
-                        style: TextStyle(fontSize: 11.5),
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () =>
-                          _addSegmentAfter(doc, doc.segments.length - 1),
-                    ),
-                    const SizedBox(width: 6),
-                    ActionChip(
-                      avatar: Icon(
-                        _showKeyboard
-                            ? Icons.keyboard_hide_outlined
-                            : Icons.keyboard_outlined,
-                        size: 15,
-                      ),
-                      label: Text(
-                        _showKeyboard ? 'Ocultar Teclado' : 'Teclado Ticuna',
-                        style: const TextStyle(fontSize: 11.5),
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () =>
-                          setState(() => _showKeyboard = !_showKeyboard),
+                  ),
+                  if (_showKeyboard && widget.activeDiacritics.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    TicunaDiacriticsBar(
+                      key: const Key('top_ticuna_keyboard_bar'),
+                      controller: focusedSeg != null
+                          ? _controllerFor(focusedSeg)
+                          : null,
+                      targetFocusNode: focusedSeg != null
+                          ? _focusNodeFor(focusedSeg)
+                          : null,
+                      compact: true,
+                      singleRow: true,
+                      diacritics: widget.activeDiacritics,
+                      onCharacterInserted: (_) {
+                        if (focusedSeg != null) {
+                          final c = _controllerFor(focusedSeg);
+                          _onSegmentTranslationTyped(
+                            focusedSeg.id,
+                            RichFormattedEditingController.readMarkup(c),
+                          );
+                        }
+                      },
                     ),
                   ],
-                ),
+                  if (focusedSeg != null) ...[
+                    const SizedBox(height: 6),
+                    _buildRichEditorToolbar(doc, focusedSeg, isDark: isDark),
+                  ],
+                  if (_metadataExpanded) _buildMetadataEditorCard(doc, isDark),
+                ],
               ),
-              if (_showKeyboard && widget.activeDiacritics.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                TicunaDiacriticsBar(
-                  key: const Key('top_ticuna_keyboard_bar'),
-                  controller: focusedSeg != null
-                      ? _controllerFor(focusedSeg)
-                      : null,
-                  targetFocusNode: focusedSeg != null
-                      ? _focusNodeFor(focusedSeg)
-                      : null,
-                  compact: true,
-                  singleRow: true,
-                  diacritics: widget.activeDiacritics,
-                  onCharacterInserted: (_) {
-                    if (focusedSeg != null) {
-                      final c = _controllerFor(focusedSeg);
-                      _onSegmentTranslationTyped(focusedSeg.id, c.text);
-                    }
-                  },
-                ),
-              ],
-              if (focusedSeg != null) ...[
-                const SizedBox(height: 6),
-                _buildRichEditorToolbar(doc, focusedSeg, isDark: isDark),
-              ],
-              if (_metadataExpanded) _buildMetadataEditorCard(doc, isDark),
-            ],
-          ),
+            ),
+          ],
         ),
         const Divider(height: 1),
         // Lista de segmentos interlineares
@@ -928,6 +921,7 @@ class TranslationWorkbenchTabState
                   ),
                 )
               : ListView.builder(
+                  key: PageStorageKey('translation_editor_${doc.id}'),
                   controller: _editorScrollCtrl,
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
                   itemCount: visibleSegments.length,
@@ -1042,8 +1036,17 @@ class TranslationWorkbenchTabState
     final focusNode = _focusNodeFor(seg);
     final isFocused = _focusedSegmentId == seg.id;
     final citations = TranslationAssistantService.extractBibleCitations(
-      seg.sourceText,
+      '${seg.sourceText}\n${seg.translatedText}',
     );
+    final extractedLinks = extractMarkdownLinks(
+      '${seg.sourceText}\n${seg.translatedText}',
+    );
+    final sourceHasRichSyntax =
+        SecondBrainBlockParser.containsRichBlocks(seg.sourceText) ||
+        RegExp(
+          r'\[[^\]]+\]\([^)\s]+\)|</?(?:u|mark)\b|\*\*|\*',
+          caseSensitive: false,
+        ).hasMatch(seg.sourceText);
 
     final borderColor = isFocused
         ? const Color(0xFF0D9488)
@@ -1086,6 +1089,16 @@ class TranslationWorkbenchTabState
               ),
             const Spacer(),
             IconButton(
+              tooltip: 'Inserir referência cruzada (Bíblia, Nota, Publicação)',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(
+                Icons.add_link_rounded,
+                size: 18,
+                color: Color(0xFF2563EB),
+              ),
+              onPressed: () => _insertReferenceIntoSegment(doc, seg),
+            ),
+            IconButton(
               tooltip: 'Alternar Negrito',
               visualDensity: VisualDensity.compact,
               icon: Icon(
@@ -1121,6 +1134,14 @@ class TranslationWorkbenchTabState
                 const PopupMenuItem(
                   value: 'edit_pt',
                   child: Text('Editar texto em Português'),
+                ),
+                const PopupMenuItem(
+                  value: 'insert_ref',
+                  child: Text('+ Inserir Referência / Texto Bíblico'),
+                ),
+                const PopupMenuItem(
+                  value: 'pick_image',
+                  child: Text('Anexar foto na parte'),
                 ),
                 const PopupMenuItem(
                   value: 'split',
@@ -1189,59 +1210,46 @@ class TranslationWorkbenchTabState
               ],
             ),
           ),
-        SelectableText(
-          seg.sourceText,
-          style: TextStyle(
-            fontSize: seg.kind == TranslationSegmentKind.heading ? 15 : 13.8,
-            fontWeight: seg.isBold || seg.kind == TranslationSegmentKind.heading
-                ? FontWeight.bold
-                : FontWeight.w500,
-            height: 1.4,
-            color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B),
+        if (sourceHasRichSyntax)
+          RichBlockMarkdownView(
+            text: seg.sourceText,
+            isDark: isDark,
+            allowHighlights: true,
+            onLinkTap: (url) => AppReferenceViewer.openUrl(context, url),
+            style: TextStyle(
+              fontSize: seg.kind == TranslationSegmentKind.heading ? 15 : 13.8,
+              fontWeight:
+                  seg.isBold || seg.kind == TranslationSegmentKind.heading
+                  ? FontWeight.bold
+                  : FontWeight.w500,
+              height: 1.4,
+              color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B),
+            ),
+          )
+        else
+          SelectableText(
+            seg.sourceText,
+            style: TextStyle(
+              fontSize: seg.kind == TranslationSegmentKind.heading ? 15 : 13.8,
+              fontWeight:
+                  seg.isBold || seg.kind == TranslationSegmentKind.heading
+                  ? FontWeight.bold
+                  : FontWeight.w500,
+              height: 1.4,
+              color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B),
+            ),
           ),
-        ),
-        if (citations.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              for (final cit in citations)
-                ActionChip(
-                  avatar: const Icon(
-                    Icons.menu_book_rounded,
-                    size: 14,
-                    color: Color(0xFF2563EB),
-                  ),
-                  label: Text(cit.label, style: const TextStyle(fontSize: 11)),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () {
-                    final db = ref.read(databaseProvider);
-                    showBibleVersePopup(
-                      context,
-                      db: db,
-                      bookNumber: cit.bookNumber,
-                      chapter: cit.chapter,
-                      verseSpec: cit.verseSpec,
-                    );
-                  },
-                ),
-            ],
-          ),
-        ],
       ],
     );
 
-    final targetBlock = TextField(
+    final targetBlock = SecondBrainRichEditor(
       key: Key('translation_seg_field_${seg.id}'),
       controller: ctrl,
       focusNode: focusNode,
-      maxLines: null,
-      minLines: 1,
       inputFormatters: widget.activeLang.id == 'tca'
           ? const [TicunaInputFormatter()]
           : null,
-      style: TicunaUnicodeHelper.textStyle(
+      textStyle: TicunaUnicodeHelper.textStyle(
         fontSize: seg.kind == TranslationSegmentKind.heading ? 15 : 14.2,
         fontWeight: seg.isBold || seg.kind == TranslationSegmentKind.heading
             ? FontWeight.bold
@@ -1249,42 +1257,93 @@ class TranslationWorkbenchTabState
         height: 1.45,
         color: isDark ? Colors.white : const Color(0xFF0F172A),
       ),
-      decoration: InputDecoration(
-        hintText: 'Traduza em ${widget.activeLang.name} logo abaixo...',
-        hintStyle: TextStyle(
-          fontSize: 12.5,
-          color: isDark ? Colors.grey.shade500 : Colors.grey.shade400,
-        ),
-        isDense: true,
-        filled: true,
-        fillColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 10,
-        ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: BorderSide(
-            color: isDark ? Colors.white12 : Colors.grey.shade300,
-          ),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: Color(0xFF0D9488), width: 1.6),
-        ),
+      labelText: '',
+      hintText:
+          'Traduza em ${widget.activeLang.name} (/ comandos, [[ referências)...',
+      minLines: sideBySide ? 3 : 2,
+      maxLines: 14,
+      showToolbar: isFocused,
+      isDense: true,
+      filled: true,
+      fillColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      enableHighlightPalette: true,
+      enableCrossReferences: true,
+      enableImagePicker: true,
+      initialReferenceCategory: AppRefCategory.bible,
+      onCreateInlineNote: (title) =>
+          _createInlineKbNoteFromTranslation(doc, title),
+      onChanged: () => _onSegmentTranslationTyped(
+        seg.id,
+        RichFormattedEditingController.readMarkup(ctrl),
       ),
     );
+
+    final referencesFooter = (citations.isNotEmpty || extractedLinks.isNotEmpty)
+        ? Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final cit in citations)
+                  ActionChip(
+                    avatar: const Icon(
+                      Icons.menu_book_rounded,
+                      size: 14,
+                      color: Color(0xFF2563EB),
+                    ),
+                    label: Text(
+                      cit.label,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () {
+                      final db = ref.read(databaseProvider);
+                      showBibleVersePopup(
+                        context,
+                        db: db,
+                        bookNumber: cit.bookNumber,
+                        chapter: cit.chapter,
+                        verseSpec: cit.verseSpec,
+                      );
+                    },
+                  ),
+                for (final link in extractedLinks)
+                  ActionChip(
+                    avatar: Icon(
+                      link.isBible
+                          ? Icons.menu_book_rounded
+                          : Icons.link_rounded,
+                      size: 14,
+                      color: const Color(0xFF0D9488),
+                    ),
+                    label: Text(
+                      link.label,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () =>
+                        AppReferenceViewer.openUrl(context, link.url),
+                  ),
+              ],
+            ),
+          )
+        : null;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
         side: BorderSide(color: borderColor, width: isFocused ? 1.6 : 1.0),
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-        child: sideBySide
-            ? Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (sideBySide)
+              Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(child: sourceBlock),
@@ -1297,10 +1356,14 @@ class TranslationWorkbenchTabState
                   ),
                 ],
               )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [sourceBlock, const SizedBox(height: 8), targetBlock],
-              ),
+            else ...[
+              sourceBlock,
+              const SizedBox(height: 8),
+              targetBlock,
+            ],
+            ?referencesFooter,
+          ],
+        ),
       ),
     );
   }
@@ -1368,10 +1431,12 @@ class TranslationWorkbenchTabState
                     ),
                     visualDensity: VisualDensity.compact,
                     onPressed: () {
-                      activeCtrl.text = tm.entry.targetText;
-                      activeCtrl.selection = TextSelection.collapsed(
-                        offset: tm.entry.targetText.length,
-                      );
+                      if (focusedSeg != null) {
+                        _replaceSegmentCtrlContent(
+                          focusedSeg.id,
+                          tm.entry.targetText,
+                        );
+                      }
                     },
                   ),
                 ),
@@ -1393,7 +1458,8 @@ class TranslationWorkbenchTabState
                     ),
                     visualDensity: VisualDensity.compact,
                     onPressed: () {
-                      final insert = activeCtrl.text.trim().isEmpty
+                      final cur = activeCtrl.text.trim();
+                      final insert = cur.isEmpty
                           ? g.targetTerm
                           : ' ${g.targetTerm}';
                       TicunaDiacriticsBar.insertCharacter(
@@ -1403,6 +1469,12 @@ class TranslationWorkbenchTabState
                             ? _focusNodeFor(focusedSeg)
                             : null,
                       );
+                      if (focusedSeg != null) {
+                        _onSegmentTranslationTyped(
+                          focusedSeg.id,
+                          RichFormattedEditingController.readMarkup(activeCtrl),
+                        );
+                      }
                     },
                   ),
                 ),
@@ -1716,6 +1788,14 @@ class TranslationWorkbenchTabState
       await _editSourceTextDialog(doc, seg);
       return;
     }
+    if (action == 'insert_ref') {
+      await _insertReferenceIntoSegment(doc, seg);
+      return;
+    }
+    if (action == 'pick_image') {
+      await _pickImageForSegment(doc, seg);
+      return;
+    }
     if (action == 'split') {
       await _splitSegmentDialog(doc, index, seg);
       return;
@@ -1734,9 +1814,9 @@ class TranslationWorkbenchTabState
       nextList[index] = merged;
       nextList.removeAt(index + 1);
       final updatedDoc = doc.copyWith(segments: nextList);
-      _targetCtrls[seg.id]?.text = merged.translatedText;
-      _disposeUnusedControllers(updatedDoc);
       setState(() => _activeDoc = updatedDoc);
+      _replaceSegmentCtrlContent(seg.id, merged.translatedText);
+      _disposeUnusedControllers(updatedDoc);
       _scheduleAutoSave();
       return;
     }
@@ -2358,10 +2438,14 @@ class TranslationWorkbenchTabState
         doc,
         markdown: true,
       );
+      final props = (doc.coverJson ?? '').trim().isNotEmpty
+          ? NoteCoverConfig.decodePropertiesMap(doc.coverJson!)
+          : null;
       await km.createNote(
         title: '${doc.title} (${widget.activeLang.name})',
         content: content,
         category: 'ministry',
+        properties: props?.isNotEmpty == true ? props : null,
         tags: ['traducao', widget.activeLang.code],
       );
       if (mounted) {
@@ -2417,33 +2501,349 @@ class TranslationWorkbenchTabState
     }
   }
 
+  Widget _buildDocumentSummaryCard(
+    TranslationDocumentSummary s, {
+    required bool isDark,
+  }) {
+    final cover = NoteCoverConfig.fromPropertiesJson(s.coverJson ?? '');
+    final hasCover = cover != null && cover.hasCustomCover;
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => _openDocument(s.id),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (hasCover)
+              Stack(
+                children: [
+                  Positioned.fill(
+                    child: NoteCoverHeaderBackground(cover: cover, height: 68),
+                  ),
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withValues(alpha: 0.22),
+                            Colors.black.withValues(alpha: 0.68),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Icon(
+                            cover.resolvedIconData ?? Icons.translate_rounded,
+                            size: 16,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _docTypeLabel(s.documentType),
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white70,
+                                ),
+                              ),
+                              Text(
+                                s.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Alterar capa',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(
+                            Icons.photo_library_outlined,
+                            size: 18,
+                            color: Colors.white,
+                          ),
+                          onPressed: () => _customizeSummaryCover(s),
+                        ),
+                        IconButton(
+                          tooltip: 'Excluir tradução',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            size: 19,
+                            color: Colors.redAccent,
+                          ),
+                          onPressed: () => _confirmDeleteDoc(s),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!hasCover) ...[
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0D9488)
+                                .withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            _docTypeLabel(s.documentType),
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF0D9488),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '${s.translatedSegments}/${s.totalSegments} partes · ${s.reviewedSegments} revisadas',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: isDark
+                                  ? Colors.grey.shade400
+                                  : Colors.grey.shade600,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Personalizar Capa',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(
+                            Icons.photo_library_outlined,
+                            size: 18,
+                          ),
+                          onPressed: () => _customizeSummaryCover(s),
+                        ),
+                        IconButton(
+                          tooltip: 'Excluir tradução',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            size: 19,
+                            color: Colors.redAccent,
+                          ),
+                          onPressed: () => _confirmDeleteDoc(s),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      s.title,
+                      style: const TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ] else
+                    Text(
+                      '${s.translatedSegments}/${s.totalSegments} partes · ${s.reviewedSegments} revisadas',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: isDark
+                            ? Colors.grey.shade400
+                            : Colors.grey.shade600,
+                      ),
+                    ),
+                  if (s.tags.isNotEmpty || s.references.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final tg in s.tags.take(4))
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.teal.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              '#$tg',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF0F766E),
+                              ),
+                            ),
+                          ),
+                        for (final rf in s.references.take(3))
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.blue.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              rf,
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                color: Color(0xFF1D4ED8),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(
+                      value: s.progress,
+                      minHeight: 6,
+                      backgroundColor: isDark
+                          ? Colors.white10
+                          : Colors.grey.shade200,
+                      color: s.progress >= 0.99
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFF0D9488),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _customizeSummaryCover(TranslationDocumentSummary s) async {
+    final doc = await ref
+        .read(translationRepositoryProvider)
+        .loadDocument(s.id);
+    if (doc == null || !mounted) return;
+    await _customizeDocumentCover(doc, updateActiveDoc: false);
+  }
+
+  Future<void> _customizeDocumentCover(
+    TranslationDocument doc, {
+    bool updateActiveDoc = true,
+  }) async {
+    final initialCover = NoteCoverConfig.fromPropertiesJson(
+      doc.coverJson ?? '',
+    );
+    final outcome = await showNoteCoverPickerDialog(
+      context,
+      initialCover: initialCover,
+      pictureBankDb: ref.read(databaseProvider),
+      previewTitle: doc.title,
+    );
+    if (outcome == null || !mounted) return;
+
+    String? nextCoverJson;
+    if (!outcome.cleared && !outcome.explicitNone && outcome.cover != null) {
+      final merged = NoteCoverConfig.mergeCoverIntoPropertiesMap(
+        const {},
+        outcome.cover,
+      );
+      nextCoverJson = merged.isNotEmpty ? jsonEncode(merged) : null;
+    }
+
+    final updated = nextCoverJson == null
+        ? doc.copyWith(clearCover: true)
+        : doc.copyWith(coverJson: nextCoverJson);
+
+    if (updateActiveDoc && _activeDoc?.id == doc.id) {
+      setState(() => _activeDoc = updated);
+      await _persistActiveDoc(silent: true);
+    } else {
+      await ref.read(translationRepositoryProvider).saveDocument(updated);
+    }
+  }
+
+  Future<void> _insertReferenceIntoSegment(
+    TranslationDocument doc,
+    TranslationSegment seg,
+  ) async {
+    final node = _focusNodeFor(seg);
+    if (_focusedSegmentId != seg.id) {
+      setState(() => _focusedSegmentId = seg.id);
+    }
+    final ctrl = _controllerFor(seg);
+    await RichMarkdownToolbar.pickAndInsertReference(
+      context,
+      db: ref.read(databaseProvider),
+      controller: ctrl,
+      initialCategory: AppRefCategory.bible,
+      onChanged: () => _onSegmentTranslationTyped(
+        seg.id,
+        RichFormattedEditingController.readMarkup(ctrl),
+      ),
+    );
+    if (mounted && !node.hasFocus) {
+      node.requestFocus();
+    }
+  }
+
+  Future<AppReferenceCandidate?> _createInlineKbNoteFromTranslation(
+    TranslationDocument doc,
+    String title,
+  ) async {
+    final km = ref.read(knowledgeManagerProvider);
+    final note = await km.createNote(
+      title: title,
+      content: '',
+      category: 'study',
+      tags: ['traducao', widget.activeLang.code],
+    );
+    return AppReferenceCandidate(
+      category: AppRefCategory.note,
+      id: note.id,
+      title: note.title,
+      subtitle: 'Nota vinculada a: ${doc.title}',
+    );
+  }
+
   Widget _buildRichEditorToolbar(
     TranslationDocument doc,
     TranslationSegment focusedSeg, {
     required bool isDark,
   }) {
-    final ctrl = _controllerFor(focusedSeg);
-    final node = _focusNodeFor(focusedSeg);
-
-    void wrapSelection(String prefix, String suffix) {
-      final sel = ctrl.selection;
-      final text = ctrl.text;
-      final start = sel.isValid && sel.start >= 0 ? sel.start : text.length;
-      final end = sel.isValid && sel.end >= start ? sel.end : start;
-      final selected = text.substring(start, end);
-      final inserted = '$prefix$selected$suffix';
-      ctrl.value = TextEditingValue(
-        text: text.replaceRange(start, end, inserted),
-        selection: TextSelection.collapsed(
-          offset: selected.isEmpty
-              ? start + prefix.length
-              : start + inserted.length,
-        ),
-      );
-      if (!node.hasFocus) node.requestFocus();
-      _onSegmentTranslationTyped(focusedSeg.id, ctrl.text);
-    }
-
     return Focus(
       canRequestFocus: false,
       descendantsAreFocusable: false,
@@ -2452,19 +2852,9 @@ class TranslationWorkbenchTabState
         child: Row(
           children: [
             _richBtn(
-              icon: Icons.format_bold_rounded,
-              tooltip: 'Negrito (**texto**)',
-              onTap: () => wrapSelection('**', '**'),
-            ),
-            _richBtn(
-              icon: Icons.format_italic_rounded,
-              tooltip: 'Itálico (*texto*)',
-              onTap: () => wrapSelection('*', '*'),
-            ),
-            _richBtn(
-              icon: Icons.format_underlined_rounded,
-              tooltip: 'Sublinhado (<u>texto</u>)',
-              onTap: () => wrapSelection('<u>', '</u>'),
+              icon: Icons.add_link_rounded,
+              tooltip: 'Inserir Referência / Versículo / Nota ([[)',
+              onTap: () => _insertReferenceIntoSegment(doc, focusedSeg),
             ),
             _richBtn(
               icon: Icons.emoji_emotions_outlined,
@@ -2473,8 +2863,13 @@ class TranslationWorkbenchTabState
             ),
             _richBtn(
               icon: Icons.image_outlined,
-              tooltip: 'Anexar Imagem na parte',
+              tooltip: 'Anexar Imagem destacada na parte',
               onTap: () => _pickImageForSegment(doc, focusedSeg),
+            ),
+            _richBtn(
+              icon: Icons.photo_library_outlined,
+              tooltip: 'Personalizar Capa da Tradução',
+              onTap: () => _customizeDocumentCover(doc),
             ),
             if (doc.documentType == 'anuncios') ...[
               const SizedBox(width: 6),
@@ -2573,7 +2968,10 @@ class TranslationWorkbenchTabState
       chosen,
       focusNode: _focusNodeFor(seg),
     );
-    _onSegmentTranslationTyped(seg.id, ctrl.text);
+    _onSegmentTranslationTyped(
+      seg.id,
+      RichFormattedEditingController.readMarkup(ctrl),
+    );
   }
 
   Future<void> _pickImageForSegment(

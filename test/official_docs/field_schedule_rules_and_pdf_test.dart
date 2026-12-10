@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
@@ -6,6 +7,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
 import 'package:ministerio_pessoal/hourglass/hourglass_models.dart';
+import 'package:ministerio_pessoal/hourglass/hourglass_repository.dart';
 import 'package:ministerio_pessoal/hourglass/hourglass_sc_visit_models.dart';
 import 'package:ministerio_pessoal/official_docs/field_schedule_manager.dart';
 import 'package:ministerio_pessoal/official_docs/field_schedule_models.dart';
@@ -221,7 +223,225 @@ void main() {
         );
         expect(pdf.length, greaterThan(1500));
         expect(utf8.decode(pdf.take(5).toList()), '%PDF-');
+        if (st == FieldSchedulePdfStyle.ticunaOfficial) {
+          final scratch = Directory(
+            'C:/Users/vanes/.gemini/antigravity/brain/0398e017-87d5-453f-9162-2d292c52f86e/scratch',
+          );
+          if (!scratch.existsSync()) scratch.createSync(recursive: true);
+          File('${scratch.path}/verify_ticuna_official_sample.pdf')
+              .writeAsBytesSync(pdf);
+        }
       }
+    });
+
+    test('Puxa Visita SC salva no banco automaticamente (hourglassWorkspace=null), evita repetir territórios do mês anterior e sugere Lago Grande S-13', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final hgRepo = HourglassRepository(db: db);
+      final manager = FieldScheduleManager(db: db);
+
+      final ws = HourglassWorkspace(
+        congregation: const HourglassCongregation(
+          name: 'Ticunagawa Santo Antonio do Iça arü Yaõgüü̃tücumü',
+        ),
+        territories: [
+          HourglassTerritory(
+            id: 1,
+            number: 'TAU-01',
+            locality: 'Cidade',
+            meetingPointPt: 'Casa do irmão Nahun',
+            meetingPointTicuna: 'Nahunpatawa',
+          ),
+          HourglassTerritory(
+            id: 2,
+            number: 'SAE-01',
+            locality: 'Cidade',
+            meetingPointPt: 'Salão do Reino',
+            meetingPointTicuna: 'Ngutaque\'epataü̃wa',
+          ),
+          HourglassTerritory(
+            id: 3,
+            number: 'SJ-01',
+            locality: 'Cidade',
+            meetingPointPt: 'Em frente a casa do Altair',
+            meetingPointTicuna: 'Altairpatape\'ewa',
+          ),
+          HourglassTerritory(
+            id: 301,
+            number: 'MU-01',
+            locality: 'Cidade',
+            meetingPointPt: 'Praça da Matriz',
+            meetingPointTicuna: 'Praçawa',
+          ),
+          HourglassTerritory(
+            id: 302,
+            number: 'PLA-02',
+            locality: 'Cidade',
+            meetingPointPt: 'Praça Leão',
+            meetingPointTicuna: 'Praça Leão',
+          ),
+          HourglassTerritory(
+            id: 303,
+            number: 'SFC-02',
+            locality: 'Cidade',
+            meetingPointPt: 'Salão do Reino',
+            meetingPointTicuna: 'Ngutaque\'epataü̃wa',
+          ),
+          HourglassTerritory(
+            id: 4,
+            number: 'B04',
+            locality: 'Betânia',
+            meetingPointPt: 'Casa do Eduardo',
+            meetingPointTicuna: 'Eduardopatawa',
+          ),
+          HourglassTerritory(
+            id: 5,
+            number: 'B09',
+            locality: 'Betânia',
+            meetingPointPt: 'Casa do Eduardo',
+            meetingPointTicuna: 'Eduardopatawa',
+          ),
+          HourglassTerritory(
+            id: 6,
+            number: 'B14',
+            locality: 'Betânia',
+            meetingPointPt: 'Casa da Marna',
+            meetingPointTicuna: 'Marnapatawa',
+          ),
+          HourglassTerritory(
+            id: 7,
+            number: 'LG-01',
+            locality: 'Lago Grande',
+            meetingPointPt: 'Casa do Rodrigo (Lago Grande)',
+            meetingPointTicuna: 'Rodrigopatawa',
+          ),
+          HourglassTerritory(
+            id: 8,
+            number: 'LG-04',
+            locality: 'Lago Grande',
+            meetingPointPt: 'Casa do Rodrigo (Lago Grande)',
+            meetingPointTicuna: 'Rodrigopatawa',
+          ),
+        ],
+        territoryRecords: const [
+          // TAU-01 trabalhado em Jan -> Fevereiro NÃO deve repetir se SJ-01 estiver livre
+          HourglassTerritoryRecord(
+            id: 11,
+            territoryId: 1,
+            userId: 1,
+            start: '2026-10-01',
+            end: '2026-10-15',
+          ),
+          // LG-04 mais antigo que LG-01 (nunca trabalhado tem prioridade, depois o mais antigo)
+          HourglassTerritoryRecord(
+            id: 12,
+            territoryId: 7,
+            userId: 1,
+            start: '2026-12-01',
+            end: '2026-12-20',
+          ),
+        ],
+        scVisits: [
+          HourglassScVisitSchedule(
+            id: 'sc-visit-jan',
+            title: 'Visita Jan 2027',
+            tuesdayStartIso: '2027-01-26',
+            circuitOverseerName: 'Patrick Silva',
+            fieldItems: const [
+              HourglassScFieldItem(
+                id: 'sc-f1',
+                weekday: DateTime.wednesday,
+                time: '08:00',
+                modality: 'Casa em casa com SC',
+                location: 'Casa do Eduardo',
+                conductor: 'Patrick Silva',
+                territory: 'B09',
+              ),
+              HourglassScFieldItem(
+                id: 'sc-f2',
+                weekday: DateTime.thursday,
+                time: '08:00',
+                modality: 'TPL',
+                location: 'Praça Central',
+                conductor: 'Patrick Silva',
+              ),
+            ],
+            studyArrangements: const [
+              HourglassScStudyArrangement(
+                id: 'sc-s1',
+                weekday: DateTime.wednesday,
+                time: '15:00',
+                modality: 'Estudo Bíblico',
+                studentOrHouseholder: 'Mateus',
+                addressOrLocation: 'Betânia',
+                instructorOrCompanion: 'Eduardo',
+              ),
+            ],
+            createdAt: DateTime(2027, 1, 1),
+            updatedAt: DateTime(2027, 1, 1),
+          ),
+        ],
+      );
+      await hgRepo.saveWorkspace(ws);
+
+      // 1. Chama passando hourglassWorkspace=null (simulando aba recém-aberta sem Hourglass montado)
+      final janDoc = await manager.generateMonthSchedule(
+        year: 2027,
+        month: 1,
+        suggestIdleTerritories: true,
+      );
+
+      // Valida que puxou as saídas de campo, TPL e estudos da Visita SC do banco!
+      final jan27 = janDoc.entries
+          .where((e) => e.dateIso == '2027-01-27')
+          .toList();
+      expect(jan27.any((e) => e.activityPt == 'Casa em casa com SC'), isTrue);
+      expect(
+        jan27.any((e) => e.activityPt.contains('Estudo Bíblico: Mateus')),
+        isTrue,
+      );
+      final jan28 = janDoc.entries
+          .where((e) => e.dateIso == '2027-01-28')
+          .toList();
+      expect(
+        jan28.any((e) => e.activityPt == 'TPL' && e.territory == 'TPL'),
+        isTrue,
+      );
+
+      // Semana 3 diferenciada (Lago Grande: Casa em casa) deve sugerir território LG-*!
+      final lagoH2H = janDoc.entries
+          .where(
+            (e) =>
+                e.regionId == 'lago_grande' &&
+                e.activityPt.toLowerCase().contains('casa em casa'),
+          )
+          .toList();
+      expect(lagoH2H, isNotEmpty);
+      expect(lagoH2H.any((e) => e.territory.startsWith('LG-')), isTrue);
+
+      // 2. Gera Fevereiro e garante que não começa repetindo exatamente o primeiro par de Janeiro quando outro S-13 está livre
+      final febDoc = await manager.generateMonthSchedule(
+        year: 2027,
+        month: 2,
+        suggestIdleTerritories: true,
+      );
+      final janFirstCidade = janDoc.entries
+          .firstWhere(
+            (e) =>
+                e.regionId == 'cidade' &&
+                e.activityPt.toLowerCase().contains('casa em casa') &&
+                e.territory.isNotEmpty,
+          )
+          .territory;
+      final febFirstCidade = febDoc.entries
+          .firstWhere(
+            (e) =>
+                e.regionId == 'cidade' &&
+                e.activityPt.toLowerCase().contains('casa em casa') &&
+                e.territory.isNotEmpty,
+          )
+          .territory;
+      expect(febFirstCidade, isNot(equals(janFirstCidade)));
     });
   });
 }

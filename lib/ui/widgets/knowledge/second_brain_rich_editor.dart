@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/app_theme.dart';
@@ -37,10 +38,18 @@ class _SlashCommandItem {
 ///   `/callout`, `/dica`, `/aviso`, `/toggle`, `/tabela`, `/citacao`, `/biblia`, `/link`)
 class SecondBrainRichEditor extends ConsumerStatefulWidget {
   final TextEditingController controller;
+  final FocusNode? focusNode;
+  final List<TextInputFormatter>? inputFormatters;
+  final TextStyle? textStyle;
   final String labelText;
   final String? hintText;
   final int minLines;
   final int maxLines;
+  final bool showToolbar;
+  final bool isDense;
+  final bool filled;
+  final Color? fillColor;
+  final EdgeInsetsGeometry? contentPadding;
   final bool enableHighlightPalette;
   final bool enableCrossReferences;
   final bool enableImagePicker;
@@ -52,11 +61,19 @@ class SecondBrainRichEditor extends ConsumerStatefulWidget {
   const SecondBrainRichEditor({
     super.key,
     required this.controller,
+    this.focusNode,
+    this.inputFormatters,
+    this.textStyle,
     this.labelText = 'Conteúdo da Nota',
     this.hintText =
         'Digite / para blocos e comandos ou [[ para vincular referências...',
     this.minLines = 5,
     this.maxLines = 10,
+    this.showToolbar = true,
+    this.isDense = false,
+    this.filled = false,
+    this.fillColor,
+    this.contentPadding,
     this.enableHighlightPalette = true,
     this.enableCrossReferences = true,
     this.enableImagePicker = true,
@@ -496,15 +513,17 @@ class _SecondBrainRichEditorState extends ConsumerState<SecondBrainRichEditor> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        RichMarkdownToolbar(
-          controller: widget.controller,
-          enableHighlightPalette: widget.enableHighlightPalette,
-          enableCrossReferences: widget.enableCrossReferences,
-          enableImagePicker: widget.enableImagePicker,
-          initialReferenceCategory: widget.initialReferenceCategory,
-          onChanged: widget.onChanged,
-        ),
-        SizedBox(height: keyboardOpen ? 4 : 6),
+        if (widget.showToolbar) ...[
+          RichMarkdownToolbar(
+            controller: widget.controller,
+            enableHighlightPalette: widget.enableHighlightPalette,
+            enableCrossReferences: widget.enableCrossReferences,
+            enableImagePicker: widget.enableImagePicker,
+            initialReferenceCategory: widget.initialReferenceCategory,
+            onChanged: widget.onChanged,
+          ),
+          SizedBox(height: keyboardOpen ? 4 : 6),
+        ],
         AnimatedBuilder(
           animation: widget.controller,
           builder: (ctx, _) {
@@ -515,6 +534,9 @@ class _SecondBrainRichEditorState extends ConsumerState<SecondBrainRichEditor> {
             final indent = rich?.currentLineIndent ?? 0;
             return TextField(
               controller: widget.controller,
+              focusNode: widget.focusNode,
+              inputFormatters: widget.inputFormatters,
+              style: widget.textStyle,
               textAlign: align,
               minLines: effectiveMinLines,
               maxLines: widget.maxLines,
@@ -554,12 +576,19 @@ class _SecondBrainRichEditorState extends ConsumerState<SecondBrainRichEditor> {
                 );
               },
               decoration: InputDecoration(
-                labelText: widget.labelText,
+                labelText: widget.labelText.trim().isEmpty
+                    ? null
+                    : widget.labelText,
                 hintText: widget.hintText,
                 helperText: indent > 0 ? 'Margem/recuo nível $indent' : null,
                 alignLabelWithHint: true,
-                border: const OutlineInputBorder(),
-                isDense: keyboardOpen,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                isDense: widget.isDense || keyboardOpen,
+                filled: widget.filled,
+                fillColor: widget.fillColor,
+                contentPadding: widget.contentPadding,
               ),
             );
           },

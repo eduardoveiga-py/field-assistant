@@ -87,14 +87,14 @@ class FieldSchedulePresets {
   }
 
   static const List<FieldRegionStyle> defaultRegions = [
-    FieldRegionStyle(id: 'betania', name: 'Betânia', colorHex: '#0D9488'),
-    FieldRegionStyle(id: 'cidade', name: 'Cidade', colorHex: '#2563EB'),
+    FieldRegionStyle(id: 'betania', name: 'Betânia', colorHex: '#15803D'),
+    FieldRegionStyle(id: 'cidade', name: 'Cidade', colorHex: '#1D4ED8'),
     FieldRegionStyle(
       id: 'lago_grande',
       name: 'Lago Grande',
-      colorHex: '#D97706',
+      colorHex: '#C2590A',
     ),
-    FieldRegionStyle(id: 'zoom', name: 'Zoom', colorHex: '#7C3AED'),
+    FieldRegionStyle(id: 'zoom', name: 'Zoom', colorHex: '#6D28D9'),
   ];
 
   static FieldRegionStyle resolveRegion(

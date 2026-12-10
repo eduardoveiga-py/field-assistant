@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
+import 'package:ministerio_pessoal/knowledge/note_cover_config.dart';
 import 'package:ministerio_pessoal/ticuna/models/translation_models.dart';
 import 'package:ministerio_pessoal/ticuna/services/ticuna_pdf_text_renderer.dart';
 import 'package:ministerio_pessoal/ticuna/services/translation_assistant_service.dart';
@@ -16,6 +17,8 @@ import 'package:ministerio_pessoal/ticuna/services/translation_repository.dart';
 import 'package:ministerio_pessoal/ticuna/ticuna_unicode_helper.dart';
 import 'package:ministerio_pessoal/ticuna/widgets/translation_workbench_tab.dart';
 import 'package:ministerio_pessoal/ui/providers.dart';
+import 'package:ministerio_pessoal/ui/widgets/knowledge/note_cover_picker_dialog.dart';
+import 'package:ministerio_pessoal/ui/widgets/knowledge/second_brain_rich_editor.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -177,14 +180,144 @@ PARA AS CONGREGAÇÕES
         expect(editable.controller!.text, 'Taĩene ');
         expect(editable.controller!.selection.baseOffset, 3);
 
-        // Alterna para Paralelo e valida persistência no banco
+        // Alterna para Paralelo e valida persistência no banco e presença do SecondBrainRichEditor em ambos modos
+        expect(find.byType(SecondBrainRichEditor), findsOneWidget);
+        expect(
+          find.byKey(const Key('btn_translation_insert_ref_top')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('btn_translation_cover')), findsOneWidget);
+
         await tester.ensureVisible(
           find.byKey(const Key('btn_toggle_view_mode')),
         );
         await tester.tap(find.byKey(const Key('btn_toggle_view_mode')));
         await tester.pumpAndSettle();
+        expect(find.byType(SecondBrainRichEditor), findsOneWidget);
+
         final reloaded = await repo.loadDocument('doc-wb-test');
         expect(reloaded?.viewMode, 'parallel');
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
+
+    test('Repository & PDF: coverJson, extração de links app://ref e [[wikilinks]], exportação limpa e NotoSans PDF', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = TranslationRepository(db);
+      final coverJson = jsonEncode(
+        NoteCoverConfig.mergeCoverIntoPropertiesMap(
+          const {},
+          const NoteCoverConfig(presetId: 'aurora_indigo', iconId: 'mic'),
+        ),
+      );
+
+      final doc = TranslationDocument(
+        id: 'doc-kb-parity',
+        title: 'Esboço com Capa e Referências',
+        documentType: 'esboco',
+        targetLanguageId: 'tca',
+        coverJson: coverJson,
+        segments: [
+          TranslationSegment.create(
+            sourceText:
+                'Veja [João 3:16](app://ref/bible/43/3/16) e [[Estudo da Fé]].',
+            translatedText:
+                'Nüũ [João 3:16](app://ref/bible/43/3/16) duü̃ü̃güü̃.',
+          ),
+        ],
+        createdAt: DateTime.now().toUtc(),
+        updatedAt: DateTime.now().toUtc(),
+      );
+      final saved = await repo.saveDocument(doc);
+      expect(saved.coverJson, coverJson);
+      expect(saved.references, containsAll(['João 3:16', 'Estudo da Fé']));
+
+      final summaries = await repo.loadDocumentSummaries();
+      final summary = summaries.firstWhere((e) => e.id == 'doc-kb-parity');
+      expect(summary.coverJson, coverJson);
+
+      final pulpitText = TranslationAssistantService.exportInterlinearText(
+        saved,
+      );
+      expect(pulpitText, isNot(contains('app://ref/')));
+      expect(pulpitText, contains('João 3:16'));
+
+      final pdfBytes = await TranslationPdfService.generatePdfBytes(saved);
+      expect(utf8.decode(pdfBytes.take(5).toList()), '%PDF-');
+    });
+
+    testWidgets(
+      'UI Traducoes exibe capa NoteCoverHeaderBackground no card da lista e no editor com chips de referencia',
+      (tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = TranslationRepository(db);
+        final coverJson = jsonEncode(
+          NoteCoverConfig.mergeCoverIntoPropertiesMap(
+            const {},
+            const NoteCoverConfig(presetId: 'aurora_indigo', iconId: 'mic'),
+          ),
+        );
+        final doc = TranslationDocument(
+          id: 'doc-kb-parity-ui',
+          title: 'Esboço com Capa e Referências',
+          documentType: 'esboco',
+          targetLanguageId: 'tca',
+          coverJson: coverJson,
+          segments: [
+            TranslationSegment.create(
+              sourceText: 'Veja [João 3:16](app://ref/bible/43/3/16) e [[Estudo da Fé]].',
+              translatedText:
+                  'Nüũ [João 3:16](app://ref/bible/43/3/16) duü̃ü̃güü̃.',
+            ),
+          ],
+          createdAt: DateTime.now().toUtc(),
+          updatedAt: DateTime.now().toUtc(),
+        );
+        await repo.saveDocument(doc);
+
+        final ticunaLang = AppLanguageEntry(
+          id: 'tca',
+          name: 'Ticuna (Magüta)',
+          code: 'tca',
+          symbol: '🏹',
+          diacritics: '["ĩ","ü̃","ẽ"]',
+          isDefault: true,
+          createdAt: DateTime.now(),
+          updatedAt: DateTime.now(),
+          revision: 1,
+        );
+
+        await tester.binding.setSurfaceSize(const Size(1280, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [databaseProvider.overrideWithValue(db)],
+            child: MaterialApp(
+              home: Scaffold(
+                body: TranslationWorkbenchTab(
+                  activeLang: ticunaLang,
+                  activeDiacritics: TicunaUnicodeHelper.canonicalVowels,
+                  words: const [],
+                  phrases: const [],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(NoteCoverHeaderBackground), findsOneWidget);
+        expect(find.text('Esboço com Capa e Referências'), findsOneWidget);
+
+        await tester.tap(find.text('Esboço com Capa e Referências'));
+        await tester.pumpAndSettle();
+        expect(find.byType(NoteCoverHeaderBackground), findsOneWidget);
+        expect(find.text('João 3:16'), findsWidgets);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 50));

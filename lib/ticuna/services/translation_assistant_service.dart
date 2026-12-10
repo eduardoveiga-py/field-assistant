@@ -340,8 +340,8 @@ class TranslationAssistantService {
     );
   }
 
-  /// Extrai todas as referências bíblicas, formulários e publicações presentes no documento
-  /// para indexação e filtro na aba Traduções.
+  /// Extrai todas as referências bíblicas, links internos `app://ref/...`,
+  /// formulários e publicações presentes no documento para indexação e filtro.
   static List<String> extractAllReferences(TranslationDocument doc) {
     final refs = <String>{};
     final formCodeRx = RegExp(
@@ -349,10 +349,24 @@ class TranslationAssistantService {
       caseSensitive: false,
     );
     final pubQuoteRx = RegExp(r'[“"]([^"”]{4,48})[”"]');
+    final mdLinkRx = RegExp(r'\[([^\]]+)\]\(([^)\s]+)\)');
+    final wikiLinkRx = RegExp(r'\[\[([^\]]+)\]\]');
+    final tagStripRx = RegExp(
+      r'</?(?:u|mark)(?:\s+[^>]*)?>',
+      caseSensitive: false,
+    );
 
     void scan(String text) {
       if (text.trim().isEmpty) return;
       refs.addAll(extractBibleCitations(text).map((c) => c.label));
+      for (final m in mdLinkRx.allMatches(text)) {
+        final label = (m.group(1) ?? '').replaceAll(tagStripRx, '').trim();
+        if (label.isNotEmpty) refs.add(label);
+      }
+      for (final m in wikiLinkRx.allMatches(text)) {
+        final title = (m.group(1) ?? '').trim();
+        if (title.isNotEmpty) refs.add(title);
+      }
       for (final m in formCodeRx.allMatches(text)) {
         final v = m.group(0)?.trim();
         if (v != null && v.isNotEmpty) refs.add(v);
@@ -877,6 +891,28 @@ class TranslationAssistantService {
     return issues;
   }
 
+  /// Converte sintaxe de referências internas (`[Label](app://ref/...)` e `[[Título]]`)
+  /// e tags `<mark>` para exibição limpa em texto simples/PDF/púlpito.
+  static String stripInternalReferenceSyntax(
+    String text, {
+    bool keepMarkdownLinks = false,
+  }) {
+    var out = text;
+    if (!keepMarkdownLinks) {
+      out = out.replaceAllMapped(
+        RegExp(r'\[([^\]]+)\]\((?:app://ref/|https?://)[^)\s]+\)'),
+        (m) => m.group(1) ?? '',
+      );
+      out = out.replaceAllMapped(
+        RegExp(r'\[\[([^\]]+)\]\]'),
+        (m) => m.group(1) ?? '',
+      );
+    }
+    return out
+        .replaceAll(RegExp(r'</?mark(?:\s+[^>]*)?>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'</?p(?:\s+[^>]*)?>', caseSensitive: false), '');
+  }
+
   /// Exporta exatamente no formato interlinear da imagem (PT seguido da tradução abaixo).
   static String exportInterlinearText(
     TranslationDocument doc, {
@@ -905,8 +941,14 @@ class TranslationAssistantService {
     if (buf.isNotEmpty) buf.writeln();
 
     for (final seg in doc.segments) {
-      final src = seg.sourceText.trim();
-      final tr = seg.translatedText.trim();
+      final src = stripInternalReferenceSyntax(
+        seg.sourceText.trim(),
+        keepMarkdownLinks: markdown,
+      );
+      final tr = stripInternalReferenceSyntax(
+        seg.translatedText.trim(),
+        keepMarkdownLinks: markdown,
+      );
       if (src.isEmpty && tr.isEmpty) continue;
 
       if (seg.kind == TranslationSegmentKind.heading) {
@@ -949,13 +991,18 @@ class TranslationAssistantService {
     buf.writeln();
 
     for (final seg in doc.segments) {
-      final tr = seg.translatedText.trim();
+      final tr = stripInternalReferenceSyntax(
+        seg.translatedText.trim(),
+        keepMarkdownLinks: markdown,
+      );
       if (tr.isEmpty) {
         if (seg.kind == TranslationSegmentKind.heading ||
             seg.kind == TranslationSegmentKind.timing) {
-          buf.writeln(
-            markdown ? '## ${seg.sourceText.trim()}' : seg.sourceText.trim(),
+          final fallbackSrc = stripInternalReferenceSyntax(
+            seg.sourceText.trim(),
+            keepMarkdownLinks: markdown,
           );
+          buf.writeln(markdown ? '## $fallbackSrc' : fallbackSrc);
           buf.writeln();
         }
         continue;

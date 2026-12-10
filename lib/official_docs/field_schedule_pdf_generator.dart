@@ -6,6 +6,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../ticuna/services/ticuna_pdf_text_renderer.dart';
+import '../ticuna/ticuna_unicode_helper.dart';
 import 'field_schedule_models.dart';
 import 'field_schedule_presets.dart';
 import 'official_doc_fonts.dart';
@@ -162,7 +163,7 @@ class FieldSchedulePdfGenerator {
     FieldSchedulePdfStyle? overrideStyle,
   }) async {
     final style = overrideStyle ?? FieldSchedulePdfStyle.fromId(doc.styleId);
-    final sansBundle = await OfficialDocFonts.loadPdfBundle('lato');
+    final sansBundle = await OfficialDocFonts.loadPdfBundle('noto_sans');
     final caladeaBundle = await OfficialDocFonts.loadPdfBundle('caladea');
     final bodyBundle = switch (style) {
       FieldSchedulePdfStyle.minimalistTypographic => caladeaBundle,
@@ -196,6 +197,30 @@ class FieldSchedulePdfGenerator {
     );
 
     final sections = _groupByWeek(doc);
+    if (style == FieldSchedulePdfStyle.ticunaOfficial) {
+      const sheetWidth = 270.0 * PdfPageFormat.mm;
+      const outerPad = 11.5 * PdfPageFormat.mm;
+      pdf.addPage(
+        pw.Page(
+          pageFormat: const PdfPageFormat(sheetWidth, double.infinity),
+          margin: pw.EdgeInsets.zero,
+          build: (ctx) => pw.Container(
+            width: sheetWidth,
+            color: PdfColor.fromInt(0xFFEEF2F8),
+            padding: const pw.EdgeInsets.all(outerPad),
+            child: _buildTicunaOfficialSheet(
+              doc,
+              sections,
+              sansBundle,
+              studyImg,
+              tplImg,
+            ),
+          ),
+        ),
+      );
+      return pdf.save();
+    }
+
     final margin = switch (style) {
       FieldSchedulePdfStyle.executiveCompactGrid =>
         const pw.EdgeInsets.fromLTRB(22, 22, 22, 22),
@@ -208,33 +233,14 @@ class FieldSchedulePdfGenerator {
       _ => const pw.EdgeInsets.fromLTRB(28, 26, 28, 26),
     };
 
-    final originalNavy = PdfColor.fromInt(0xFF17327A);
-    final originalBorder = PdfColor.fromInt(0xFFE2E8F0);
-
     pdf.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
         margin: margin,
-        header: style == FieldSchedulePdfStyle.ticunaOfficial
-            ? (ctx) => ctx.pageNumber > 1
-                  ? _buildOriginalTableHeader(
-                      doc,
-                      sansBundle,
-                      originalNavy,
-                      originalBorder,
-                    )
-                  : pw.SizedBox.shrink()
-            : null,
         footer: (ctx) => _buildFooter(doc, style, ctx, sansBundle),
         build: (ctx) {
           final widgets = switch (style) {
-            FieldSchedulePdfStyle.ticunaOfficial => _buildTicunaOfficial(
-              doc,
-              sections,
-              sansBundle,
-              originalNavy,
-              originalBorder,
-            ),
+            FieldSchedulePdfStyle.ticunaOfficial => const <pw.Widget>[],
             FieldSchedulePdfStyle.modernEditorial => _buildModernEditorial(
               doc,
               sections,
@@ -309,37 +315,202 @@ class FieldSchedulePdfGenerator {
   }
 
   // ===========================================================================
-  // ESTILO 1 — PADRÃO ORIGINAL IDÊNTICO AO PDF `TORÜ PURACÜ`
+  // ESTILO 1 — PADRÃO ORIGINAL REFORMULADO (NOTO SANS + ROWSPAN + CORES FIÉIS)
   // ===========================================================================
 
-  static pw.Widget _buildOriginalTableHeader(
-    FieldScheduleDocument doc,
-    OfficialPdfFontBundle font,
-    PdfColor navy,
-    PdfColor borderColor,
+  static ({PdfColor accent, PdfColor tagBg, PdfColor tagText}) _regionColors(
+    FieldRegionStyle reg,
   ) {
-    pw.Widget stackedHdr(String top, String bottom) {
-      return pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            TicunaPdfTextRenderer.text(
-              top,
-              style: pw.TextStyle(
-                font: font.bold,
-                fontSize: 8.2,
-                fontWeight: pw.FontWeight.bold,
-                color: PdfColors.white,
+    final id = reg.id.toLowerCase();
+    if (id.contains('bet')) {
+      return (
+        accent: PdfColor.fromInt(0xFF15803D),
+        tagBg: PdfColor.fromInt(0xFFDCFCE7),
+        tagText: PdfColor.fromInt(0xFF166534),
+      );
+    }
+    if (id.contains('lago')) {
+      return (
+        accent: PdfColor.fromInt(0xFFC2590A),
+        tagBg: PdfColor.fromInt(0xFFFFEDD5),
+        tagText: PdfColor.fromInt(0xFF9A3412),
+      );
+    }
+    if (id.contains('zoom')) {
+      return (
+        accent: PdfColor.fromInt(0xFF6D28D9),
+        tagBg: PdfColor.fromInt(0xFFEDE9FE),
+        tagText: PdfColor.fromInt(0xFF5B21B6),
+      );
+    }
+    final custom = _hex(reg.colorHex, PdfColor.fromInt(0xFF1D4ED8));
+    if (id.contains('cid')) {
+      return (
+        accent: PdfColor.fromInt(0xFF1D4ED8),
+        tagBg: PdfColor.fromInt(0xFFDBEAFE),
+        tagText: PdfColor.fromInt(0xFF1E40AF),
+      );
+    }
+    return (accent: custom, tagBg: _tint(custom, 0.85), tagText: custom);
+  }
+
+  static String _formatHeaderDateChip(FieldScheduleDocument doc) {
+    const ptMonths = [
+      'Janeiro',
+      'Fevereiro',
+      'Março',
+      'Abril',
+      'Maio',
+      'Junho',
+      'Julho',
+      'Agosto',
+      'Setembro',
+      'Outubro',
+      'Novembro',
+      'Dezembro',
+    ];
+    final mName = ptMonths[(doc.month - 1).clamp(0, 11)];
+    final dates =
+        doc.entries.map((e) => e.parsedDate).whereType<DateTime>().toList()
+          ..sort();
+    if (dates.isEmpty) {
+      return '$mName · ${doc.year}';
+    }
+    final first = dates.first;
+    final last = dates.last;
+    final d1 = first.day.toString().padLeft(2, '0');
+    final d2 = last.day.toString().padLeft(2, '0');
+    if (d1 == d2) return '$d1 de $mName · ${doc.year}';
+    return '$d1 a $d2 de $mName · ${doc.year}';
+  }
+
+  static String _formatWeekDateRange(List<FieldScheduleEntry> entries) {
+    const capDays = [
+      'Segunda',
+      'Terça',
+      'Quarta',
+      'Quinta',
+      'Sexta',
+      'Sábado',
+      'Domingo',
+    ];
+    final dates =
+        entries.map((e) => e.parsedDate).whereType<DateTime>().toList()..sort();
+    if (dates.isEmpty) return '';
+    final f = dates.first;
+    final l = dates.last;
+    final fStr = '${capDays[f.weekday - 1]} ${f.day}';
+    if (f.year == l.year && f.month == l.month && f.day == l.day) return fStr;
+    return '$fStr a ${capDays[l.weekday - 1]} ${l.day}';
+  }
+
+  static List<({String dateIso, List<FieldScheduleEntry> entries})> _groupByDay(
+    List<FieldScheduleEntry> weekEntries,
+  ) {
+    final map = <String, List<FieldScheduleEntry>>{};
+    for (final e in weekEntries) {
+      map.putIfAbsent(e.dateIso, () => []).add(e);
+    }
+    final keys = map.keys.toList()..sort();
+    return [
+      for (final k in keys)
+        (
+          dateIso: k,
+          entries: map[k]!..sort((a, b) => a.time.compareTo(b.time)),
+        ),
+    ];
+  }
+
+  static pw.Widget _buildWeekBannerPill(
+    String weekTitle,
+    String rangeLabel,
+    OfficialPdfFontBundle font,
+  ) {
+    return pw.Container(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 22, vertical: 5.5),
+      decoration: pw.BoxDecoration(
+        color: PdfColor.fromInt(0xFFEAF0FA),
+        borderRadius: pw.BorderRadius.circular(8),
+        border: pw.Border.all(color: PdfColor.fromInt(0xFFC8D7EE), width: 1),
+      ),
+      child: pw.Row(
+        mainAxisSize: pw.MainAxisSize.min,
+        children: [
+          TicunaPdfTextRenderer.text(
+            weekTitle,
+            style: pw.TextStyle(
+              font: font.bold,
+              fontSize: 10.8,
+              color: PdfColor.fromInt(0xFF163360),
+            ),
+          ),
+          if (rangeLabel.isNotEmpty) ...[
+            pw.Padding(
+              padding: const pw.EdgeInsets.symmetric(horizontal: 8),
+              child: pw.Text(
+                '•',
+                style: pw.TextStyle(
+                  font: font.bold,
+                  fontSize: 11,
+                  color: PdfColor.fromInt(0xFFC79238),
+                ),
               ),
             ),
-            pw.SizedBox(height: 1),
             pw.Text(
-              bottom,
+              rangeLabel,
               style: pw.TextStyle(
-                font: font.base,
-                fontSize: 6.5,
-                color: PdfColor.fromInt(0xFFDCE6FB),
+                font: font.weight500,
+                fontSize: 10.4,
+                color: PdfColor.fromInt(0xFF3E567A),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  static pw.Widget _buildSchedTableHeader(OfficialPdfFontBundle font) {
+    pw.Widget hdrCell(
+      String ticuna,
+      String pt, {
+      bool alignLeft = false,
+      bool drawRightBorder = true,
+    }) {
+      return pw.Container(
+        padding: pw.EdgeInsets.fromLTRB(alignLeft ? 12 : 8, 10, 8, 9),
+        decoration: pw.BoxDecoration(
+          border: drawRightBorder
+              ? pw.Border(
+                  right: pw.BorderSide(
+                    color: PdfColor.fromInt(0xFF2D4870),
+                    width: 0.8,
+                  ),
+                )
+              : null,
+        ),
+        child: pw.Column(
+          crossAxisAlignment: alignLeft
+              ? pw.CrossAxisAlignment.start
+              : pw.CrossAxisAlignment.center,
+          children: [
+            TicunaPdfTextRenderer.text(
+              ticuna,
+              style: pw.TextStyle(
+                font: font.bold,
+                fontSize: 8.6,
+                letterSpacing: 0.32,
+                color: PdfColor.fromInt(0xFFF4D595),
+              ),
+            ),
+            pw.SizedBox(height: 2),
+            pw.Text(
+              pt,
+              style: pw.TextStyle(
+                font: font.weight600,
+                fontSize: 7.3,
+                letterSpacing: 0.52,
+                color: PdfColor.fromInt(0xFFD7E3F5),
               ),
             ),
           ],
@@ -348,420 +519,874 @@ class FieldSchedulePdfGenerator {
     }
 
     return pw.Table(
-      border: pw.TableBorder(
-        top: pw.BorderSide(color: navy, width: 0.6),
-        bottom: pw.BorderSide(color: navy, width: 0.6),
-        left: pw.BorderSide(color: navy, width: 0.6),
-        right: pw.BorderSide(color: navy, width: 0.6),
-      ),
       columnWidths: const {
-        0: pw.FlexColumnWidth(0.90),
-        1: pw.FlexColumnWidth(0.76),
-        2: pw.FlexColumnWidth(2.70),
-        3: pw.FlexColumnWidth(1.52),
-        4: pw.FlexColumnWidth(1.12),
-        5: pw.FlexColumnWidth(1.00),
+        0: pw.FlexColumnWidth(11.8),
+        1: pw.FlexColumnWidth(8.5),
+        2: pw.FlexColumnWidth(40.2),
+        3: pw.FlexColumnWidth(17.5),
+        4: pw.FlexColumnWidth(12.0),
+        5: pw.FlexColumnWidth(10.0),
       },
       children: [
         pw.TableRow(
-          decoration: pw.BoxDecoration(color: navy),
+          decoration: pw.BoxDecoration(color: PdfColor.fromInt(0xFF162E52)),
           children: [
-            stackedHdr('NGUNEÜ̃', 'DIA'),
-            stackedHdr('ORA', 'HORÁRIO'),
-            stackedHdr('PURACÜ', 'ATIVIDADE'),
-            stackedHdr('NGETÁ', 'LOCAL (SAÍDA)'),
-            stackedHdr('NAMAÃ CUÁ\'CÜ', 'DIRIGENTE'),
-            stackedHdr('MAPAPANE', 'TERRITÓRIO'),
+            hdrCell('NGUNEÜ̃', 'DIA'),
+            hdrCell('ORA', 'HORÁRIO'),
+            hdrCell('PURACÜ', 'ATIVIDADE', alignLeft: true),
+            hdrCell('NGETÁ', 'LOCAL (SAÍDA)', alignLeft: true),
+            hdrCell('NAMAÃ CUÁ\'CÜ', 'DIRIGENTE'),
+            hdrCell('MAPAPANE', 'TERRITÓRIO', drawRightBorder: false),
           ],
         ),
       ],
     );
   }
 
-  static List<pw.Widget> _buildTicunaOfficial(
+  static pw.Widget _buildTicunaOfficialSheet(
     FieldScheduleDocument doc,
     List<_WeekSection> sections,
     OfficialPdfFontBundle font,
-    PdfColor navy,
-    PdfColor borderColor,
+    pw.MemoryImage? studyImg,
+    pw.MemoryImage? tplImg,
   ) {
-    final cobaltBar = PdfColor.fromInt(0xFF1D4ED8);
-    final slate = PdfColor.fromInt(0xFF475569);
-    final weekBg = PdfColor.fromInt(0xFFDCE6FB);
+    final dateChipText = _formatHeaderDateChip(doc);
+    final topBannerTitle = sections.length == 1
+        ? sections.first.headerLabel
+        : 'Programação Completa · Semanas ${sections.isEmpty ? '1' : '${sections.first.weekIndex} a ${sections.last.weekIndex}'}';
+    final topBannerRange = sections.length == 1
+        ? _formatWeekDateRange(sections.first.entries)
+        : dateChipText;
 
-    final widgets = <pw.Widget>[
-      // Cabeçalho fiel ao original: tarja vertical azul à esquerda
-      pw.Container(
-        decoration: pw.BoxDecoration(
-          border: pw.Border(left: pw.BorderSide(color: cobaltBar, width: 3.2)),
-        ),
-        padding: const pw.EdgeInsets.only(left: 10, top: 2, bottom: 2),
+    return pw.Container(
+      decoration: pw.BoxDecoration(
+        color: PdfColors.white,
+        borderRadius: pw.BorderRadius.circular(16),
+        border: pw.Border.all(color: PdfColor.fromInt(0xFFD4DDEA), width: 1.5),
+      ),
+      child: pw.ClipRRect(
+        horizontalRadius: 15,
+        verticalRadius: 15,
         child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          mainAxisSize: pw.MainAxisSize.min,
           children: [
-            TicunaPdfTextRenderer.text(
-              doc.eyebrow,
-              style: pw.TextStyle(
-                font: font.bold,
-                fontSize: 7.8,
-                fontWeight: pw.FontWeight.bold,
-                color: cobaltBar,
-                letterSpacing: 0.5,
-              ),
-            ),
-            pw.SizedBox(height: 3),
-            TicunaPdfTextRenderer.text(
-              doc.mainHeading,
-              style: pw.TextStyle(
-                font: font.bold,
-                fontSize: 17.5,
-                fontWeight: pw.FontWeight.bold,
-                color: PdfColor.fromInt(0xFF0F172A),
-              ),
-            ),
-            if (doc.congregationSubtitle.trim().isNotEmpty) ...[
-              pw.SizedBox(height: 2),
-              TicunaPdfTextRenderer.text(
-                doc.congregationSubtitle,
-                style: pw.TextStyle(
-                  font: font.base,
-                  fontSize: 9.2,
-                  color: slate,
+            // 1. Cabeçalho Navy Gradiente + Destaque Dourado 4px
+            pw.Container(
+              padding: const pw.EdgeInsets.fromLTRB(28, 22, 28, 18),
+              decoration: pw.BoxDecoration(
+                gradient: pw.LinearGradient(
+                  begin: pw.Alignment.topLeft,
+                  end: pw.Alignment.bottomRight,
+                  colors: [
+                    PdfColor.fromInt(0xFF0F2342),
+                    PdfColor.fromInt(0xFF1B3B6F),
+                    PdfColor.fromInt(0xFF244C8A),
+                  ],
+                  stops: const [0.0, 0.6, 1.0],
+                ),
+                border: pw.Border(
+                  bottom: pw.BorderSide(
+                    color: PdfColor.fromInt(0xFFD4A14A),
+                    width: 4,
+                  ),
                 ),
               ),
-            ],
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: pw.CrossAxisAlignment.center,
+                    children: [
+                      pw.Expanded(
+                        child: TicunaPdfTextRenderer.text(
+                          doc.eyebrow.toUpperCase(),
+                          style: pw.TextStyle(
+                            font: font.weight600,
+                            fontSize: 9.3,
+                            letterSpacing: 1.35,
+                            color: PdfColor.fromInt(0xFFE8C988),
+                          ),
+                        ),
+                      ),
+                      pw.SizedBox(width: 12),
+                      pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 4,
+                        ),
+                        decoration: pw.BoxDecoration(
+                          color: PdfColor.fromInt(0xFF32548B),
+                          borderRadius: pw.BorderRadius.circular(7.5),
+                          border: pw.Border.all(
+                            color: PdfColor.fromInt(0xFF5D7EB3),
+                            width: 1,
+                          ),
+                        ),
+                        child: pw.Text(
+                          dateChipText,
+                          style: pw.TextStyle(
+                            font: font.weight600,
+                            fontSize: 9.3,
+                            color: PdfColors.white,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  pw.SizedBox(height: 8),
+                  TicunaPdfTextRenderer.text(
+                    doc.mainHeading,
+                    style: pw.TextStyle(
+                      font: font.bold,
+                      fontSize: 21.5,
+                      letterSpacing: 0.55,
+                      color: PdfColors.white,
+                    ),
+                  ),
+                  if (doc.congregationSubtitle.trim().isNotEmpty) ...[
+                    pw.SizedBox(height: 4),
+                    TicunaPdfTextRenderer.text(
+                      doc.congregationSubtitle,
+                      style: pw.TextStyle(
+                        font: font.base,
+                        fontSize: 11.3,
+                        letterSpacing: 0.2,
+                        color: PdfColor.fromInt(0xFFD6E3F8),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+
+            // 2. Meta-bar (.week-banner + 4 legendas arredondadas)
+            pw.Container(
+              padding: const pw.EdgeInsets.fromLTRB(24, 13, 24, 12),
+              decoration: pw.BoxDecoration(
+                color: PdfColor.fromInt(0xFFF8FAFD),
+                border: pw.Border(
+                  bottom: pw.BorderSide(
+                    color: PdfColor.fromInt(0xFFE2E8F0),
+                    width: 1,
+                  ),
+                ),
+              ),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.center,
+                children: [
+                  _buildWeekBannerPill(topBannerTitle, topBannerRange, font),
+                  pw.SizedBox(height: 10),
+                  pw.Wrap(
+                    alignment: pw.WrapAlignment.center,
+                    spacing: 10,
+                    runSpacing: 6,
+                    children: [
+                      for (final reg in doc.regions)
+                        pw.Container(
+                          padding: const pw.EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 3.5,
+                          ),
+                          decoration: pw.BoxDecoration(
+                            color: PdfColors.white,
+                            borderRadius: pw.BorderRadius.circular(7.5),
+                            border: pw.Border.all(
+                              color: PdfColor.fromInt(0xFFDCE4F0),
+                              width: 1,
+                            ),
+                          ),
+                          child: pw.Row(
+                            mainAxisSize: pw.MainAxisSize.min,
+                            children: [
+                              pw.Container(
+                                width: 8.5,
+                                height: 8.5,
+                                decoration: pw.BoxDecoration(
+                                  color: _regionColors(reg).accent,
+                                  shape: pw.BoxShape.circle,
+                                ),
+                              ),
+                              pw.SizedBox(width: 6),
+                              pw.Text(
+                                reg.name,
+                                style: pw.TextStyle(
+                                  font: font.weight600,
+                                  fontSize: 8.9,
+                                  color: PdfColor.fromInt(0xFF334155),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            // 3. Tabela Principal (table.sched) com Day Grouping (rowspan)
+            pw.Padding(
+              padding: const pw.EdgeInsets.fromLTRB(20, 14, 20, 6),
+              child: pw.Container(
+                decoration: pw.BoxDecoration(
+                  borderRadius: pw.BorderRadius.circular(10),
+                  border: pw.Border.all(
+                    color: PdfColor.fromInt(0xFFD5DFEC),
+                    width: 1,
+                  ),
+                ),
+                child: pw.ClipRRect(
+                  horizontalRadius: 9,
+                  verticalRadius: 9,
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                    mainAxisSize: pw.MainAxisSize.min,
+                    children: [
+                      _buildSchedTableHeader(font),
+                      for (final sec in sections) ...[
+                        if (sections.length > 1 && doc.showWeekDividers)
+                          pw.Container(
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            decoration: pw.BoxDecoration(
+                              color: PdfColor.fromInt(0xFFF3F7FD),
+                              border: pw.Border(
+                                bottom: pw.BorderSide(
+                                  color: PdfColor.fromInt(0xFFC8D7EE),
+                                  width: 1.2,
+                                ),
+                              ),
+                            ),
+                            child: pw.Center(
+                              child: _buildWeekBannerPill(
+                                sec.headerLabel,
+                                _formatWeekDateRange(sec.entries),
+                                font,
+                              ),
+                            ),
+                          ),
+                        ..._buildGroupedDayTables(
+                          doc,
+                          sec.entries,
+                          font,
+                          isLastSection: sec == sections.last,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+            // Nota opcional do rodapé
+            if (doc.footerNote.trim().isNotEmpty)
+              pw.Padding(
+                padding: const pw.EdgeInsets.fromLTRB(20, 6, 20, 4),
+                child: pw.Container(
+                  padding: const pw.EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: pw.BoxDecoration(
+                    color: PdfColor.fromInt(0xFFF8FAFC),
+                    borderRadius: pw.BorderRadius.circular(8),
+                    border: pw.Border.all(
+                      color: PdfColor.fromInt(0xFFE2E8F0),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: TicunaPdfTextRenderer.text(
+                    doc.footerNote,
+                    style: pw.TextStyle(
+                      font: font.base,
+                      fontSize: 8.8,
+                      color: PdfColor.fromInt(0xFF475569),
+                    ),
+                  ),
+                ),
+              ),
+
+            // 4. Ilustrações Ministeriais (.footer-art)
+            if (doc.includeBottomIllustrations)
+              pw.Container(
+                color: PdfColors.white,
+                padding: const pw.EdgeInsets.fromLTRB(26, 16, 26, 14),
+                child: pw.Center(
+                  child: pw.SizedBox(
+                    width: 440,
+                    child: _buildBottomIllustrations(studyImg, tplImg, font),
+                  ),
+                ),
+              ),
+
+            // 5. Rodapé Inferior 3 Colunas (.footer-bar)
+            pw.Container(
+              padding: const pw.EdgeInsets.symmetric(
+                horizontal: 22,
+                vertical: 9,
+              ),
+              decoration: pw.BoxDecoration(
+                color: PdfColor.fromInt(0xFFF8FAFD),
+                border: pw.Border(
+                  top: pw.BorderSide(
+                    color: PdfColor.fromInt(0xFFE2E8F0),
+                    width: 1,
+                  ),
+                ),
+              ),
+              child: pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: pw.CrossAxisAlignment.center,
+                children: [
+                  TicunaPdfTextRenderer.text(
+                    doc.mainHeading,
+                    style: pw.TextStyle(
+                      font: font.weight500,
+                      fontSize: 8.1,
+                      color: PdfColor.fromInt(0xFF64748B),
+                    ),
+                  ),
+                  TicunaPdfTextRenderer.text(
+                    '$topBannerTitle · $topBannerRange',
+                    style: pw.TextStyle(
+                      font: font.weight600,
+                      fontSize: 8.2,
+                      color: PdfColor.fromInt(0xFF334155),
+                    ),
+                  ),
+                  TicunaPdfTextRenderer.text(
+                    doc.congregationSubtitle,
+                    style: pw.TextStyle(
+                      font: font.weight500,
+                      fontSize: 8.1,
+                      color: PdfColor.fromInt(0xFF64748B),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
-      pw.SizedBox(height: 10),
+    );
+  }
 
-      // Faixa de legenda horizontal com barras verticais por região
-      pw.Container(
-        width: double.infinity,
-        padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-        decoration: pw.BoxDecoration(
-          border: pw.Border(
-            top: pw.BorderSide(color: borderColor, width: 0.8),
-            bottom: pw.BorderSide(color: borderColor, width: 0.8),
-          ),
-        ),
-        child: pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [for (final reg in doc.regions) _legendChip(reg, font)],
-        ),
-      ),
-      pw.SizedBox(height: 10),
+  static List<pw.Widget> _buildGroupedDayTables(
+    FieldScheduleDocument doc,
+    List<FieldScheduleEntry> weekEntries,
+    OfficialPdfFontBundle font, {
+    required bool isLastSection,
+  }) {
+    final dayGroups = _groupByDay(weekEntries);
+    final widgets = <pw.Widget>[];
 
-      // Cabeçalho azul-marinho da tabela (página 1)
-      _buildOriginalTableHeader(doc, font, navy, borderColor),
-    ];
+    for (var dIdx = 0; dIdx < dayGroups.length; dIdx++) {
+      final dg = dayGroups[dIdx];
+      final dayEntries = dg.entries;
+      if (dayEntries.isEmpty) continue;
+      final firstEntry = dayEntries.first;
+      final isEvenDay = dIdx.isOdd;
+      final isLastDay = dIdx == dayGroups.length - 1;
 
-    for (final sec in sections) {
-      if (doc.showWeekDividers) {
-        widgets.add(
-          pw.Container(
-            width: double.infinity,
-            padding: const pw.EdgeInsets.symmetric(
-              horizontal: 8,
-              vertical: 4.5,
-            ),
-            decoration: pw.BoxDecoration(
-              color: weekBg,
-              border: pw.Border(
-                left: pw.BorderSide(color: borderColor, width: 0.6),
-                right: pw.BorderSide(color: borderColor, width: 0.6),
-                bottom: pw.BorderSide(color: borderColor, width: 0.6),
-              ),
-            ),
-            child: pw.Center(
-              child: TicunaPdfTextRenderer.text(
-                sec.headerLabel,
-                style: pw.TextStyle(
-                  font: font.bold,
-                  fontSize: 8.6,
-                  fontWeight: pw.FontWeight.bold,
-                  color: navy,
-                ),
-              ),
-            ),
-          ),
-        );
+      final (wdUpper, rawDayNum) = _splitDayParts(firstEntry);
+      final dayNumPadded = rawDayNum.isEmpty ? '' : rawDayNum.padLeft(2, '0');
+
+      final specialEntries = dayEntries
+          .where((e) => e.isHolidayOrSpecial || e.subLabel.trim().isNotEmpty)
+          .toList();
+      final hasHoliday = specialEntries.any(
+        (e) =>
+            e.highlightBadge.toLowerCase().contains('feriado') ||
+            e.subLabel.toLowerCase().contains('feriado'),
+      );
+      final hasScVisit =
+          !hasHoliday &&
+          specialEntries.any(
+            (e) =>
+                e.highlightBadge.toLowerCase().contains('sc') ||
+                e.subLabel.toLowerCase().contains('superintendente'),
+          );
+
+      final customDayBg = dayEntries
+          .map((e) => e.bgColorHex.trim())
+          .firstWhere((h) => h.isNotEmpty, orElse: () => '');
+      final customTagFg = dayEntries
+          .map((e) => e.tagColorHex.trim())
+          .firstWhere((h) => h.isNotEmpty, orElse: () => '');
+
+      final PdfColor dayCellBg;
+      final PdfColor rowBg;
+      if (hasHoliday) {
+        dayCellBg = PdfColor.fromInt(0xFFFEF3C7);
+        rowBg = PdfColor.fromInt(0xFFFFFBEB);
+      } else if (hasScVisit) {
+        dayCellBg = PdfColor.fromInt(0xFFDBEAFE);
+        rowBg = PdfColor.fromInt(0xFFF0F7FF);
+      } else if (customDayBg.isNotEmpty) {
+        final parsed = _hex(customDayBg, PdfColor.fromInt(0xFFF1F5FB));
+        dayCellBg = parsed;
+        rowBg = _tint(parsed, 0.55);
+      } else {
+        dayCellBg = isEvenDay
+            ? PdfColor.fromInt(0xFFE9F0FA)
+            : PdfColor.fromInt(0xFFF1F5FB);
+        rowBg = isEvenDay ? PdfColor.fromInt(0xFFF8FAFD) : PdfColors.white;
       }
 
-      final rows = <pw.TableRow>[];
-      for (var i = 0; i < sec.entries.length; i++) {
-        final entry = sec.entries[i];
-        final reg = FieldSchedulePresets.resolveRegion(
-          doc.regions,
-          entry.regionId,
-        );
-        final regColor = _hex(
-          entry.regionColorHex.isNotEmpty ? entry.regionColorHex : reg.colorHex,
-          PdfColor.fromInt(0xFF2563EB),
-        );
-        final rowBg = _rowBackground(entry, i);
-        final (wdUpper, dayNum) = _splitDayParts(entry);
-        final (actPrimary, actSecondary) = _orderedActivityLines(doc, entry);
-        final (locPrimary, locSecondary) = _orderedLocationLines(doc, entry);
-        final tagColor = _tagForeground(
-          entry,
-          entry.isHolidayOrSpecial ? PdfColor.fromInt(0xFFB45309) : regColor,
-        );
+      final dayNumBg = hasHoliday
+          ? PdfColor.fromInt(0xFFB45309)
+          : (hasScVisit
+                ? PdfColor.fromInt(0xFF1D4ED8)
+                : (customTagFg.isNotEmpty
+                      ? _hex(customTagFg, PdfColor.fromInt(0xFF1B3B6F))
+                      : PdfColor.fromInt(0xFF1B3B6F)));
 
-        rows.add(
-          pw.TableRow(
-            decoration: pw.BoxDecoration(color: rowBg),
+      final dayBadgeText = specialEntries.isNotEmpty
+          ? (specialEntries.first.subLabel.trim().isNotEmpty
+                ? specialEntries.first.subLabel.trim()
+                : specialEntries.first.highlightBadge.trim())
+          : '';
+
+      widgets.add(
+        pw.Container(
+          decoration: (!isLastDay || !isLastSection)
+              ? pw.BoxDecoration(
+                  border: pw.Border(
+                    bottom: pw.BorderSide(
+                      color: PdfColor.fromInt(0xFFC8D5E6),
+                      width: 2.0,
+                    ),
+                  ),
+                )
+              : null,
+          child: pw.Table(
+            defaultVerticalAlignment: pw.TableCellVerticalAlignment.middle,
+            border: pw.TableBorder(
+              verticalInside: pw.BorderSide(
+                color: PdfColor.fromInt(0xFFD5DFEC),
+                width: 1.6,
+              ),
+            ),
+            columnWidths: const {
+              0: pw.FlexColumnWidth(11.8),
+              1: pw.FlexColumnWidth(88.2),
+            },
             children: [
-              // Coluna 1: NGUNEÜ̃ DIA (TERÇA \n 8)
-              pw.Padding(
-                padding: const pw.EdgeInsets.symmetric(
-                  horizontal: 5,
-                  vertical: 5,
-                ),
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.center,
-                  children: [
-                    pw.Text(
-                      wdUpper,
-                      style: pw.TextStyle(
-                        font: font.base,
-                        fontSize: 6.8,
-                        color: slate,
-                      ),
+              pw.TableRow(
+                children: [
+                  // Célula agrupada do Dia (rowspan visual centralizado)
+                  pw.Container(
+                    color: dayCellBg,
+                    padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 10,
                     ),
-                    if (dayNum.isNotEmpty)
-                      pw.Text(
-                        dayNum,
-                        style: pw.TextStyle(
-                          font: font.bold,
-                          fontSize: 9.2,
-                          fontWeight: pw.FontWeight.bold,
-                          color: entry.isHolidayOrSpecial
-                              ? tagColor
-                              : PdfColor.fromInt(0xFF0F172A),
-                        ),
-                      ),
-                    if (entry.subLabel.trim().isNotEmpty) ...[
-                      pw.SizedBox(height: 1.5),
-                      TicunaPdfTextRenderer.text(
-                        entry.subLabel,
-                        textAlign: pw.TextAlign.center,
-                        style: pw.TextStyle(
-                          font: font.bold,
-                          fontSize: 6.0,
-                          color: tagColor,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              // Coluna 2: ORA HORÁRIO
-              pw.Padding(
-                padding: const pw.EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 5,
-                ),
-                child: pw.Text(
-                  entry.time,
-                  style: pw.TextStyle(
-                    font: font.bold,
-                    fontSize: 8.5,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColor.fromInt(0xFF0F172A),
-                  ),
-                ),
-              ),
-              // Coluna 3: PURACÜ ATIVIDADE (tarja lateral colorida + Região: + Ticuna + (PT))
-              pw.Padding(
-                padding: const pw.EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 5,
-                ),
-                child: pw.Container(
-                  decoration: pw.BoxDecoration(
-                    border: pw.Border(
-                      left: pw.BorderSide(color: regColor, width: 2.6),
-                    ),
-                  ),
-                  padding: const pw.EdgeInsets.only(left: 5),
-                  child: pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.start,
-                    children: [
-                      TicunaPdfTextRenderer.richRuns(
-                        [
-                          (
-                            text:
-                                '${entry.regionName.isNotEmpty ? entry.regionName : reg.name}: ',
-                            bold: true,
-                            italic: false,
-                            underline: false,
-                          ),
-                          (
-                            text: actPrimary,
-                            bold: false,
-                            italic: false,
-                            underline: false,
-                          ),
-                        ],
-                        fonts: font,
-                        fontSize: 8.1,
-                        color: PdfColor.fromInt(0xFF0F172A),
-                        lineSpacing: 1.4,
-                      ),
-                      if (actSecondary.isNotEmpty) ...[
-                        pw.SizedBox(height: 1.5),
-                        TicunaPdfTextRenderer.text(
-                          entry.highlightBadge.trim().isNotEmpty &&
-                                  !entry.highlightBadge.toLowerCase().contains(
-                                    'feriado',
-                                  )
-                              ? '$actSecondary  ${entry.highlightBadge.trim()}'
-                              : actSecondary,
+                    child: pw.Column(
+                      mainAxisAlignment: pw.MainAxisAlignment.center,
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
+                      children: [
+                        pw.Text(
+                          wdUpper,
+                          textAlign: pw.TextAlign.center,
                           style: pw.TextStyle(
-                            font: font.base,
-                            fontSize: 7.4,
-                            color: slate,
+                            font: font.bold,
+                            fontSize: 8.4,
+                            letterSpacing: 0.45,
+                            color: PdfColor.fromInt(0xFF1E3A5F),
                           ),
                         ),
-                      ],
-                      if (entry.highlightBadge.trim().isNotEmpty &&
-                          (entry.highlightBadge.toLowerCase().contains(
-                                'feriado',
-                              ) ||
-                              entry.tagColorHex.trim().isNotEmpty ||
-                              actSecondary.isEmpty)) ...[
-                        pw.SizedBox(height: 2),
-                        pw.Container(
-                          padding: const pw.EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 1.2,
-                          ),
-                          decoration: pw.BoxDecoration(
-                            color: _tint(tagColor, 0.84),
-                            borderRadius: pw.BorderRadius.circular(3),
-                          ),
-                          child: TicunaPdfTextRenderer.text(
-                            entry.highlightBadge,
-                            style: pw.TextStyle(
-                              font: font.bold,
-                              fontSize: 6.4,
-                              color: tagColor,
+                        if (dayNumPadded.isNotEmpty) ...[
+                          pw.SizedBox(height: 4),
+                          pw.Container(
+                            constraints: const pw.BoxConstraints(minWidth: 34),
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 3.5,
+                            ),
+                            decoration: pw.BoxDecoration(
+                              color: dayNumBg,
+                              borderRadius: pw.BorderRadius.circular(8),
+                            ),
+                            child: pw.Text(
+                              dayNumPadded,
+                              textAlign: pw.TextAlign.center,
+                              style: pw.TextStyle(
+                                font: font.bold,
+                                fontSize: 11.8,
+                                color: PdfColors.white,
+                              ),
                             ),
                           ),
-                        ),
+                        ],
+                        if (dayBadgeText.isNotEmpty) ...[
+                          pw.SizedBox(height: 4),
+                          pw.Container(
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 2,
+                            ),
+                            decoration: pw.BoxDecoration(
+                              color: PdfColors.white,
+                              borderRadius: pw.BorderRadius.circular(5),
+                              border: pw.Border.all(
+                                color: _tint(dayNumBg, 0.55),
+                                width: 0.7,
+                              ),
+                            ),
+                            child: TicunaPdfTextRenderer.text(
+                              dayBadgeText,
+                              textAlign: pw.TextAlign.center,
+                              style: pw.TextStyle(
+                                font: font.weight600,
+                                fontSize: 6.4,
+                                color: dayNumBg,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
+                    ),
+                  ),
+
+                  // Colunas 2..6 (saídas do dia)
+                  pw.Table(
+                    defaultVerticalAlignment:
+                        pw.TableCellVerticalAlignment.middle,
+                    border: pw.TableBorder(
+                      horizontalInside: pw.BorderSide(
+                        color: PdfColor.fromInt(0xFFE6ECF4),
+                        width: 1.0,
+                      ),
+                    ),
+                    columnWidths: const {
+                      0: pw.FlexColumnWidth(8.5),
+                      1: pw.FlexColumnWidth(40.2),
+                      2: pw.FlexColumnWidth(17.5),
+                      3: pw.FlexColumnWidth(12.0),
+                      4: pw.FlexColumnWidth(10.0),
+                    },
+                    children: [
+                      for (final entry in dayEntries)
+                        _buildOutingRow(doc, entry, font, rowBg),
                     ],
                   ),
-                ),
-              ),
-              // Coluna 4: NGETÁ LOCAL (SAÍDA)
-              pw.Padding(
-                padding: const pw.EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 5,
-                ),
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    TicunaPdfTextRenderer.text(
-                      locPrimary,
-                      style: pw.TextStyle(
-                        font: font.bold,
-                        fontSize: 8.0,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColor.fromInt(0xFF0F172A),
-                      ),
-                    ),
-                    if (locSecondary.isNotEmpty) ...[
-                      pw.SizedBox(height: 1),
-                      TicunaPdfTextRenderer.text(
-                        locSecondary,
-                        style: pw.TextStyle(
-                          font: font.base,
-                          fontSize: 7.3,
-                          color: slate,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              // Coluna 5: NAMAÃ CUÁ'CÜ DIRIGENTE
-              pw.Padding(
-                padding: const pw.EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 5,
-                ),
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    TicunaPdfTextRenderer.text(
-                      entry.conductor,
-                      style: pw.TextStyle(
-                        font: font.bold,
-                        fontSize: 8.1,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColor.fromInt(0xFF0F172A),
-                      ),
-                    ),
-                    if (entry.note.trim().isNotEmpty)
-                      TicunaPdfTextRenderer.text(
-                        entry.note,
-                        style: pw.TextStyle(
-                          font: font.italic,
-                          fontSize: 6.9,
-                          color: slate,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              // Coluna 6: MAPAPANE TERRITÓRIO
-              pw.Padding(
-                padding: const pw.EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 5,
-                ),
-                child: entry.territory.trim().isNotEmpty
-                    ? TicunaPdfTextRenderer.text(
-                        entry.territory.trim(),
-                        style: pw.TextStyle(
-                          font: font.bold,
-                          fontSize: 7.8,
-                          fontWeight: pw.FontWeight.bold,
-                          color: navy,
-                        ),
-                      )
-                    : pw.SizedBox.shrink(),
+                ],
               ),
             ],
           ),
-        );
-      }
-
-      widgets.add(
-        pw.Table(
-          border: pw.TableBorder(
-            left: pw.BorderSide(color: borderColor, width: 0.6),
-            right: pw.BorderSide(color: borderColor, width: 0.6),
-            bottom: pw.BorderSide(color: borderColor, width: 0.6),
-            horizontalInside: pw.BorderSide(color: borderColor, width: 0.5),
-          ),
-          columnWidths: const {
-            0: pw.FlexColumnWidth(0.90),
-            1: pw.FlexColumnWidth(0.76),
-            2: pw.FlexColumnWidth(2.70),
-            3: pw.FlexColumnWidth(1.52),
-            4: pw.FlexColumnWidth(1.12),
-            5: pw.FlexColumnWidth(1.00),
-          },
-          children: rows,
         ),
       );
     }
 
     return widgets;
+  }
+
+  static pw.TableRow _buildOutingRow(
+    FieldScheduleDocument doc,
+    FieldScheduleEntry entry,
+    OfficialPdfFontBundle font,
+    PdfColor rowBg,
+  ) {
+    final reg = FieldSchedulePresets.resolveRegion(doc.regions, entry.regionId);
+    final colors = _regionColors(reg);
+    final (actPrimary, actSecondary) = _orderedActivityLines(doc, entry);
+    final (locPrimary, locSecondary) = _orderedLocationLines(doc, entry);
+
+    final regLabelUpper =
+        (entry.regionName.isNotEmpty ? entry.regionName : reg.name)
+            .toUpperCase();
+
+    final badgeText = entry.highlightBadge.trim();
+    final isAllTogether = badgeText.toLowerCase().contains('todos juntos');
+    final secondaryWithBadge = isAllTogether && !actSecondary.contains('Todos')
+        ? '$actSecondary · Todos Juntos'
+        : actSecondary;
+
+    final customTagAccent = _tagForeground(entry, colors.accent);
+    final showCustomTagPill =
+        badgeText.isNotEmpty &&
+        !isAllTogether &&
+        !badgeText.toLowerCase().contains('feriado') &&
+        !badgeText.toLowerCase().contains('visita');
+
+    final conductorLines = entry.conductor.trim().contains(' e ')
+        ? entry.conductor.trim().replaceFirst(' e ', ' e\n')
+        : entry.conductor.trim();
+
+    final rawTerr = entry.territory.trim();
+    final isTpl = rawTerr.toUpperCase() == 'TPL';
+    final terrParts = (!isTpl && rawTerr.isNotEmpty)
+        ? rawTerr
+              .split(RegExp(r'\s*/\s*'))
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList()
+        : const <String>[];
+
+    return pw.TableRow(
+      decoration: pw.BoxDecoration(color: rowBg),
+      children: [
+        // Col 2: Horário (.time-pill)
+        pw.Container(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          alignment: pw.Alignment.center,
+          child: pw.Container(
+            padding: const pw.EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 3.5,
+            ),
+            decoration: pw.BoxDecoration(
+              color: PdfColor.fromInt(0xFFEEF3FA),
+              borderRadius: pw.BorderRadius.circular(7),
+              border: pw.Border.all(
+                color: PdfColor.fromInt(0xFFD5E0F0),
+                width: 1,
+              ),
+            ),
+            child: pw.Text(
+              entry.time,
+              style: pw.TextStyle(
+                font: font.bold,
+                fontSize: 9.6,
+                color: PdfColor.fromInt(0xFF0F2342),
+              ),
+            ),
+          ),
+        ),
+
+        // Col 3: Atividade (borda esquerda 3.5px + tag localidade + Ticuna + (PT))
+        pw.Padding(
+          padding: const pw.EdgeInsets.fromLTRB(12, 8, 8, 8),
+          child: pw.Container(
+            decoration: pw.BoxDecoration(
+              border: pw.Border(
+                left: pw.BorderSide(color: colors.accent, width: 3.5),
+              ),
+            ),
+            padding: const pw.EdgeInsets.only(left: 9),
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.RichText(
+                  text: pw.TextSpan(
+                    style: pw.TextStyle(
+                      font: font.weight600,
+                      fontSize: 9.2,
+                      color: PdfColor.fromInt(0xFF0F172A),
+                      lineSpacing: 1.5,
+                    ),
+                    children: [
+                      pw.WidgetSpan(
+                        baseline: -3.0,
+                        child: pw.Container(
+                          margin: const pw.EdgeInsets.only(right: 6),
+                          padding: const pw.EdgeInsets.symmetric(
+                            horizontal: 6.5,
+                            vertical: 1.8,
+                          ),
+                          decoration: pw.BoxDecoration(
+                            color: colors.tagBg,
+                            borderRadius: pw.BorderRadius.circular(4),
+                          ),
+                          child: pw.Text(
+                            regLabelUpper,
+                            style: pw.TextStyle(
+                              font: font.bold,
+                              fontSize: 7.4,
+                              letterSpacing: 0.42,
+                              color: colors.tagText,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (showCustomTagPill)
+                        pw.WidgetSpan(
+                          baseline: -3.0,
+                          child: pw.Container(
+                            margin: const pw.EdgeInsets.only(right: 6),
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.8,
+                            ),
+                            decoration: pw.BoxDecoration(
+                              color: _tint(customTagAccent, 0.86),
+                              borderRadius: pw.BorderRadius.circular(4),
+                            ),
+                            child: TicunaPdfTextRenderer.text(
+                              badgeText,
+                              style: pw.TextStyle(
+                                font: font.bold,
+                                fontSize: 7.2,
+                                color: customTagAccent,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ...TicunaPdfTextRenderer.buildInlineSpans(
+                        TicunaUnicodeHelper.toPdfPrecomposed(actPrimary),
+                        style: pw.TextStyle(
+                          font: font.weight600,
+                          fontSize: 9.2,
+                          color: PdfColor.fromInt(0xFF0F172A),
+                          lineSpacing: 1.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (secondaryWithBadge.isNotEmpty) ...[
+                  pw.SizedBox(height: 2),
+                  TicunaPdfTextRenderer.text(
+                    secondaryWithBadge,
+                    style: pw.TextStyle(
+                      font: font.weight500,
+                      fontSize: 8.4,
+                      color: PdfColor.fromInt(0xFF52627A),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+
+        // Col 4: Local (Saída)
+        pw.Padding(
+          padding: const pw.EdgeInsets.fromLTRB(12, 8, 8, 8),
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              TicunaPdfTextRenderer.text(
+                locPrimary,
+                style: pw.TextStyle(
+                  font: font.weight600,
+                  fontSize: 9.0,
+                  color: PdfColor.fromInt(0xFF1E293B),
+                ),
+              ),
+              if (locSecondary.isNotEmpty) ...[
+                pw.SizedBox(height: 1.5),
+                TicunaPdfTextRenderer.text(
+                  locSecondary,
+                  style: pw.TextStyle(
+                    font: font.base,
+                    fontSize: 8.0,
+                    color: PdfColor.fromInt(0xFF5C6C82),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+
+        // Col 5: Dirigente
+        pw.Container(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          alignment: pw.Alignment.center,
+          child: pw.Column(
+            mainAxisAlignment: pw.MainAxisAlignment.center,
+            children: [
+              TicunaPdfTextRenderer.text(
+                conductorLines,
+                textAlign: pw.TextAlign.center,
+                style: pw.TextStyle(
+                  font: font.weight600,
+                  fontSize: 9.1,
+                  color: PdfColor.fromInt(0xFF1E293B),
+                  lineSpacing: 1.4,
+                ),
+              ),
+              if (entry.note.trim().isNotEmpty) ...[
+                pw.SizedBox(height: 1.5),
+                TicunaPdfTextRenderer.text(
+                  entry.note,
+                  textAlign: pw.TextAlign.center,
+                  style: pw.TextStyle(
+                    font: font.italic,
+                    fontSize: 7.4,
+                    color: PdfColor.fromInt(0xFF5C6C82),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+
+        // Col 6: Território (* | TPL | códigos empilhados)
+        pw.Container(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          alignment: pw.Alignment.center,
+          child: isTpl
+              ? pw.Container(
+                  padding: const pw.EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 3,
+                  ),
+                  decoration: pw.BoxDecoration(
+                    color: PdfColor.fromInt(0xFFFEF3C7),
+                    borderRadius: pw.BorderRadius.circular(6),
+                    border: pw.Border.all(
+                      color: PdfColor.fromInt(0xFFF6D58E),
+                      width: 1,
+                    ),
+                  ),
+                  child: pw.Text(
+                    'TPL',
+                    style: pw.TextStyle(
+                      font: font.bold,
+                      fontSize: 8.3,
+                      letterSpacing: 0.4,
+                      color: PdfColor.fromInt(0xFF92400E),
+                    ),
+                  ),
+                )
+              : (terrParts.isEmpty
+                    ? pw.Text(
+                        '*',
+                        style: pw.TextStyle(
+                          font: font.bold,
+                          fontSize: 11,
+                          color: PdfColor.fromInt(0xFF94A3B8),
+                        ),
+                      )
+                    : pw.Column(
+                        mainAxisSize: pw.MainAxisSize.min,
+                        crossAxisAlignment: pw.CrossAxisAlignment.center,
+                        children: [
+                          for (var t = 0; t < terrParts.length; t++) ...[
+                            if (t > 0) pw.SizedBox(height: 3),
+                            pw.Container(
+                              padding: const pw.EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: pw.BoxDecoration(
+                                color: PdfColor.fromInt(0xFFEDF2FA),
+                                borderRadius: pw.BorderRadius.circular(5),
+                                border: pw.Border.all(
+                                  color: PdfColor.fromInt(0xFFCFDCEE),
+                                  width: 1,
+                                ),
+                              ),
+                              child: TicunaPdfTextRenderer.text(
+                                terrParts[t],
+                                style: pw.TextStyle(
+                                  font: font.bold,
+                                  fontSize: 8.2,
+                                  color: PdfColor.fromInt(0xFF1E3A5F),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      )),
+        ),
+      ],
+    );
   }
 
   static pw.Widget _legendChip(
