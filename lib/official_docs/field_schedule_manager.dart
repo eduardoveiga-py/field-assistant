@@ -9,6 +9,8 @@ import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
 import '../database/app_database.dart';
 import '../hourglass/hourglass_models.dart';
+import '../hourglass/hourglass_sc_visit_models.dart';
+import '../ticuna/ticuna_unicode_helper.dart';
 import 'field_schedule_models.dart';
 import 'field_schedule_presets.dart';
 
@@ -18,6 +20,7 @@ class FieldScheduleTemplateBundle {
   final String eyebrow;
   final String congregationSubtitle;
   final List<String> weekHeaders;
+  final FieldScheduleGenerationRules rules;
 
   const FieldScheduleTemplateBundle({
     required this.slots,
@@ -25,6 +28,7 @@ class FieldScheduleTemplateBundle {
     required this.eyebrow,
     required this.congregationSubtitle,
     required this.weekHeaders,
+    this.rules = const FieldScheduleGenerationRules(),
   });
 
   factory FieldScheduleTemplateBundle.defaults() => FieldScheduleTemplateBundle(
@@ -33,6 +37,7 @@ class FieldScheduleTemplateBundle {
     eyebrow: FieldSchedulePresets.defaultEyebrow,
     congregationSubtitle: FieldSchedulePresets.defaultCongregationSubtitle,
     weekHeaders: FieldSchedulePresets.defaultWeekHeaders,
+    rules: FieldSchedulePresets.createDefaultGenerationRules(),
   );
 
   factory FieldScheduleTemplateBundle.fromJson(Map<String, dynamic> json) {
@@ -50,6 +55,12 @@ class FieldScheduleTemplateBundle {
     final rawWeeks = (json['weekHeaders'] as List?)
         ?.map((e) => e.toString())
         .toList();
+    final rawRules = json['rules'];
+    final parsedRules = rawRules is Map
+        ? FieldScheduleGenerationRules.fromJson(
+            Map<String, dynamic>.from(rawRules),
+          )
+        : FieldSchedulePresets.createDefaultGenerationRules();
 
     return FieldScheduleTemplateBundle(
       slots: (rawSlots != null && rawSlots.isNotEmpty)
@@ -68,6 +79,7 @@ class FieldScheduleTemplateBundle {
       weekHeaders: (rawWeeks != null && rawWeeks.isNotEmpty)
           ? rawWeeks
           : FieldSchedulePresets.defaultWeekHeaders,
+      rules: parsedRules,
     );
   }
 
@@ -77,6 +89,7 @@ class FieldScheduleTemplateBundle {
     'eyebrow': eyebrow,
     'congregationSubtitle': congregationSubtitle,
     'weekHeaders': weekHeaders,
+    'rules': rules.toJson(),
   };
 
   FieldScheduleTemplateBundle copyWith({
@@ -85,6 +98,7 @@ class FieldScheduleTemplateBundle {
     String? eyebrow,
     String? congregationSubtitle,
     List<String>? weekHeaders,
+    FieldScheduleGenerationRules? rules,
   }) {
     return FieldScheduleTemplateBundle(
       slots: slots ?? this.slots,
@@ -92,8 +106,21 @@ class FieldScheduleTemplateBundle {
       eyebrow: eyebrow ?? this.eyebrow,
       congregationSubtitle: congregationSubtitle ?? this.congregationSubtitle,
       weekHeaders: weekHeaders ?? this.weekHeaders,
+      rules: rules ?? this.rules,
     );
   }
+}
+
+class _TerritoryPick {
+  final String code;
+  final String meetingPointPt;
+  final String meetingPointTicuna;
+
+  const _TerritoryPick({
+    required this.code,
+    this.meetingPointPt = '',
+    this.meetingPointTicuna = '',
+  });
 }
 
 /// Gerenciador Offline-First + E2EE de Programações Mensais de Campo e Cadastro Compacto de Territórios.
@@ -113,7 +140,7 @@ class FieldScheduleManager {
   FieldScheduleManager({required this.db});
 
   // ===========================================================================
-  // MODELO SEMANAL RECORRENTE
+  // MODELO SEMANAL RECORRENTE & REGRAS DE GERAÇÃO
   // ===========================================================================
 
   Future<FieldScheduleTemplateBundle> loadWeeklyTemplate() async {
@@ -196,7 +223,7 @@ class FieldScheduleManager {
       return localList;
     }
 
-    // Mescla territórios importados do Hourglass sem sobrescrever personalizações locais de saída/região
+    // Mescla territórios importados do Hourglass trazendo locais de saída PT/Ticuna
     final healthMap = {
       for (final h in hourglassWorkspace.buildTerritoryHealthList())
         h.territory.id: h,
@@ -212,16 +239,19 @@ class FieldScheduleManager {
       final lastIso = health?.lastWorkedDate != null
           ? '${health!.lastWorkedDate!.year}-${health.lastWorkedDate!.month.toString().padLeft(2, '0')}-${health.lastWorkedDate!.day.toString().padLeft(2, '0')}'
           : null;
-      final inferredRegion = ht.locality.toLowerCase().contains('bet')
-          ? 'betania'
-          : (ht.locality.toLowerCase().contains('lago')
-                ? 'lago_grande'
-                : 'cidade');
+      final inferredRegion = _inferRegionIdForTerritory(ht);
 
       final existing = byCodeLower[codeKey];
       if (existing != null) {
         byCodeLower[codeKey] = existing.copyWith(
           locality: existing.locality.isEmpty ? ht.locality : existing.locality,
+          defaultDepartureLocation: ht.meetingPointPt.trim().isNotEmpty
+              ? ht.meetingPointPt.trim()
+              : existing.defaultDepartureLocation,
+          defaultDepartureLocationTicuna:
+              ht.meetingPointTicuna.trim().isNotEmpty
+              ? ht.meetingPointTicuna.trim()
+              : existing.defaultDepartureLocationTicuna,
           lastWorkedIso: lastIso ?? existing.lastWorkedIso,
           archived: existing.archived || ht.disabled,
           hourglassTerritoryId: ht.id,
@@ -232,6 +262,8 @@ class FieldScheduleManager {
           code: ht.number,
           locality: ht.locality,
           regionId: inferredRegion,
+          defaultDepartureLocation: ht.meetingPointPt.trim(),
+          defaultDepartureLocationTicuna: ht.meetingPointTicuna.trim(),
           notes: ht.notes,
           lastWorkedIso: lastIso,
           archived: ht.disabled,
@@ -243,6 +275,13 @@ class FieldScheduleManager {
     final merged = byCodeLower.values.toList()
       ..sort((a, b) => a.code.compareTo(b.code));
     return merged;
+  }
+
+  static String _inferRegionIdForTerritory(HourglassTerritory ht) {
+    final combined = '${ht.locality} ${ht.primaryRegionTagName}'.toLowerCase();
+    if (combined.contains('bet')) return 'betania';
+    if (combined.contains('lago')) return 'lago_grande';
+    return 'cidade';
   }
 
   Future<void> saveCompactTerritories(List<CompactTerritoryItem> list) async {
@@ -368,9 +407,10 @@ class FieldScheduleManager {
     });
   }
 
-  /// Gera automaticamente todas as saídas de campo do mês a partir do Modelo Semanal,
-  /// detectando feriados nacionais e eventos oficiais da Agenda (ex: Visita do Viajante, Assembleia)
-  /// e sugerindo opcionalmente territórios menos trabalhados no Hourglass.
+  /// Gera automaticamente todas as saídas de campo do mês aplicando todas as regras
+  /// configuradas (quintas TPL, sub-partes Sexta 17:15, repetição Sexta<->Sáb/Dom,
+  /// rodízio Sábado Danilo/João + Eduardo, alternância Domingos Betânia `Todos Juntos`
+  /// com superintendentes de grupo, semana diferenciada e Visita do SC do Hourglass).
   Future<FieldScheduleDocument> generateMonthSchedule({
     required int year,
     required int month,
@@ -381,8 +421,10 @@ class FieldScheduleManager {
     bool suggestIdleTerritories = false,
     String? customTitle,
     String? customCongregationSubtitle,
+    FieldScheduleTemplateBundle? overrideBundle,
   }) async {
-    final bundle = await loadWeeklyTemplate();
+    final bundle = overrideBundle ?? await loadWeeklyTemplate();
+    final rules = bundle.rules;
     final holidays = markHolidays
         ? BrazilHolidays.forYear(year)
               .where((h) => h.date.year == year && h.date.month == month)
@@ -390,26 +432,158 @@ class FieldScheduleManager {
         : const <HolidayItem>[];
 
     final daysInMonth = DateTime(year, month + 1, 0).day;
+    final thursdays = <int>[
+      for (var d = 1; d <= daysInMonth; d++)
+        if (DateTime(year, month, d).weekday == DateTime.thursday) d,
+    ];
+    final firstThursday = thursdays.isNotEmpty ? thursdays.first : -1;
+    final lastThursday = thursdays.isNotEmpty ? thursdays.last : -1;
+
+    final compactList = await loadCompactTerritories(
+      hourglassWorkspace: hourglassWorkspace,
+    );
+    final compactByCode = <String, CompactTerritoryItem>{
+      for (final c in compactList) c.code.trim().toUpperCase(): c,
+    };
+
+    // Territórios priorizados do Hourglass (ou fallback do cadastro compacto)
     final idleRotation = suggestIdleTerritories && hourglassWorkspace != null
         ? hourglassWorkspace
-              .suggestedTerritoriesForSchedule(limit: 40)
+              .suggestedTerritoriesForSchedule(limit: 80)
               .map((h) => h.territory)
               .toList()
         : const <HourglassTerritory>[];
-    var idleCursor = 0;
+
+    final cidadePool = idleRotation
+        .where((t) => _inferRegionIdForTerritory(t) == 'cidade')
+        .toList();
+    final betaniaPool = idleRotation
+        .where((t) => _inferRegionIdForTerritory(t) == 'betania')
+        .toList();
+
+    final usedCidadeIds = <int>{};
+    final usedBetaniaIds = <int>{};
+
+    _TerritoryPick? pickNextCidade({bool combineSubparts = false}) {
+      if (!suggestIdleTerritories || cidadePool.isEmpty) return null;
+      HourglassTerritory? first;
+      for (final t in cidadePool) {
+        if (!usedCidadeIds.contains(t.id)) {
+          first = t;
+          break;
+        }
+      }
+      if (first == null) {
+        usedCidadeIds.clear();
+        first = cidadePool.first;
+      }
+      usedCidadeIds.add(first.id);
+
+      var code = first.number.trim();
+      var pt = first.meetingPointPt.trim();
+      var tic = first.meetingPointTicuna.trim();
+
+      // Agrupa sub-partes (ex: TAU-01 e TAU-02) na Sexta 17:15
+      if (combineSubparts) {
+        final prefixMatch = RegExp(r'^([A-Za-z]+)-?\d+$').firstMatch(code);
+        if (prefixMatch != null) {
+          final prefix = prefixMatch.group(1)!.toUpperCase();
+          final siblings = cidadePool.where((t) {
+            if (t.id == first!.id || usedCidadeIds.contains(t.id)) {
+              return false;
+            }
+            final m = RegExp(r'^([A-Za-z]+)-?\d+$').firstMatch(t.number.trim());
+            return m != null && m.group(1)!.toUpperCase() == prefix;
+          }).toList();
+          if (siblings.isNotEmpty) {
+            final partner = siblings.first;
+            usedCidadeIds.add(partner.id);
+            final pair = [code, partner.number.trim()]..sort();
+            code = pair.join(' / ');
+            if (pt.isEmpty) pt = partner.meetingPointPt.trim();
+            if (tic.isEmpty) tic = partner.meetingPointTicuna.trim();
+          }
+        }
+      }
+
+      if (pt.isEmpty && tic.isEmpty) {
+        final cmp = compactByCode[code.toUpperCase()];
+        if (cmp != null) {
+          pt = cmp.defaultDepartureLocation.trim();
+          tic = cmp.defaultDepartureLocationTicuna.trim();
+        }
+      }
+      return _TerritoryPick(
+        code: code,
+        meetingPointPt: pt,
+        meetingPointTicuna: tic,
+      );
+    }
+
+    _TerritoryPick? pickNextBetania() {
+      if (!suggestIdleTerritories || betaniaPool.isEmpty) return null;
+      HourglassTerritory? chosen;
+      for (final t in betaniaPool) {
+        if (!usedBetaniaIds.contains(t.id)) {
+          chosen = t;
+          break;
+        }
+      }
+      if (chosen == null && !rules.betaniaNoRepeat) {
+        usedBetaniaIds.clear();
+        chosen = betaniaPool.first;
+      }
+      if (chosen == null) {
+        // Se betaniaNoRepeat=true e esgotou, ainda respeita lista sequencial evitando repetição imediata
+        usedBetaniaIds.clear();
+        chosen = betaniaPool.first;
+      }
+      usedBetaniaIds.add(chosen.id);
+      var pt = chosen.meetingPointPt.trim();
+      var tic = chosen.meetingPointTicuna.trim();
+      final code = chosen.number.trim();
+      if (pt.isEmpty && tic.isEmpty) {
+        final cmp = compactByCode[code.toUpperCase()];
+        if (cmp != null) {
+          pt = cmp.defaultDepartureLocation.trim();
+          tic = cmp.defaultDepartureLocationTicuna.trim();
+        }
+      }
+      return _TerritoryPick(
+        code: code,
+        meetingPointPt: pt,
+        meetingPointTicuna: tic,
+      );
+    }
+
+    // Superintendentes de grupo do Hourglass para rodízio nos Domingos de Betânia
+    final groupOverseerNames = _resolveGroupOverseers(
+      hourglassWorkspace,
+      rules.sundayBetaniaOverseers,
+    );
+    final satConductors = rules.saturdayCityConductors.isNotEmpty
+        ? rules.saturdayCityConductors
+        : const ['Danilo', 'João'];
+
+    // Visitas do Superintendente de Circuito no mês
+    final monthScVisits = _findMonthScVisits(
+      hourglassWorkspace?.scVisits ?? const [],
+      year,
+      month,
+    );
 
     final entries = <FieldScheduleEntry>[];
+    final pendingFriRepeatByWeek = <int, _TerritoryPick>{};
+    var satConductorCursor = 0;
+    var sunBetaniaCursor = 0;
+    var sundayCount = 0;
+    var friRepeatWeekIndex = 0;
+
     for (var day = 1; day <= daysInMonth; day++) {
       final date = DateTime(year, month, day);
       final dayIso =
           '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
-
-      final matchingSlots =
-          bundle.slots
-              .where((s) => s.isActive && s.weekday == date.weekday)
-              .toList()
-            ..sort((a, b) => a.time.compareTo(b.time));
-      if (matchingSlots.isEmpty) continue;
+      final weekIdx = FieldSchedulePresets.weekIndexInMonth(date);
 
       final dayHoliday = holidays
           .where((h) => h.date.day == day && h.date.month == month)
@@ -420,28 +594,227 @@ class FieldScheduleManager {
         return MinistrySchedulePolicy.spansDay(a, date);
       }).firstOrNull;
 
-      final specialLabel = dayHoliday != null
-          ? 'Feriado · ${dayHoliday.name}'
-          : (officialEvent != null ? officialEvent.title : '');
-      final isSpecialDay = specialLabel.isNotEmpty;
+      final scVisit = _matchScVisitForDay(monthScVisits, date);
 
-      for (final slot in matchingSlots) {
+      final isHoliday = dayHoliday != null;
+      final isScDay = scVisit != null;
+      final specialLabel = isHoliday
+          ? 'Feriado · ${dayHoliday.name}'
+          : (isScDay
+                ? 'Semana da Visita do Superintendente de Circuito'
+                : (officialEvent != null ? officialEvent.title : ''));
+      final isSpecialDay = specialLabel.isNotEmpty;
+      final badge = isHoliday ? 'Feriado' : (isScDay ? 'Visita do SC' : '');
+      final tagColorHex = isHoliday ? '#B45309' : (isScDay ? '#1D4ED8' : '');
+      final bgColorHex = isHoliday ? '#FEF3C7' : (isScDay ? '#DBEAFE' : '');
+
+      // Se houver visita do SC com saídas/revisitas/TPL cadastrados para este dia
+      if (rules.pullScVisitData && scVisit != null) {
+        final scDayEntries = _buildScVisitDayEntries(
+          scVisit: scVisit,
+          date: date,
+          dayIso: dayIso,
+          regions: bundle.regions,
+          compactByCode: compactByCode,
+          tagColorHex: tagColorHex,
+          bgColorHex: bgColorHex,
+        );
+        if (scDayEntries.isNotEmpty) {
+          entries.addAll(scDayEntries);
+          continue;
+        }
+      }
+
+      // Seleciona grade regular ou diferenciada da semana
+      final useDiffSlots =
+          rules.differentiatedWeekNumber > 0 &&
+          weekIdx == rules.differentiatedWeekNumber &&
+          rules.differentiatedWeekSlots.isNotEmpty;
+      final baseSourceSlots = useDiffSlots
+          ? rules.differentiatedWeekSlots
+          : bundle.slots;
+      var matchingSlots =
+          baseSourceSlots
+              .where((s) => s.isActive && s.weekday == date.weekday)
+              .toList()
+            ..sort((a, b) => a.time.compareTo(b.time));
+
+      if (matchingSlots.isEmpty) {
+        // Caso seja um dia da Visita do SC sem saídas padrão (ex: Segunda-feira),
+        // ainda exibe o lembrete caso a visita não tenha saídas lançadas
+        if (isScDay && date.weekday != DateTime.monday) {
+          entries.add(
+            FieldScheduleEntry(
+              id: _uuid.v4(),
+              dateIso: dayIso,
+              dayLabel: FieldSchedulePresets.formatDayLabel(date),
+              subLabel: 'Semana da Visita do Superintendente de Circuito',
+              time: '08:00',
+              regionId: 'cidade',
+              regionName: 'Cidade',
+              regionColorHex: '#2563EB',
+              activityPt: 'Programação especial da Visita do SC',
+              activityTicuna: 'Visita do Superintendente de Circuito',
+              locationPt: 'Salão do Reino',
+              locationTicuna: 'Ngutaque\'epataü̃wa',
+              conductor: scVisit.circuitOverseerName,
+              highlightBadge: 'Visita do SC',
+              tagColorHex: tagColorHex,
+              bgColorHex: bgColorHex,
+              isHolidayOrSpecial: true,
+            ),
+          );
+        }
+        continue;
+      }
+
+      // Regra dos Domingos alternados (Todos Juntos na Betânia vs Dividido)
+      var isSundayBetaniaAllTogether = false;
+      if (date.weekday == DateTime.sunday) {
+        if (rules.sundayAlternatingBetaniaAllTogether &&
+            sundayCount.isEven &&
+            !useDiffSlots) {
+          isSundayBetaniaAllTogether = true;
+          matchingSlots = matchingSlots
+              .where((s) => s.regionId == 'betania')
+              .map((s) => s.copyWith(time: rules.sundayAllTogetherTime))
+              .toList();
+        }
+        sundayCount++;
+      }
+
+      for (final rawSlot in matchingSlots) {
+        var slot = rawSlot;
+
+        // Regra de Quinta-feira TPL (1ª, última ou feriado)
+        if (date.weekday == DateTime.thursday &&
+            ((rules.thursdayFirstAndLastTpl &&
+                    (day == firstThursday || day == lastThursday)) ||
+                (rules.thursdayHolidayTpl && isHoliday))) {
+          slot = slot.copyWith(
+            activityPt: 'TPL',
+            activityTicuna: FieldSchedulePresets.ticunaTpl,
+            locationPt: 'Praça Central',
+            locationTicuna: 'Praçawa',
+            defaultTerritory: 'TPL',
+          );
+        }
+
         final region = FieldSchedulePresets.resolveRegion(
           bundle.regions,
           slot.regionId,
         );
+
         var territory = slot.defaultTerritory;
-        if (suggestIdleTerritories &&
-            idleRotation.isNotEmpty &&
-            slot.activityPt.toLowerCase().contains('casa em casa')) {
-          final isBetania = slot.regionId == 'betania';
-          final candidates = idleRotation.where((t) {
-            final loc = t.locality.toLowerCase();
-            return isBetania ? loc.contains('bet') : !loc.contains('bet');
-          }).toList();
-          final source = candidates.isNotEmpty ? candidates : idleRotation;
-          territory = source[idleCursor % source.length].number;
-          idleCursor++;
+        var locPt = slot.locationPt;
+        var locTic = TicunaUnicodeHelper.normalize(
+          FieldSchedulePresets.inferTicunaForLocation(
+            slot.locationPt,
+            slot.locationTicuna,
+          ),
+        );
+        var actPt = slot.activityPt;
+        var actTic = TicunaUnicodeHelper.normalize(
+          FieldSchedulePresets.inferTicunaForActivity(
+            slot.activityPt,
+            slot.activityTicuna,
+          ),
+        );
+        var conductor = slot.conductor;
+        var highlightBadge = badge;
+
+        if (isSundayBetaniaAllTogether && slot.regionId == 'betania') {
+          highlightBadge = highlightBadge.isNotEmpty
+              ? '$highlightBadge · Todos Juntos'
+              : 'Todos Juntos';
+        }
+
+        final isHouseToHouse =
+            actPt.toLowerCase().contains('casa em casa') ||
+            actPt.toLowerCase().contains('busca');
+
+        // Regras de dirigente de Sábado (Cidade)
+        if (date.weekday == DateTime.saturday && slot.regionId == 'cidade') {
+          if (useDiffSlots && rules.differentiatedWeekConductor.isNotEmpty) {
+            conductor = rules.differentiatedWeekConductor;
+          } else {
+            conductor =
+                satConductors[satConductorCursor % satConductors.length];
+            satConductorCursor++;
+          }
+        }
+
+        // Regras de dirigente de Domingo em Betânia (Superintendentes de Grupo)
+        if (date.weekday == DateTime.sunday &&
+            slot.regionId == 'betania' &&
+            groupOverseerNames.isNotEmpty) {
+          conductor =
+              groupOverseerNames[sunBetaniaCursor % groupOverseerNames.length];
+          sunBetaniaCursor++;
+        }
+
+        // Sugestão inteligente de territórios + Locais de saída PT/Ticuna
+        if (suggestIdleTerritories && isHouseToHouse) {
+          _TerritoryPick? pick;
+          if (slot.regionId == 'betania') {
+            pick = pickNextBetania();
+          } else if (slot.regionId == 'cidade') {
+            if (date.weekday == DateTime.friday && slot.time.startsWith('17')) {
+              pick = pickNextCidade(
+                combineSubparts: rules.fridayCombineSubparts,
+              );
+              if (pick != null) {
+                pendingFriRepeatByWeek[weekIdx] = pick;
+              }
+            } else {
+              final repeatSource = pendingFriRepeatByWeek[weekIdx];
+              final repeatOnSat = switch (rules.fridayCityRepeatMode) {
+                FridayCityRepeatMode.alwaysSaturday => true,
+                FridayCityRepeatMode.alternateSatAndSun =>
+                  friRepeatWeekIndex.isEven,
+                _ => false,
+              };
+              final repeatOnSun = switch (rules.fridayCityRepeatMode) {
+                FridayCityRepeatMode.alwaysSunday => true,
+                FridayCityRepeatMode.alternateSatAndSun =>
+                  friRepeatWeekIndex.isOdd,
+                _ => false,
+              };
+              if (repeatSource != null &&
+                  ((date.weekday == DateTime.saturday && repeatOnSat) ||
+                      (date.weekday == DateTime.sunday && repeatOnSun))) {
+                pick = repeatSource;
+                pendingFriRepeatByWeek.remove(weekIdx);
+                friRepeatWeekIndex++;
+              } else {
+                pick = pickNextCidade(combineSubparts: false);
+              }
+            }
+          }
+
+          if (pick != null) {
+            territory = pick.code;
+            if (pick.meetingPointPt.isNotEmpty) {
+              locPt = pick.meetingPointPt;
+            }
+            if (pick.meetingPointTicuna.isNotEmpty) {
+              locTic = TicunaUnicodeHelper.normalize(pick.meetingPointTicuna);
+            }
+          }
+        } else if (territory.trim().isNotEmpty) {
+          final matchedCompact = compactByCode[territory.trim().toUpperCase()];
+          if (matchedCompact != null) {
+            if (matchedCompact.defaultDepartureLocation.trim().isNotEmpty) {
+              locPt = matchedCompact.defaultDepartureLocation.trim();
+            }
+            if (matchedCompact.defaultDepartureLocationTicuna
+                .trim()
+                .isNotEmpty) {
+              locTic = TicunaUnicodeHelper.normalize(
+                matchedCompact.defaultDepartureLocationTicuna.trim(),
+              );
+            }
+          }
         }
 
         entries.add(
@@ -454,14 +827,16 @@ class FieldScheduleManager {
             regionId: region.id,
             regionName: region.name,
             regionColorHex: region.colorHex,
-            activityPt: slot.activityPt,
-            activityTicuna: slot.activityTicuna,
-            locationPt: slot.locationPt,
-            locationTicuna: slot.locationTicuna,
-            conductor: slot.conductor,
+            activityPt: actPt,
+            activityTicuna: actTic,
+            locationPt: locPt,
+            locationTicuna: locTic,
+            conductor: conductor,
             territory: territory,
             note: slot.note,
-            highlightBadge: dayHoliday != null ? 'Feriado' : '',
+            highlightBadge: highlightBadge,
+            tagColorHex: tagColorHex,
+            bgColorHex: bgColorHex,
             isHolidayOrSpecial: isSpecialDay,
           ),
         );
@@ -490,12 +865,191 @@ class FieldScheduleManager {
       regions: bundle.regions,
       entries: entries,
       weekHeaders: bundle.weekHeaders,
+      showTicunaFirst: rules.showTicunaFirst,
+      customTags: rules.customTags,
       createdAt: now,
       updatedAt: now,
     );
 
     await saveSchedule(doc);
     return doc;
+  }
+
+  List<String> _resolveGroupOverseers(
+    HourglassWorkspace? ws,
+    List<String> fallback,
+  ) {
+    if (ws == null || ws.fsGroups.isEmpty) {
+      return fallback.isNotEmpty ? fallback : const ['Danilo', 'Eduardo'];
+    }
+    final names = <String>[];
+    for (final g in ws.fsGroups) {
+      final overseerId = g.overseerId;
+      if (overseerId == null) continue;
+      final full = ws.resolvePersonName(overseerId);
+      final first = full.trim().split(RegExp(r'\s+')).first;
+      if (first.isNotEmpty && !names.contains(first)) {
+        names.add(first);
+      }
+    }
+    if (names.isNotEmpty) return names;
+    return fallback.isNotEmpty ? fallback : const ['Danilo', 'Eduardo'];
+  }
+
+  List<HourglassScVisitSchedule> _findMonthScVisits(
+    List<HourglassScVisitSchedule> visits,
+    int year,
+    int month,
+  ) {
+    final monthStart = DateTime(year, month, 1);
+    final monthEnd = DateTime(year, month + 1, 0, 23, 59, 59);
+    return visits.where((v) {
+      final start = DateTime.tryParse(v.tuesdayStartIso);
+      if (start == null) return false;
+      final end = start.add(const Duration(days: 5));
+      return !end.isBefore(monthStart) && !start.isAfter(monthEnd);
+    }).toList();
+  }
+
+  HourglassScVisitSchedule? _matchScVisitForDay(
+    List<HourglassScVisitSchedule> visits,
+    DateTime date,
+  ) {
+    final dayOnly = DateTime(date.year, date.month, date.day);
+    for (final v in visits) {
+      final start = DateTime.tryParse(v.tuesdayStartIso);
+      if (start == null) continue;
+      final sOnly = DateTime(start.year, start.month, start.day);
+      final eOnly = sOnly.add(const Duration(days: 5));
+      if (!dayOnly.isBefore(sOnly) && !dayOnly.isAfter(eOnly)) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  List<FieldScheduleEntry> _buildScVisitDayEntries({
+    required HourglassScVisitSchedule scVisit,
+    required DateTime date,
+    required String dayIso,
+    required List<FieldRegionStyle> regions,
+    required Map<String, CompactTerritoryItem> compactByCode,
+    required String tagColorHex,
+    required String bgColorHex,
+  }) {
+    final items = scVisit.fieldItems
+        .where((f) => f.weekday == date.weekday)
+        .toList();
+    final studies = scVisit.studyArrangements
+        .where((s) => s.weekday == date.weekday)
+        .toList();
+
+    if (items.isEmpty && studies.isEmpty) {
+      return const [];
+    }
+
+    final result = <FieldScheduleEntry>[];
+    for (final f in items) {
+      final isBetania =
+          f.location.toLowerCase().contains('eduardo') ||
+          f.location.toLowerCase().contains('marna') ||
+          f.location.toLowerCase().contains('bet');
+      final regionId = f.location.toLowerCase().contains('zoom')
+          ? 'zoom'
+          : (f.location.toLowerCase().contains('lago')
+                ? 'lago_grande'
+                : (isBetania ? 'betania' : 'cidade'));
+      final reg = FieldSchedulePresets.resolveRegion(regions, regionId);
+      final matched = compactByCode[f.territory.trim().toUpperCase()];
+      final locPt = f.location.trim().isNotEmpty
+          ? f.location.trim()
+          : (matched?.defaultDepartureLocation ?? 'Salão do Reino');
+      final locTic = TicunaUnicodeHelper.normalize(
+        FieldSchedulePresets.inferTicunaForLocation(
+          locPt,
+          matched?.defaultDepartureLocationTicuna ?? '',
+        ),
+      );
+      result.add(
+        FieldScheduleEntry(
+          id: _uuid.v4(),
+          dateIso: dayIso,
+          dayLabel: FieldSchedulePresets.formatDayLabel(date),
+          subLabel: 'Semana da Visita do Superintendente de Circuito',
+          time: f.time,
+          regionId: reg.id,
+          regionName: reg.name,
+          regionColorHex: reg.colorHex,
+          activityPt: f.modality,
+          activityTicuna: TicunaUnicodeHelper.normalize(
+            FieldSchedulePresets.inferTicunaForActivity(f.modality, ''),
+          ),
+          locationPt: locPt,
+          locationTicuna: locTic,
+          conductor: f.conductor.trim().isNotEmpty
+              ? f.conductor.trim()
+              : scVisit.circuitOverseerName,
+          territory: f.territory.trim(),
+          note: [
+            if (f.frontLabel.trim().isNotEmpty) f.frontLabel.trim(),
+            if (f.notes.trim().isNotEmpty) f.notes.trim(),
+          ].join(' · '),
+          highlightBadge: 'Visita do SC',
+          tagColorHex: tagColorHex,
+          bgColorHex: bgColorHex,
+          isHolidayOrSpecial: true,
+        ),
+      );
+    }
+
+    for (final s in studies) {
+      final isBetania =
+          s.addressOrLocation.toLowerCase().contains('bet') ||
+          s.addressOrLocation.toLowerCase().contains('eduardo');
+      final reg = FieldSchedulePresets.resolveRegion(
+        regions,
+        isBetania ? 'betania' : 'cidade',
+      );
+      result.add(
+        FieldScheduleEntry(
+          id: _uuid.v4(),
+          dateIso: dayIso,
+          dayLabel: FieldSchedulePresets.formatDayLabel(date),
+          subLabel: 'Semana da Visita do Superintendente de Circuito',
+          time: s.time,
+          regionId: reg.id,
+          regionName: reg.name,
+          regionColorHex: reg.colorHex,
+          activityPt: '${s.modality}: ${s.studentOrHouseholder}',
+          activityTicuna: FieldSchedulePresets.ticunaStudiesRevisits,
+          locationPt: s.addressOrLocation.trim().isNotEmpty
+              ? s.addressOrLocation.trim()
+              : 'Casa do Eduardo',
+          locationTicuna: TicunaUnicodeHelper.normalize(
+            FieldSchedulePresets.inferTicunaForLocation(
+              s.addressOrLocation,
+              '',
+            ),
+          ),
+          conductor: s.instructorOrCompanion.trim().isNotEmpty
+              ? s.instructorOrCompanion.trim()
+              : scVisit.circuitOverseerName,
+          territory: '',
+          note: [
+            s.frontRole,
+            s.publicationLabel,
+            s.lessonTitle,
+          ].where((p) => p.trim().isNotEmpty).join(' · '),
+          highlightBadge: 'Visita do SC',
+          tagColorHex: tagColorHex,
+          bgColorHex: bgColorHex,
+          isHolidayOrSpecial: true,
+        ),
+      );
+    }
+
+    result.sort((a, b) => a.time.compareTo(b.time));
+    return result;
   }
 
   /// Clona uma programação existente para um mês/ano futuro ajustando datas semana a semana.
@@ -509,7 +1063,6 @@ class FieldScheduleManager {
         .where((h) => h.date.year == targetYear && h.date.month == targetMonth)
         .toList();
 
-    // Indexa saídas originais por (weekday, n-ésima ocorrência no mês)
     final byWeekdayAndOccurrence = <int, Map<int, List<FieldScheduleEntry>>>{};
     final dateOccurrenceCache = <String, int>{};
 
@@ -558,6 +1111,8 @@ class FieldScheduleManager {
             dayLabel: FieldSchedulePresets.formatDayLabel(dt),
             subLabel: specialLabel,
             highlightBadge: dayHoliday != null ? 'Feriado' : '',
+            tagColorHex: dayHoliday != null ? '#B45309' : '',
+            bgColorHex: dayHoliday != null ? '#FEF3C7' : '',
             isHolidayOrSpecial: specialLabel.isNotEmpty,
           ),
         );

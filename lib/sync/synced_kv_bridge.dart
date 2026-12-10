@@ -58,6 +58,7 @@ class SyncedKvBridge {
     'hidden_external_calendar_events_v1',
     'translation_docs_index_v1',
     'translation_tm_v1',
+    'finance_ledger_v1',
   };
 
   static const List<String> _syncablePrefixes = [
@@ -67,6 +68,7 @@ class SyncedKvBridge {
     'bible_tr_',
     'pub_item_',
     'translation_doc_',
+    'finance_',
   ];
 
   /// Retorna true somente para preferências e dados de usuário seguros para E2EE.

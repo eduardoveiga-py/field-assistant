@@ -125,6 +125,7 @@ flutter:
     - assets/fonts/
     - assets/spellcheck/
     - assets/publications/covers/
+    - assets/official_docs/
 
   fonts:
     - family: PTSerif

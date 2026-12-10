@@ -89,6 +89,7 @@ class TodayScreen extends ConsumerWidget {
       case AppFeature.pictureBank:
       case AppFeature.officialDocuments:
       case AppFeature.hourglass:
+      case AppFeature.finance:
         return 0;
     }
   }
@@ -1488,48 +1489,71 @@ class TodayScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 18),
 
-            // Chips de filtro sem emojis duplicados (apenas 1 ícone vetorial limpo)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _buildShortcutPill(
-                    context,
-                    ref,
-                    'principais',
-                    'Principais',
-                    Icons.star_rounded,
-                    isDark,
+            // Chips de filtro sem emojis duplicados (todos os módulos + contagem dinâmica)
+            Builder(
+              builder: (context) {
+                final totalCount = _countAllActiveShortcuts(ref);
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'principais',
+                        'Principais',
+                        Icons.star_rounded,
+                        isDark,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'ministerio',
+                        'Ministério',
+                        Icons.menu_book_rounded,
+                        isDark,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'produtividade',
+                        'Produtividade',
+                        Icons.bolt_rounded,
+                        isDark,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'ferramentas',
+                        'Ferramentas',
+                        Icons.handyman_outlined,
+                        isDark,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'financas',
+                        'Finanças',
+                        Icons.account_balance_wallet_outlined,
+                        isDark,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'todos',
+                        'Todos ($totalCount)',
+                        Icons.grid_view_rounded,
+                        isDark,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  _buildShortcutPill(
-                    context,
-                    ref,
-                    'ministerio',
-                    'Ministério',
-                    Icons.menu_book_rounded,
-                    isDark,
-                  ),
-                  const SizedBox(width: 8),
-                  _buildShortcutPill(
-                    context,
-                    ref,
-                    'produtividade',
-                    'Produtividade',
-                    Icons.bolt_rounded,
-                    isDark,
-                  ),
-                  const SizedBox(width: 8),
-                  _buildShortcutPill(
-                    context,
-                    ref,
-                    'todos',
-                    'Todos (13)',
-                    Icons.grid_view_rounded,
-                    isDark,
-                  ),
-                ],
-              ),
+                );
+              },
             ),
             const SizedBox(height: 14),
 
@@ -2089,6 +2113,42 @@ class TodayScreen extends ConsumerWidget {
       subtitle: 'Outros idiomas',
       onTap: () => _showAddForeignContactDialog(context, ref),
     );
+    final btnIdiomas = _QuickActionButton(
+      icon: Icons.translate_outlined,
+      label: 'Idiomas & Trad.',
+      subtitle: 'Ticuna & MEPS',
+      onTap: () => _navigateTo(AppFeature.ticuna),
+    );
+    final btnAgenda = _QuickActionButton(
+      icon: Icons.calendar_month_outlined,
+      label: 'Agenda',
+      subtitle: 'Compromissos',
+      onTap: () => _navigateTo(AppFeature.agenda),
+    );
+    final btnCartas = _QuickActionButton(
+      icon: Icons.description_outlined,
+      label: 'Cartas & Atas',
+      subtitle: 'Docs e Campo',
+      onTap: () => _navigateTo(AppFeature.officialDocuments),
+    );
+    final btnGravuras = _QuickActionButton(
+      icon: Icons.photo_library_outlined,
+      label: 'Gravuras',
+      subtitle: 'Banco visual',
+      onTap: () => _navigateTo(AppFeature.pictureBank),
+    );
+    final btnHourglass = _QuickActionButton(
+      icon: Icons.hourglass_bottom_outlined,
+      label: 'Hourglass & S-13',
+      subtitle: 'Congregação e Visita',
+      onTap: () => _navigateTo(AppFeature.hourglass),
+    );
+    final btnFinancas = _QuickActionButton(
+      icon: Icons.account_balance_wallet_outlined,
+      label: 'Finanças',
+      subtitle: 'Contas, PIX e Metas',
+      onTap: () => _navigateTo(AppFeature.finance),
+    );
 
     final studiesEnabled = ref.watch(
       isFeatureEnabledProvider(AppFeature.studies),
@@ -2114,6 +2174,24 @@ class TodayScreen extends ConsumerWidget {
     );
     final dashboardEnabled = ref.watch(
       isFeatureEnabledProvider(AppFeature.dashboard),
+    );
+    final ticunaEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.ticuna),
+    );
+    final agendaEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.agenda),
+    );
+    final docsEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.officialDocuments),
+    );
+    final pictureEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.pictureBank),
+    );
+    final hourglassEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.hourglass),
+    );
+    final financeEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.finance),
     );
 
     Widget buildGridRows(List<Widget> items) {
@@ -2157,6 +2235,8 @@ class TodayScreen extends ConsumerWidget {
         btnEstrangeiro,
         if (phonesEnabled) btnTelefones,
         if (experiencesEnabled) btnExperiencias,
+        if (ticunaEnabled) btnIdiomas,
+        if (pictureEnabled) btnGravuras,
       ]);
     }
 
@@ -2166,6 +2246,27 @@ class TodayScreen extends ConsumerWidget {
         if (tasksEnabled) btnTarefas,
         if (knowledgeEnabled) btnConhecimento,
         if (notesEnabled) btnAnotacoes,
+        if (agendaEnabled) btnAgenda,
+        if (dashboardEnabled) btnEstatisticas,
+      ]);
+    }
+
+    if (category == 'ferramentas') {
+      return buildGridRows([
+        if (ticunaEnabled) btnIdiomas,
+        if (docsEnabled) btnCartas,
+        if (hourglassEnabled) btnHourglass,
+        if (pictureEnabled) btnGravuras,
+        if (mapsEnabled) btnMapa,
+        if (notesEnabled) btnAnotacoes,
+      ]);
+    }
+
+    if (category == 'financas') {
+      return buildGridRows([
+        if (financeEnabled) btnFinancas,
+        if (tasksEnabled) btnTarefas,
+        if (docsEnabled) btnCartas,
       ]);
     }
 
@@ -2184,6 +2285,12 @@ class TodayScreen extends ConsumerWidget {
         if (notesEnabled) btnAnotacoes,
         if (dashboardEnabled) btnEstatisticas,
         btnEstrangeiro,
+        if (ticunaEnabled) btnIdiomas,
+        if (agendaEnabled) btnAgenda,
+        if (docsEnabled) btnCartas,
+        if (pictureEnabled) btnGravuras,
+        if (hourglassEnabled) btnHourglass,
+        if (financeEnabled) btnFinancas,
       ]);
     }
 
@@ -2197,7 +2304,37 @@ class TodayScreen extends ConsumerWidget {
       if (tasksEnabled) btnTarefas,
       if (knowledgeEnabled) btnConhecimento,
       btnAtividade,
+      if (ticunaEnabled) btnIdiomas,
+      if (hourglassEnabled) btnHourglass,
+      if (docsEnabled) btnCartas,
+      if (financeEnabled) btnFinancas,
     ]);
+  }
+
+  int _countAllActiveShortcuts(WidgetRef ref) {
+    var count =
+        3; // Nova Pessoa, Atividade, Estrangeiro (além de Revisitas sempre)
+    count += 1; // Revisitas
+    for (final f in [
+      AppFeature.studies,
+      AppFeature.territoryMaps,
+      AppFeature.inbox,
+      AppFeature.tasksProjects,
+      AppFeature.knowledge,
+      AppFeature.phones,
+      AppFeature.experiences,
+      AppFeature.notesResearch,
+      AppFeature.dashboard,
+      AppFeature.ticuna,
+      AppFeature.agenda,
+      AppFeature.officialDocuments,
+      AppFeature.pictureBank,
+      AppFeature.hourglass,
+      AppFeature.finance,
+    ]) {
+      if (ref.watch(isFeatureEnabledProvider(f))) count++;
+    }
+    return count;
   }
 }
 

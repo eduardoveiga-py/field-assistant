@@ -13,6 +13,8 @@ import '../../../official_docs/field_schedule_models.dart';
 import '../../../official_docs/field_schedule_pdf_generator.dart';
 import '../../../official_docs/field_schedule_presets.dart';
 import '../../../reports/binary_file_saver.dart';
+import '../../../ticuna/ticuna_unicode_helper.dart';
+import '../../../ticuna/widgets/ticuna_diacritics_bar.dart';
 import '../../providers.dart';
 
 /// Workspace integrado dentro de Cartas & Atas para criação, edição,
@@ -110,10 +112,11 @@ class _FieldScheduleWorkspaceState
     var selYear = nextMonthDate.year;
     var selStyle = FieldSchedulePdfStyle.ticunaOfficial.id;
     var markHolidays = true;
-    var suggestIdleTerritories = false;
 
     final hgWs = ref.read(hourglassWorkspaceStreamProvider).value;
+    var suggestIdleTerritories = hgWs != null && hgWs.territories.isNotEmpty;
     final bundle = await _manager.loadWeeklyTemplate();
+    var diffWeek = bundle.rules.differentiatedWeekNumber;
     final defaultSub = hgWs != null && hgWs.congregation.name.trim().isNotEmpty
         ? hgWs.congregation.name
         : bundle.congregationSubtitle;
@@ -202,6 +205,32 @@ class _FieldScheduleWorkspaceState
                     },
                   ),
                   const SizedBox(height: 12),
+                  DropdownButtonFormField<int>(
+                    initialValue: diffWeek,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Semana Diferenciada (Lago Grande / Busca)',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 0,
+                        child: Text('Nenhuma (Todas padrão)'),
+                      ),
+                      DropdownMenuItem(value: 1, child: Text('Semana 1')),
+                      DropdownMenuItem(value: 2, child: Text('Semana 2')),
+                      DropdownMenuItem(
+                        value: 3,
+                        child: Text('Semana 3 (Padrão)'),
+                      ),
+                      DropdownMenuItem(value: 4, child: Text('Semana 4')),
+                      DropdownMenuItem(value: 5, child: Text('Semana 5')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDState(() => diffWeek = v);
+                    },
+                  ),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: subtitleCtrl,
                     decoration: const InputDecoration(
@@ -252,6 +281,10 @@ class _FieldScheduleWorkspaceState
       if (confirmed != true) return;
 
       final appts = ref.read(appointmentsStreamProvider).value ?? const [];
+      final updatedBundle = bundle.copyWith(
+        rules: bundle.rules.copyWith(differentiatedWeekNumber: diffWeek),
+      );
+      await _manager.saveWeeklyTemplate(updatedBundle);
       final created = await _manager.generateMonthSchedule(
         year: selYear,
         month: selMonth,
@@ -261,6 +294,7 @@ class _FieldScheduleWorkspaceState
         markHolidays: markHolidays,
         suggestIdleTerritories: suggestIdleTerritories,
         customCongregationSubtitle: subtitleCtrl.text.trim(),
+        overrideBundle: updatedBundle,
       );
       _bindSchedule(created);
     } finally {
@@ -307,6 +341,12 @@ class _FieldScheduleWorkspaceState
     var pickedDate = baseDate;
     var selectedRegionId = existing?.regionId ?? schedule.regions.first.id;
     var isSpecial = existing?.isHolidayOrSpecial ?? false;
+    var tagColorHex = existing?.tagColorHex ?? '';
+    var bgColorHex = existing?.bgColorHex ?? '';
+
+    final availableTags = schedule.customTags.isNotEmpty
+        ? schedule.customTags
+        : FieldSchedulePresets.createDefaultCustomTags();
 
     final timeCtrl = TextEditingController(text: existing?.time ?? '08:00');
     final subLabelCtrl = TextEditingController(text: existing?.subLabel ?? '');
@@ -314,7 +354,7 @@ class _FieldScheduleWorkspaceState
       text: existing?.activityPt ?? 'Casa em casa',
     );
     final actTicCtrl = TextEditingController(
-      text: existing?.activityTicuna ?? 'Ngúpaü̃',
+      text: existing?.activityTicuna ?? FieldSchedulePresets.ticunaHouseToHouse,
     );
     final locPtCtrl = TextEditingController(text: existing?.locationPt ?? '');
     final locTicCtrl = TextEditingController(
@@ -432,6 +472,8 @@ class _FieldScheduleWorkspaceState
                         Expanded(
                           child: TextField(
                             controller: actTicCtrl,
+                            style: TicunaUnicodeHelper.textStyle(),
+                            inputFormatters: const [TicunaInputFormatter()],
                             decoration: const InputDecoration(
                               labelText: 'Atividade (Ticuna)',
                               border: OutlineInputBorder(),
@@ -484,6 +526,8 @@ class _FieldScheduleWorkspaceState
                         Expanded(
                           child: TextField(
                             controller: locTicCtrl,
+                            style: TicunaUnicodeHelper.textStyle(),
+                            inputFormatters: const [TicunaInputFormatter()],
                             decoration: const InputDecoration(
                               labelText: 'Local (Ticuna)',
                               border: OutlineInputBorder(),
@@ -593,9 +637,14 @@ class _FieldScheduleWorkspaceState
                               visualDensity: VisualDensity.compact,
                               onPressed: () {
                                 terCtrl.text = t.code;
-                                if (locPtCtrl.text.trim().isEmpty &&
-                                    t.defaultDepartureLocation.isNotEmpty) {
+                                if (t.defaultDepartureLocation.isNotEmpty) {
                                   locPtCtrl.text = t.defaultDepartureLocation;
+                                }
+                                if (t
+                                    .defaultDepartureLocationTicuna
+                                    .isNotEmpty) {
+                                  locTicCtrl.text =
+                                      t.defaultDepartureLocationTicuna;
                                 }
                               },
                             ),
@@ -629,6 +678,42 @@ class _FieldScheduleWorkspaceState
                         ),
                       ],
                     ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Etiquetas rápidas (Feriado / Eventos / Tags):',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final tg in availableTags)
+                          ActionChip(
+                            label: Text(
+                              tg.label,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              setDState(() {
+                                badgeCtrl.text = tg.label;
+                                if (subLabelCtrl.text.trim().isEmpty) {
+                                  subLabelCtrl.text = tg.label;
+                                }
+                                tagColorHex = tg.colorHex;
+                                bgColorHex = tg.bgColorHex;
+                                isSpecial = true;
+                              });
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TicunaDiacriticsBar(controller: locTicCtrl, compact: true),
                     const SizedBox(height: 8),
                     TextField(
                       controller: noteCtrl,
@@ -687,6 +772,8 @@ class _FieldScheduleWorkspaceState
         territory: terCtrl.text.trim(),
         note: noteCtrl.text.trim(),
         highlightBadge: badgeCtrl.text.trim(),
+        tagColorHex: isSpecial ? tagColorHex : '',
+        bgColorHex: isSpecial ? bgColorHex : '',
         isHolidayOrSpecial: isSpecial,
       );
 
@@ -860,6 +947,9 @@ class _FieldScheduleWorkspaceState
     final depCtrl = TextEditingController(
       text: existing?.defaultDepartureLocation ?? '',
     );
+    final depTicCtrl = TextEditingController(
+      text: existing?.defaultDepartureLocationTicuna ?? '',
+    );
     final notesCtrl = TextEditingController(text: existing?.notes ?? '');
     var regionId = existing?.regionId ?? 'cidade';
 
@@ -904,9 +994,20 @@ class _FieldScheduleWorkspaceState
                   TextField(
                     controller: depCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Local de Saída Padrão (opcional)',
+                      labelText: 'Local de Saída (Português)',
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: depTicCtrl,
+                    style: TicunaUnicodeHelper.textStyle(),
+                    inputFormatters: const [TicunaInputFormatter()],
+                    decoration: const InputDecoration(
+                      labelText: 'Local de Saída (Ticuna)',
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TicunaDiacriticsBar(controller: depTicCtrl, compact: true),
                   const SizedBox(height: 8),
                   TextField(
                     controller: notesCtrl,
@@ -935,12 +1036,16 @@ class _FieldScheduleWorkspaceState
             locality: locCtrl.text.trim(),
             regionId: regionId,
             defaultDepartureLocation: depCtrl.text.trim(),
+            defaultDepartureLocationTicuna: TicunaUnicodeHelper.normalize(
+              depTicCtrl.text.trim(),
+            ),
             notes: notesCtrl.text.trim(),
           );
     } finally {
       codeCtrl.dispose();
       locCtrl.dispose();
       depCtrl.dispose();
+      depTicCtrl.dispose();
       notesCtrl.dispose();
     }
   }
@@ -948,119 +1053,690 @@ class _FieldScheduleWorkspaceState
   Future<void> _openWeeklyTemplateEditor() async {
     var bundle = await _manager.loadWeeklyTemplate();
     if (!mounted) return;
+    var activeTab =
+        0; // 0 = Tabela Padrão, 1 = Semana Diferenciada, 2 = Regras & Tags
+    final satCondCtrl = TextEditingController(
+      text: bundle.rules.saturdayCityConductors.join(', '),
+    );
+    final sunOverCtrl = TextEditingController(
+      text: bundle.rules.sundayBetaniaOverseers.join(', '),
+    );
+    final diffCondCtrl = TextEditingController(
+      text: bundle.rules.differentiatedWeekConductor,
+    );
+    final sunTimeCtrl = TextEditingController(
+      text: bundle.rules.sundayAllTogetherTime,
+    );
 
-    await showDialog<void>(
-      context: context,
-      builder: (dCtx) => StatefulBuilder(
-        builder: (dCtx, setDState) => AlertDialog(
-          title: Row(
-            children: [
-              const Icon(Icons.repeat_rounded, color: AppTheme.primaryBlue),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text('Modelo Semanal Recorrente (Base do PDF)'),
+    Future<void> persistBundle(FieldScheduleTemplateBundle next) async {
+      bundle = next;
+      await _manager.saveWeeklyTemplate(next);
+    }
+
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) {
+            final editingDiff = activeTab == 1;
+            final activeSlots = editingDiff
+                ? bundle.rules.differentiatedWeekSlots
+                : bundle.slots;
+            return AlertDialog(
+              title: Row(
+                children: [
+                  const Icon(Icons.tune_rounded, color: AppTheme.primaryBlue),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text('Tabela de Padrões & Regras de Campo'),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      final def = FieldScheduleTemplateBundle.defaults();
+                      satCondCtrl.text = def.rules.saturdayCityConductors.join(
+                        ', ',
+                      );
+                      sunOverCtrl.text = def.rules.sundayBetaniaOverseers.join(
+                        ', ',
+                      );
+                      diffCondCtrl.text = def.rules.differentiatedWeekConductor;
+                      sunTimeCtrl.text = def.rules.sundayAllTogetherTime;
+                      await persistBundle(def);
+                      setDState(() {});
+                    },
+                    child: const Text('Restaurar Padrão PDF'),
+                  ),
+                ],
               ),
-              TextButton(
-                onPressed: () async {
-                  bundle = FieldScheduleTemplateBundle.defaults();
-                  await _manager.saveWeeklyTemplate(bundle);
-                  setDState(() {});
-                },
-                child: const Text('Restaurar Padrão PDF'),
+              content: SizedBox(
+                width: 820,
+                height: 520,
+                child: Column(
+                  children: [
+                    SegmentedButton<int>(
+                      segments: const [
+                        ButtonSegment(
+                          value: 0,
+                          icon: Icon(Icons.table_chart_outlined, size: 16),
+                          label: Text('Tabela Semanal'),
+                        ),
+                        ButtonSegment(
+                          value: 1,
+                          icon: Icon(Icons.event_repeat_outlined, size: 16),
+                          label: Text('Semana Diferenciada'),
+                        ),
+                        ButtonSegment(
+                          value: 2,
+                          icon: Icon(Icons.rule_folder_outlined, size: 16),
+                          label: Text('Rodízios & Tags'),
+                        ),
+                      ],
+                      selected: {activeTab},
+                      onSelectionChanged: (s) =>
+                          setDState(() => activeTab = s.first),
+                    ),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: activeTab == 2
+                          ? _buildRulesAndTagsTab(
+                              dCtx,
+                              bundle: bundle,
+                              satCondCtrl: satCondCtrl,
+                              sunOverCtrl: sunOverCtrl,
+                              diffCondCtrl: diffCondCtrl,
+                              sunTimeCtrl: sunTimeCtrl,
+                              onChanged: (next) async {
+                                await persistBundle(next);
+                                setDState(() {});
+                              },
+                            )
+                          : SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: SingleChildScrollView(
+                                child: DataTable(
+                                  headingRowHeight: 36,
+                                  dataRowMinHeight: 46,
+                                  dataRowMaxHeight: 62,
+                                  columns: const [
+                                    DataColumn(label: Text('Ativo')),
+                                    DataColumn(label: Text('Dia')),
+                                    DataColumn(label: Text('Hora')),
+                                    DataColumn(label: Text('Região')),
+                                    DataColumn(
+                                      label: Text('Atividade (Ticuna / PT)'),
+                                    ),
+                                    DataColumn(
+                                      label: Text('Saída (Ticuna / PT)'),
+                                    ),
+                                    DataColumn(label: Text('Dirigente')),
+                                    DataColumn(label: Text('Terr.')),
+                                    DataColumn(label: Text('Ações')),
+                                  ],
+                                  rows: [
+                                    for (
+                                      var idx = 0;
+                                      idx < activeSlots.length;
+                                      idx++
+                                    )
+                                      () {
+                                        final slot = activeSlots[idx];
+                                        final dayName =
+                                            FieldSchedulePresets
+                                                .ptWeekdaysShort[(slot.weekday -
+                                                    1)
+                                                .clamp(0, 6)];
+                                        final reg =
+                                            FieldSchedulePresets.resolveRegion(
+                                              bundle.regions,
+                                              slot.regionId,
+                                            );
+                                        return DataRow(
+                                          cells: [
+                                            DataCell(
+                                              Switch(
+                                                value: slot.isActive,
+                                                onChanged: (v) async {
+                                                  final copy =
+                                                      List<
+                                                        FieldScheduleTemplateSlot
+                                                      >.from(activeSlots);
+                                                  copy[idx] = slot.copyWith(
+                                                    isActive: v,
+                                                  );
+                                                  await persistBundle(
+                                                    editingDiff
+                                                        ? bundle.copyWith(
+                                                            rules: bundle.rules
+                                                                .copyWith(
+                                                                  differentiatedWeekSlots:
+                                                                      copy,
+                                                                ),
+                                                          )
+                                                        : bundle.copyWith(
+                                                            slots: copy,
+                                                          ),
+                                                  );
+                                                  setDState(() {});
+                                                },
+                                              ),
+                                            ),
+                                            DataCell(Text(dayName)),
+                                            DataCell(Text(slot.time)),
+                                            DataCell(Text(reg.name)),
+                                            DataCell(
+                                              ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                      maxWidth: 190,
+                                                    ),
+                                                child: Text(
+                                                  '${slot.activityTicuna.isNotEmpty ? slot.activityTicuna : slot.activityPt} (${slot.activityPt})',
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  maxLines: 2,
+                                                  style:
+                                                      TicunaUnicodeHelper.textStyle(
+                                                        fontSize: 11.5,
+                                                      ),
+                                                ),
+                                              ),
+                                            ),
+                                            DataCell(
+                                              ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                      maxWidth: 150,
+                                                    ),
+                                                child: Text(
+                                                  '${slot.locationTicuna.isNotEmpty ? slot.locationTicuna : slot.locationPt} (${slot.locationPt})',
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  maxLines: 2,
+                                                  style:
+                                                      TicunaUnicodeHelper.textStyle(
+                                                        fontSize: 11.5,
+                                                      ),
+                                                ),
+                                              ),
+                                            ),
+                                            DataCell(Text(slot.conductor)),
+                                            DataCell(
+                                              Text(
+                                                slot.defaultTerritory.isEmpty
+                                                    ? '—'
+                                                    : slot.defaultTerritory,
+                                              ),
+                                            ),
+                                            DataCell(
+                                              Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  IconButton(
+                                                    tooltip: 'Editar linha',
+                                                    icon: const Icon(
+                                                      Icons.edit_outlined,
+                                                      size: 18,
+                                                    ),
+                                                    onPressed: () async {
+                                                      final edited =
+                                                          await _editTemplateSlotDialog(
+                                                            dCtx,
+                                                            slot,
+                                                            bundle.regions,
+                                                          );
+                                                      if (edited != null) {
+                                                        final copy =
+                                                            List<
+                                                              FieldScheduleTemplateSlot
+                                                            >.from(activeSlots);
+                                                        copy[idx] = edited;
+                                                        await persistBundle(
+                                                          editingDiff
+                                                              ? bundle.copyWith(
+                                                                  rules: bundle
+                                                                      .rules
+                                                                      .copyWith(
+                                                                        differentiatedWeekSlots:
+                                                                            copy,
+                                                                      ),
+                                                                )
+                                                              : bundle.copyWith(
+                                                                  slots: copy,
+                                                                ),
+                                                        );
+                                                        setDState(() {});
+                                                      }
+                                                    },
+                                                  ),
+                                                  IconButton(
+                                                    tooltip: 'Remover linha',
+                                                    icon: const Icon(
+                                                      Icons.delete_outline,
+                                                      size: 18,
+                                                      color: Colors.redAccent,
+                                                    ),
+                                                    onPressed: () async {
+                                                      final copy =
+                                                          List<
+                                                              FieldScheduleTemplateSlot
+                                                            >.from(activeSlots)
+                                                            ..removeAt(idx);
+                                                      await persistBundle(
+                                                        editingDiff
+                                                            ? bundle.copyWith(
+                                                                rules: bundle
+                                                                    .rules
+                                                                    .copyWith(
+                                                                      differentiatedWeekSlots:
+                                                                          copy,
+                                                                    ),
+                                                              )
+                                                            : bundle.copyWith(
+                                                                slots: copy,
+                                                              ),
+                                                      );
+                                                      setDState(() {});
+                                                    },
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      }(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
               ),
-            ],
-          ),
-          content: SizedBox(
-            width: 640,
-            height: 460,
-            child: ListView.builder(
-              itemCount: bundle.slots.length,
-              itemBuilder: (_, idx) {
-                final slot = bundle.slots[idx];
-                final dayName = FieldSchedulePresets
-                    .ptWeekdaysShort[(slot.weekday - 1).clamp(0, 6)];
-                return Card(
-                  child: ListTile(
-                    dense: true,
-                    leading: Switch(
-                      value: slot.isActive,
-                      onChanged: (v) async {
-                        final nextSlots = List<FieldScheduleTemplateSlot>.from(
-                          bundle.slots,
+              actions: [
+                if (activeTab != 2)
+                  FilledButton.icon(
+                    icon: const Icon(Icons.add),
+                    label: Text(
+                      editingDiff
+                          ? 'Nova Linha (Diferenciada)'
+                          : 'Nova Regra Semanal',
+                    ),
+                    onPressed: () async {
+                      final created = await _editTemplateSlotDialog(
+                        dCtx,
+                        FieldScheduleTemplateSlot(
+                          id: _uuid.v4(),
+                          weekday: DateTime.saturday,
+                          time: '08:00',
+                          regionId: bundle.regions.first.id,
+                          activityPt: 'Casa em casa',
+                          activityTicuna:
+                              FieldSchedulePresets.ticunaHouseToHouse,
+                          locationPt: 'Salão do Reino',
+                          locationTicuna: 'Ngutaque\'epataü̃wa',
+                          conductor: '',
+                        ),
+                        bundle.regions,
+                      );
+                      if (created != null) {
+                        final copy = [...activeSlots, created];
+                        await persistBundle(
+                          editingDiff
+                              ? bundle.copyWith(
+                                  rules: bundle.rules.copyWith(
+                                    differentiatedWeekSlots: copy,
+                                  ),
+                                )
+                              : bundle.copyWith(slots: copy),
                         );
-                        nextSlots[idx] = slot.copyWith(isActive: v);
-                        bundle = bundle.copyWith(slots: nextSlots);
-                        await _manager.saveWeeklyTemplate(bundle);
                         setDState(() {});
-                      },
-                    ),
-                    title: Text(
-                      '$dayName · ${slot.time} · ${slot.activityPt}',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    subtitle: Text(
-                      '${slot.locationPt} · Dir.: ${slot.conductor} · Terr.: ${slot.defaultTerritory.isEmpty ? "-" : slot.defaultTerritory}',
-                    ),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.edit_outlined, size: 18),
-                      onPressed: () async {
-                        final edited = await _editTemplateSlotDialog(
-                          dCtx,
-                          slot,
-                          bundle.regions,
-                        );
-                        if (edited != null) {
-                          final nextSlots =
-                              List<FieldScheduleTemplateSlot>.from(
-                                bundle.slots,
-                              );
-                          nextSlots[idx] = edited;
-                          bundle = bundle.copyWith(slots: nextSlots);
-                          await _manager.saveWeeklyTemplate(bundle);
-                          setDState(() {});
-                        }
-                      },
-                    ),
+                      }
+                    },
                   ),
-                );
-              },
+                TextButton(
+                  onPressed: () => Navigator.pop(dCtx),
+                  child: const Text('Fechar'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      satCondCtrl.dispose();
+      sunOverCtrl.dispose();
+      diffCondCtrl.dispose();
+      sunTimeCtrl.dispose();
+    }
+  }
+
+  Widget _buildRulesAndTagsTab(
+    BuildContext context, {
+    required FieldScheduleTemplateBundle bundle,
+    required TextEditingController satCondCtrl,
+    required TextEditingController sunOverCtrl,
+    required TextEditingController diffCondCtrl,
+    required TextEditingController sunTimeCtrl,
+    required Future<void> Function(FieldScheduleTemplateBundle next) onChanged,
+  }) {
+    final rules = bundle.rules;
+    List<String> splitCsv(String v) =>
+        v.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+
+    return ListView(
+      children: [
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text(
+            'Mostrar Ticuna por primeiro e (Português) entre parênteses',
+          ),
+          value: rules.showTicunaFirst,
+          onChanged: (v) => onChanged(
+            bundle.copyWith(rules: rules.copyWith(showTicunaFirst: v)),
+          ),
+        ),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text(
+            '1ª e última Quinta do mês (e Quintas feriado) viram TPL',
+          ),
+          value: rules.thursdayFirstAndLastTpl,
+          onChanged: (v) => onChanged(
+            bundle.copyWith(
+              rules: rules.copyWith(
+                thursdayFirstAndLastTpl: v,
+                thursdayHolidayTpl: v,
+              ),
             ),
           ),
-          actions: [
-            FilledButton.icon(
-              icon: const Icon(Icons.add),
-              label: const Text('Nova Regra Semanal'),
-              onPressed: () async {
-                final created = await _editTemplateSlotDialog(
-                  dCtx,
-                  FieldScheduleTemplateSlot(
-                    id: _uuid.v4(),
-                    weekday: DateTime.saturday,
-                    time: '08:00',
-                    regionId: bundle.regions.first.id,
-                    activityPt: 'Casa em casa',
-                    activityTicuna: 'Ngúpaü̃',
-                    locationPt: 'Salão do Reino',
-                    locationTicuna: 'Ngutaque\'epataü̃wa',
-                    conductor: '',
+        ),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text(
+            'Sexta 17:15 (Cidade): designar sub-partes juntas (ex: TAU-01 / TAU-02)',
+          ),
+          value: rules.fridayCombineSubparts,
+          onChanged: (v) => onChanged(
+            bundle.copyWith(rules: rules.copyWith(fridayCombineSubparts: v)),
+          ),
+        ),
+        const SizedBox(height: 6),
+        DropdownButtonFormField<String>(
+          initialValue: rules.fridayCityRepeatMode.id,
+          decoration: const InputDecoration(
+            labelText: 'Repetir território de Sexta à tarde no fim de semana',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+          items: [
+            for (final m in FridayCityRepeatMode.values)
+              DropdownMenuItem(value: m.id, child: Text(m.label)),
+          ],
+          onChanged: (v) {
+            if (v == null) return;
+            onChanged(
+              bundle.copyWith(
+                rules: rules.copyWith(
+                  fridayCityRepeatMode: FridayCityRepeatMode.fromId(v),
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: satCondCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Dirigentes Sábado Cidade (vírgula)',
+                  hintText: 'Danilo, João',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (v) => onChanged(
+                  bundle.copyWith(
+                    rules: rules.copyWith(saturdayCityConductors: splitCsv(v)),
                   ),
-                  bundle.regions,
-                );
-                if (created != null) {
-                  bundle = bundle.copyWith(slots: [...bundle.slots, created]);
-                  await _manager.saveWeeklyTemplate(bundle);
-                  setDState(() {});
-                }
-              },
+                ),
+              ),
             ),
-            TextButton(
-              onPressed: () => Navigator.pop(dCtx),
-              child: const Text('Fechar'),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: diffCondCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Dirigente Semana Diferenciada',
+                  hintText: 'Eduardo',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (v) => onChanged(
+                  bundle.copyWith(
+                    rules: rules.copyWith(
+                      differentiatedWeekConductor: v.trim(),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ],
         ),
-      ),
+        const SizedBox(height: 10),
+        DropdownButtonFormField<int>(
+          initialValue: rules.differentiatedWeekNumber,
+          decoration: const InputDecoration(
+            labelText: 'Qual semana usa a Programação Diferenciada (Lago Grande / Busca)',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+          items: const [
+            DropdownMenuItem(value: 0, child: Text('Nenhuma')),
+            DropdownMenuItem(value: 1, child: Text('Semana 1')),
+            DropdownMenuItem(value: 2, child: Text('Semana 2')),
+            DropdownMenuItem(value: 3, child: Text('Semana 3 (Padrão)')),
+            DropdownMenuItem(value: 4, child: Text('Semana 4')),
+            DropdownMenuItem(value: 5, child: Text('Semana 5')),
+          ],
+          onChanged: (v) {
+            if (v != null) {
+              onChanged(
+                bundle.copyWith(
+                  rules: rules.copyWith(differentiatedWeekNumber: v),
+                ),
+              );
+            }
+          },
+        ),
+        const SizedBox(height: 8),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text(
+            'Domingos alternados: Betânia Todos Juntos ↔ Betânia + Cidade',
+          ),
+          value: rules.sundayAlternatingBetaniaAllTogether,
+          onChanged: (v) => onChanged(
+            bundle.copyWith(
+              rules: rules.copyWith(sundayAlternatingBetaniaAllTogether: v),
+            ),
+          ),
+        ),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Territórios da Betânia não repetem no mês'),
+          value: rules.betaniaNoRepeat,
+          onChanged: (v) => onChanged(
+            bundle.copyWith(rules: rules.copyWith(betaniaNoRepeat: v)),
+          ),
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: sunOverCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Rodízio Superintendentes (Dom. Betânia)',
+                  hintText: 'Danilo, Eduardo',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (v) => onChanged(
+                  bundle.copyWith(
+                    rules: rules.copyWith(sundayBetaniaOverseers: splitCsv(v)),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 145,
+              child: TextField(
+                controller: sunTimeCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Hora Todos Juntos',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (v) => onChanged(
+                  bundle.copyWith(
+                    rules: rules.copyWith(sundayAllTogetherTime: v.trim()),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Puxar dados da Visita do SC do Hourglass'),
+          subtitle: const Text(
+            'Se não houver saídas cadastradas na visita, exibe "Semana da Visita do Superintendente de Circuito".',
+          ),
+          value: rules.pullScVisitData,
+          onChanged: (v) => onChanged(
+            bundle.copyWith(rules: rules.copyWith(pullScVisitData: v)),
+          ),
+        ),
+        const Divider(),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Etiquetas Personalizadas (Feriados & Eventos)',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+            TextButton.icon(
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('Nova Etiqueta'),
+              onPressed: () async {
+                final tag = await _promptNewCustomTag(context);
+                if (tag != null) {
+                  await onChanged(
+                    bundle.copyWith(
+                      rules: rules.copyWith(
+                        customTags: [...rules.customTags, tag],
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final tg in rules.customTags)
+              InputChip(
+                label: Text(tg.label),
+                onDeleted: () {
+                  onChanged(
+                    bundle.copyWith(
+                      rules: rules.copyWith(
+                        customTags: rules.customTags
+                            .where((e) => e.id != tg.id)
+                            .toList(),
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ],
     );
+  }
+
+  Future<FieldScheduleCustomTag?> _promptNewCustomTag(
+    BuildContext context,
+  ) async {
+    final labelCtrl = TextEditingController();
+    var colorHex = '#B45309';
+    var bgColorHex = '#FEF3C7';
+    try {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setDState) => AlertDialog(
+            title: const Text('Nova Etiqueta / Cor de Linha'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: labelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nome da tag (ex: Assembleia, Feriado Local)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final pair in const [
+                      ('#B45309', '#FEF3C7', 'Âmbar / Feriado'),
+                      ('#1D4ED8', '#DBEAFE', 'Azul / Visita SC'),
+                      ('#0F766E', '#CCFBF1', 'Verde / Campanha'),
+                      ('#7C3AED', '#EDE9FE', 'Roxo / Especial'),
+                      ('#BE123C', '#FFE4E6', 'Rosa / Alerta'),
+                    ])
+                      ChoiceChip(
+                        label: Text(pair.$3),
+                        selected: bgColorHex == pair.$2,
+                        onSelected: (_) => setDState(() {
+                          colorHex = pair.$1;
+                          bgColorHex = pair.$2;
+                        }),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dCtx, true),
+                child: const Text('Adicionar'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (ok != true || labelCtrl.text.trim().isEmpty) return null;
+      return FieldScheduleCustomTag(
+        id: _uuid.v4(),
+        label: labelCtrl.text.trim(),
+        colorHex: colorHex,
+        bgColorHex: bgColorHex,
+      );
+    } finally {
+      labelCtrl.dispose();
+    }
   }
 
   Future<FieldScheduleTemplateSlot?> _editTemplateSlotDialog(
@@ -1130,9 +1806,33 @@ class _FieldScheduleWorkspaceState
                   ),
                   TextField(
                     controller: actTicCtrl,
+                    style: TicunaUnicodeHelper.textStyle(),
+                    inputFormatters: const [TicunaInputFormatter()],
                     decoration: const InputDecoration(
                       labelText: 'Atividade (Ticuna)',
                     ),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    children: [
+                      for (final preset
+                          in FieldSchedulePresets.commonActivityPresetsPt)
+                        ActionChip(
+                          label: Text(
+                            preset,
+                            style: const TextStyle(fontSize: 10.5),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () {
+                            actPtCtrl.text = preset;
+                            final tic =
+                                FieldSchedulePresets.activityTicunaByPt[preset];
+                            if (tic != null) actTicCtrl.text = tic;
+                          },
+                        ),
+                    ],
                   ),
                   TextField(
                     controller: locPtCtrl,
@@ -1142,10 +1842,14 @@ class _FieldScheduleWorkspaceState
                   ),
                   TextField(
                     controller: locTicCtrl,
+                    style: TicunaUnicodeHelper.textStyle(),
+                    inputFormatters: const [TicunaInputFormatter()],
                     decoration: const InputDecoration(
                       labelText: 'Local Saída (Ticuna)',
                     ),
                   ),
+                  const SizedBox(height: 6),
+                  TicunaDiacriticsBar(controller: locTicCtrl, compact: true),
                   TextField(
                     controller: condCtrl,
                     decoration: const InputDecoration(labelText: 'Dirigente'),
@@ -1507,6 +2211,28 @@ class _FieldScheduleWorkspaceState
                     border: OutlineInputBorder(),
                   ),
                 ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 12,
+                  children: [
+                    FilterChip(
+                      label: const Text(
+                        'Ticuna primeiro (PT entre parênteses)',
+                      ),
+                      selected: doc.showTicunaFirst,
+                      onSelected: (v) => _updateAndSaveSchedule(
+                        doc.copyWith(showTicunaFirst: v),
+                      ),
+                    ),
+                    FilterChip(
+                      label: const Text('Ilustrações abaixo da tabela'),
+                      selected: doc.includeBottomIllustrations,
+                      onSelected: (v) => _updateAndSaveSchedule(
+                        doc.copyWith(includeBottomIllustrations: v),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -1615,7 +2341,8 @@ class _FieldScheduleWorkspaceState
                   ],
                 ),
                 subtitle: Text(
-                  '${e.activityPt} · Saída: ${e.locationPt} · Dir.: ${e.conductor}${e.territory.isNotEmpty ? ' · Terr.: ${e.territory}' : ''}',
+                  '${doc.showTicunaFirst && e.activityTicuna.trim().isNotEmpty ? '${e.activityTicuna} (${e.activityPt})' : e.activityPt} · Saída: ${doc.showTicunaFirst && e.locationTicuna.trim().isNotEmpty ? '${e.locationTicuna} (${e.locationPt})' : e.locationPt} · Dir.: ${e.conductor}${e.territory.isNotEmpty ? ' · Terr.: ${e.territory}' : ''}',
+                  style: TicunaUnicodeHelper.textStyle(fontSize: 12),
                 ),
                 trailing: Wrap(
                   spacing: 2,

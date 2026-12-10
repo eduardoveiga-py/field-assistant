@@ -30,6 +30,8 @@ class TranslationSegment {
   final String notes;
   final bool isBold;
   final bool isReviewed;
+  final String? imageBase64;
+  final String? imageCaption;
   final DateTime updatedAt;
 
   const TranslationSegment({
@@ -40,10 +42,13 @@ class TranslationSegment {
     this.notes = '',
     this.isBold = false,
     this.isReviewed = false,
+    this.imageBase64,
+    this.imageCaption,
     required this.updatedAt,
   });
 
   bool get isTranslated => translatedText.trim().isNotEmpty;
+  bool get hasImage => imageBase64 != null && imageBase64!.trim().isNotEmpty;
 
   factory TranslationSegment.create({
     TranslationSegmentKind kind = TranslationSegmentKind.paragraph,
@@ -52,6 +57,8 @@ class TranslationSegment {
     String notes = '',
     bool isBold = false,
     bool isReviewed = false,
+    String? imageBase64,
+    String? imageCaption,
   }) => TranslationSegment(
     id: const Uuid().v4(),
     kind: kind,
@@ -60,6 +67,8 @@ class TranslationSegment {
     notes: notes,
     isBold: isBold,
     isReviewed: isReviewed,
+    imageBase64: imageBase64,
+    imageCaption: imageCaption,
     updatedAt: DateTime.now().toUtc(),
   );
 
@@ -72,6 +81,8 @@ class TranslationSegment {
         notes: json['notes']?.toString() ?? '',
         isBold: json['isBold'] == true,
         isReviewed: json['isReviewed'] == true,
+        imageBase64: json['imageBase64']?.toString(),
+        imageCaption: json['imageCaption']?.toString(),
         updatedAt:
             DateTime.tryParse(json['updatedAt']?.toString() ?? '')?.toUtc() ??
             DateTime.now().toUtc(),
@@ -85,6 +96,10 @@ class TranslationSegment {
     'notes': notes,
     'isBold': isBold,
     'isReviewed': isReviewed,
+    if (imageBase64 != null && imageBase64!.isNotEmpty)
+      'imageBase64': imageBase64,
+    if (imageCaption != null && imageCaption!.isNotEmpty)
+      'imageCaption': imageCaption,
     'updatedAt': updatedAt.toUtc().toIso8601String(),
   };
 
@@ -95,6 +110,9 @@ class TranslationSegment {
     String? notes,
     bool? isBold,
     bool? isReviewed,
+    String? imageBase64,
+    bool clearImage = false,
+    String? imageCaption,
     DateTime? updatedAt,
   }) => TranslationSegment(
     id: id,
@@ -104,6 +122,8 @@ class TranslationSegment {
     notes: notes ?? this.notes,
     isBold: isBold ?? this.isBold,
     isReviewed: isReviewed ?? this.isReviewed,
+    imageBase64: clearImage ? null : (imageBase64 ?? this.imageBase64),
+    imageCaption: clearImage ? null : (imageCaption ?? this.imageCaption),
     updatedAt: (updatedAt ?? DateTime.now()).toUtc(),
   );
 }
@@ -118,6 +138,11 @@ class TranslationDocument {
   final Map<String, String> metadata;
   final List<TranslationSegment> segments;
   final List<String> tags;
+  final List<String> references;
+  final String viewMode; // 'interlinear' | 'parallel'
+  final String pdfLayoutStyleId; // 'clean' | OfficialDocLayoutStyle.id
+  final String pdfBodyFontId;
+  final String? headerProfileId;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -129,9 +154,16 @@ class TranslationDocument {
     this.metadata = const {},
     this.segments = const [],
     this.tags = const [],
+    this.references = const [],
+    this.viewMode = 'interlinear',
+    this.pdfLayoutStyleId = 'clean',
+    this.pdfBodyFontId = 'lato',
+    this.headerProfileId,
     required this.createdAt,
     required this.updatedAt,
   });
+
+  bool get isParallelView => viewMode == 'parallel';
 
   int get totalCount => segments.length;
 
@@ -198,6 +230,20 @@ class TranslationDocument {
     };
   }
 
+  static Map<String, String> defaultAnnouncementsMetadata({
+    String targetLanguageId = 'tca',
+  }) {
+    return {
+      'themeLabel': 'Mês / Edição',
+      'themeValue': '',
+      'sectionLabel': 'Seção',
+      'sectionValue': 'PARA AS CONGREGAÇÕES',
+      'congLabel': 'Natücumü',
+      'congValue': targetLanguageId == 'tca' ? 'Ticuna' : targetLanguageId,
+      'announcementMode': 'bilingual_bullets', // ou 'official_numbered'
+    };
+  }
+
   factory TranslationDocument.fromJson(Map<String, dynamic> json) {
     final now = DateTime.now().toUtc();
     final rawMeta = json['metadata'];
@@ -221,6 +267,16 @@ class TranslationDocument {
           .map((e) => e.toString())
           .where((e) => e.trim().isNotEmpty)
           .toList(),
+      references: ((json['references'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .where((e) => e.trim().isNotEmpty)
+          .toList(),
+      viewMode: json['viewMode']?.toString() == 'parallel'
+          ? 'parallel'
+          : 'interlinear',
+      pdfLayoutStyleId: json['pdfLayoutStyleId']?.toString() ?? 'clean',
+      pdfBodyFontId: json['pdfBodyFontId']?.toString() ?? 'lato',
+      headerProfileId: json['headerProfileId']?.toString(),
       createdAt:
           DateTime.tryParse(json['createdAt']?.toString() ?? '')?.toUtc() ??
           now,
@@ -238,6 +294,11 @@ class TranslationDocument {
     'metadata': metadata,
     'segments': segments.map((s) => s.toJson()).toList(),
     'tags': tags,
+    'references': references,
+    'viewMode': viewMode,
+    'pdfLayoutStyleId': pdfLayoutStyleId,
+    'pdfBodyFontId': pdfBodyFontId,
+    if (headerProfileId != null) 'headerProfileId': headerProfileId,
     'createdAt': createdAt.toUtc().toIso8601String(),
     'updatedAt': updatedAt.toUtc().toIso8601String(),
   };
@@ -249,6 +310,12 @@ class TranslationDocument {
     Map<String, String>? metadata,
     List<TranslationSegment>? segments,
     List<String>? tags,
+    List<String>? references,
+    String? viewMode,
+    String? pdfLayoutStyleId,
+    String? pdfBodyFontId,
+    String? headerProfileId,
+    bool clearHeaderProfile = false,
     DateTime? updatedAt,
   }) => TranslationDocument(
     id: id,
@@ -258,6 +325,13 @@ class TranslationDocument {
     metadata: metadata ?? this.metadata,
     segments: segments ?? this.segments,
     tags: tags ?? this.tags,
+    references: references ?? this.references,
+    viewMode: viewMode ?? this.viewMode,
+    pdfLayoutStyleId: pdfLayoutStyleId ?? this.pdfLayoutStyleId,
+    pdfBodyFontId: pdfBodyFontId ?? this.pdfBodyFontId,
+    headerProfileId: clearHeaderProfile
+        ? null
+        : (headerProfileId ?? this.headerProfileId),
     createdAt: createdAt,
     updatedAt: (updatedAt ?? DateTime.now()).toUtc(),
   );
@@ -272,6 +346,8 @@ class TranslationDocumentSummary {
   final int totalSegments;
   final int translatedSegments;
   final int reviewedSegments;
+  final List<String> tags;
+  final List<String> references;
   final DateTime updatedAt;
   final bool isDeleted;
 
@@ -283,6 +359,8 @@ class TranslationDocumentSummary {
     required this.totalSegments,
     required this.translatedSegments,
     required this.reviewedSegments,
+    this.tags = const [],
+    this.references = const [],
     required this.updatedAt,
     this.isDeleted = false,
   });
@@ -300,6 +378,8 @@ class TranslationDocumentSummary {
         totalSegments: doc.totalCount,
         translatedSegments: doc.translatedCount,
         reviewedSegments: doc.reviewedCount,
+        tags: doc.tags,
+        references: doc.references,
         updatedAt: doc.updatedAt,
       );
 
@@ -312,6 +392,14 @@ class TranslationDocumentSummary {
         totalSegments: (json['totalSegments'] as num?)?.toInt() ?? 0,
         translatedSegments: (json['translatedSegments'] as num?)?.toInt() ?? 0,
         reviewedSegments: (json['reviewedSegments'] as num?)?.toInt() ?? 0,
+        tags: ((json['tags'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .where((e) => e.trim().isNotEmpty)
+            .toList(),
+        references: ((json['references'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .where((e) => e.trim().isNotEmpty)
+            .toList(),
         updatedAt:
             DateTime.tryParse(json['updatedAt']?.toString() ?? '')?.toUtc() ??
             DateTime.now().toUtc(),
@@ -326,6 +414,8 @@ class TranslationDocumentSummary {
     'totalSegments': totalSegments,
     'translatedSegments': translatedSegments,
     'reviewedSegments': reviewedSegments,
+    'tags': tags,
+    'references': references,
     'updatedAt': updatedAt.toUtc().toIso8601String(),
     'isDeleted': isDeleted,
   };

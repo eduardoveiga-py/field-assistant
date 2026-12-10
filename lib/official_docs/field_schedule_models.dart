@@ -195,6 +195,8 @@ class FieldScheduleEntry {
   final String territory;
   final String note;
   final String highlightBadge; // ex: "Todos Juntos" ou "junto com a Portuguesa"
+  final String tagColorHex; // ex: "#B45309" para tag customizada/feriado
+  final String bgColorHex; // ex: "#FEF3C7" para coloração diferenciada da linha
   final bool isHolidayOrSpecial;
 
   const FieldScheduleEntry({
@@ -214,6 +216,8 @@ class FieldScheduleEntry {
     this.territory = '',
     this.note = '',
     this.highlightBadge = '',
+    this.tagColorHex = '',
+    this.bgColorHex = '',
     this.isHolidayOrSpecial = false,
   });
 
@@ -235,6 +239,8 @@ class FieldScheduleEntry {
         territory: json['territory']?.toString() ?? '',
         note: json['note']?.toString() ?? '',
         highlightBadge: json['highlightBadge']?.toString() ?? '',
+        tagColorHex: json['tagColorHex']?.toString() ?? '',
+        bgColorHex: json['bgColorHex']?.toString() ?? '',
         isHolidayOrSpecial: json['isHolidayOrSpecial'] == true,
       );
 
@@ -255,6 +261,8 @@ class FieldScheduleEntry {
     'territory': territory,
     'note': note,
     'highlightBadge': highlightBadge,
+    'tagColorHex': tagColorHex,
+    'bgColorHex': bgColorHex,
     'isHolidayOrSpecial': isHolidayOrSpecial,
   };
 
@@ -275,6 +283,8 @@ class FieldScheduleEntry {
     String? territory,
     String? note,
     String? highlightBadge,
+    String? tagColorHex,
+    String? bgColorHex,
     bool? isHolidayOrSpecial,
   }) {
     return FieldScheduleEntry(
@@ -294,6 +304,8 @@ class FieldScheduleEntry {
       territory: territory ?? this.territory,
       note: note ?? this.note,
       highlightBadge: highlightBadge ?? this.highlightBadge,
+      tagColorHex: tagColorHex ?? this.tagColorHex,
+      bgColorHex: bgColorHex ?? this.bgColorHex,
       isHolidayOrSpecial: isHolidayOrSpecial ?? this.isHolidayOrSpecial,
     );
   }
@@ -321,6 +333,9 @@ class FieldScheduleDocument {
   final String colTerritoryLabel;
   final String footerNote;
   final bool showWeekDividers;
+  final bool showTicunaFirst;
+  final bool includeBottomIllustrations;
+  final List<FieldScheduleCustomTag> customTags;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -344,6 +359,9 @@ class FieldScheduleDocument {
     this.colTerritoryLabel = 'MAPAPANE / TERRITÓRIO',
     this.footerNote = '',
     this.showWeekDividers = true,
+    this.showTicunaFirst = true,
+    this.includeBottomIllustrations = true,
+    this.customTags = const [],
     required this.createdAt,
     required this.updatedAt,
   });
@@ -384,6 +402,15 @@ class FieldScheduleDocument {
           json['colTerritoryLabel']?.toString() ?? 'MAPAPANE / TERRITÓRIO',
       footerNote: json['footerNote']?.toString() ?? '',
       showWeekDividers: json['showWeekDividers'] != false,
+      showTicunaFirst: json['showTicunaFirst'] != false,
+      includeBottomIllustrations: json['includeBottomIllustrations'] != false,
+      customTags: ((json['customTags'] as List?) ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) =>
+                FieldScheduleCustomTag.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(),
       createdAt: json['createdAt'] != null
           ? DateTime.tryParse(json['createdAt'].toString()) ?? now
           : now,
@@ -413,6 +440,9 @@ class FieldScheduleDocument {
     'colTerritoryLabel': colTerritoryLabel,
     'footerNote': footerNote,
     'showWeekDividers': showWeekDividers,
+    'showTicunaFirst': showTicunaFirst,
+    'includeBottomIllustrations': includeBottomIllustrations,
+    'customTags': customTags.map((t) => t.toJson()).toList(),
     'createdAt': createdAt.toIso8601String(),
     'updatedAt': updatedAt.toIso8601String(),
   };
@@ -439,6 +469,9 @@ class FieldScheduleDocument {
     String? colTerritoryLabel,
     String? footerNote,
     bool? showWeekDividers,
+    bool? showTicunaFirst,
+    bool? includeBottomIllustrations,
+    List<FieldScheduleCustomTag>? customTags,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -462,10 +495,232 @@ class FieldScheduleDocument {
       colTerritoryLabel: colTerritoryLabel ?? this.colTerritoryLabel,
       footerNote: footerNote ?? this.footerNote,
       showWeekDividers: showWeekDividers ?? this.showWeekDividers,
+      showTicunaFirst: showTicunaFirst ?? this.showTicunaFirst,
+      includeBottomIllustrations:
+          includeBottomIllustrations ?? this.includeBottomIllustrations,
+      customTags: customTags ?? this.customTags,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
+}
+
+/// Tag / etiqueta colorida personalizável para feriados e eventos especiais.
+class FieldScheduleCustomTag {
+  final String id;
+  final String label;
+  final String colorHex;
+  final String bgColorHex;
+  final bool isHoliday;
+  final bool forceTplOnThursday;
+
+  const FieldScheduleCustomTag({
+    required this.id,
+    required this.label,
+    this.colorHex = '#B45309',
+    this.bgColorHex = '#FEF3C7',
+    this.isHoliday = false,
+    this.forceTplOnThursday = false,
+  });
+
+  factory FieldScheduleCustomTag.fromJson(Map<String, dynamic> json) =>
+      FieldScheduleCustomTag(
+        id: json['id']?.toString() ?? const Uuid().v4(),
+        label: json['label']?.toString() ?? '',
+        colorHex: json['colorHex']?.toString() ?? '#B45309',
+        bgColorHex: json['bgColorHex']?.toString() ?? '#FEF3C7',
+        isHoliday: json['isHoliday'] == true,
+        forceTplOnThursday: json['forceTplOnThursday'] == true,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'label': label,
+    'colorHex': colorHex,
+    'bgColorHex': bgColorHex,
+    'isHoliday': isHoliday,
+    'forceTplOnThursday': forceTplOnThursday,
+  };
+
+  FieldScheduleCustomTag copyWith({
+    String? id,
+    String? label,
+    String? colorHex,
+    String? bgColorHex,
+    bool? isHoliday,
+    bool? forceTplOnThursday,
+  }) => FieldScheduleCustomTag(
+    id: id ?? this.id,
+    label: label ?? this.label,
+    colorHex: colorHex ?? this.colorHex,
+    bgColorHex: bgColorHex ?? this.bgColorHex,
+    isHoliday: isHoliday ?? this.isHoliday,
+    forceTplOnThursday: forceTplOnThursday ?? this.forceTplOnThursday,
+  );
+}
+
+enum FridayCityRepeatMode {
+  alternateSatAndSun('alternate_sat_sun', 'Intercalar Sábado ↔ Domingo'),
+  alwaysSaturday('always_sat', 'Sempre repetir no Sábado'),
+  alwaysSunday('always_sun', 'Sempre repetir no Domingo'),
+  disabled('none', 'Não repetir território de Sexta');
+
+  final String id;
+  final String label;
+  const FridayCityRepeatMode(this.id, this.label);
+
+  static FridayCityRepeatMode fromId(String? id) {
+    for (final m in values) {
+      if (m.id == id) return m;
+    }
+    return FridayCityRepeatMode.alternateSatAndSun;
+  }
+}
+
+/// Regras inteligentes e totalmente editáveis de geração da Programação Mensal.
+class FieldScheduleGenerationRules {
+  final bool showTicunaFirst;
+  final List<String> saturdayCityConductors;
+  final List<String> sundayBetaniaOverseers;
+  final int differentiatedWeekNumber; // 1..5 (0 = desativado)
+  final String differentiatedWeekConductor;
+  final List<FieldScheduleTemplateSlot> differentiatedWeekSlots;
+  final bool thursdayFirstAndLastTpl;
+  final bool thursdayHolidayTpl;
+  final bool fridayCombineSubparts;
+  final FridayCityRepeatMode fridayCityRepeatMode;
+  final bool sundayAlternatingBetaniaAllTogether;
+  final String sundayAllTogetherTime;
+  final bool betaniaNoRepeat;
+  final bool pullScVisitData;
+  final List<FieldScheduleCustomTag> customTags;
+
+  const FieldScheduleGenerationRules({
+    this.showTicunaFirst = true,
+    this.saturdayCityConductors = const ['Danilo', 'João'],
+    this.sundayBetaniaOverseers = const ['Danilo', 'Eduardo'],
+    this.differentiatedWeekNumber = 3,
+    this.differentiatedWeekConductor = 'Eduardo',
+    this.differentiatedWeekSlots = const [],
+    this.thursdayFirstAndLastTpl = true,
+    this.thursdayHolidayTpl = true,
+    this.fridayCombineSubparts = true,
+    this.fridayCityRepeatMode = FridayCityRepeatMode.alternateSatAndSun,
+    this.sundayAlternatingBetaniaAllTogether = true,
+    this.sundayAllTogetherTime = '09:00',
+    this.betaniaNoRepeat = true,
+    this.pullScVisitData = true,
+    this.customTags = const [],
+  });
+
+  factory FieldScheduleGenerationRules.fromJson(
+    Map<String, dynamic> json,
+  ) => FieldScheduleGenerationRules(
+    showTicunaFirst: json['showTicunaFirst'] != false,
+    saturdayCityConductors:
+        ((json['saturdayCityConductors'] as List?) ?? const ['Danilo', 'João'])
+            .map((e) => e.toString())
+            .where((e) => e.trim().isNotEmpty)
+            .toList(),
+    sundayBetaniaOverseers:
+        ((json['sundayBetaniaOverseers'] as List?) ??
+                const ['Danilo', 'Eduardo'])
+            .map((e) => e.toString())
+            .where((e) => e.trim().isNotEmpty)
+            .toList(),
+    differentiatedWeekNumber:
+        (json['differentiatedWeekNumber'] as num?)?.toInt() ?? 3,
+    differentiatedWeekConductor:
+        json['differentiatedWeekConductor']?.toString() ?? 'Eduardo',
+    differentiatedWeekSlots:
+        ((json['differentiatedWeekSlots'] as List?) ?? const [])
+            .whereType<Map>()
+            .map(
+              (e) => FieldScheduleTemplateSlot.fromJson(
+                Map<String, dynamic>.from(e),
+              ),
+            )
+            .toList(),
+    thursdayFirstAndLastTpl: json['thursdayFirstAndLastTpl'] != false,
+    thursdayHolidayTpl: json['thursdayHolidayTpl'] != false,
+    fridayCombineSubparts: json['fridayCombineSubparts'] != false,
+    fridayCityRepeatMode: FridayCityRepeatMode.fromId(
+      json['fridayCityRepeatMode']?.toString(),
+    ),
+    sundayAlternatingBetaniaAllTogether:
+        json['sundayAlternatingBetaniaAllTogether'] != false,
+    sundayAllTogetherTime: json['sundayAllTogetherTime']?.toString() ?? '09:00',
+    betaniaNoRepeat: json['betaniaNoRepeat'] != false,
+    pullScVisitData: json['pullScVisitData'] != false,
+    customTags: ((json['customTags'] as List?) ?? const [])
+        .whereType<Map>()
+        .map(
+          (e) => FieldScheduleCustomTag.fromJson(Map<String, dynamic>.from(e)),
+        )
+        .toList(),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'showTicunaFirst': showTicunaFirst,
+    'saturdayCityConductors': saturdayCityConductors,
+    'sundayBetaniaOverseers': sundayBetaniaOverseers,
+    'differentiatedWeekNumber': differentiatedWeekNumber,
+    'differentiatedWeekConductor': differentiatedWeekConductor,
+    'differentiatedWeekSlots': differentiatedWeekSlots
+        .map((s) => s.toJson())
+        .toList(),
+    'thursdayFirstAndLastTpl': thursdayFirstAndLastTpl,
+    'thursdayHolidayTpl': thursdayHolidayTpl,
+    'fridayCombineSubparts': fridayCombineSubparts,
+    'fridayCityRepeatMode': fridayCityRepeatMode.id,
+    'sundayAlternatingBetaniaAllTogether': sundayAlternatingBetaniaAllTogether,
+    'sundayAllTogetherTime': sundayAllTogetherTime,
+    'betaniaNoRepeat': betaniaNoRepeat,
+    'pullScVisitData': pullScVisitData,
+    'customTags': customTags.map((t) => t.toJson()).toList(),
+  };
+
+  FieldScheduleGenerationRules copyWith({
+    bool? showTicunaFirst,
+    List<String>? saturdayCityConductors,
+    List<String>? sundayBetaniaOverseers,
+    int? differentiatedWeekNumber,
+    String? differentiatedWeekConductor,
+    List<FieldScheduleTemplateSlot>? differentiatedWeekSlots,
+    bool? thursdayFirstAndLastTpl,
+    bool? thursdayHolidayTpl,
+    bool? fridayCombineSubparts,
+    FridayCityRepeatMode? fridayCityRepeatMode,
+    bool? sundayAlternatingBetaniaAllTogether,
+    String? sundayAllTogetherTime,
+    bool? betaniaNoRepeat,
+    bool? pullScVisitData,
+    List<FieldScheduleCustomTag>? customTags,
+  }) => FieldScheduleGenerationRules(
+    showTicunaFirst: showTicunaFirst ?? this.showTicunaFirst,
+    saturdayCityConductors:
+        saturdayCityConductors ?? this.saturdayCityConductors,
+    sundayBetaniaOverseers:
+        sundayBetaniaOverseers ?? this.sundayBetaniaOverseers,
+    differentiatedWeekNumber:
+        differentiatedWeekNumber ?? this.differentiatedWeekNumber,
+    differentiatedWeekConductor:
+        differentiatedWeekConductor ?? this.differentiatedWeekConductor,
+    differentiatedWeekSlots:
+        differentiatedWeekSlots ?? this.differentiatedWeekSlots,
+    thursdayFirstAndLastTpl:
+        thursdayFirstAndLastTpl ?? this.thursdayFirstAndLastTpl,
+    thursdayHolidayTpl: thursdayHolidayTpl ?? this.thursdayHolidayTpl,
+    fridayCombineSubparts: fridayCombineSubparts ?? this.fridayCombineSubparts,
+    fridayCityRepeatMode: fridayCityRepeatMode ?? this.fridayCityRepeatMode,
+    sundayAlternatingBetaniaAllTogether:
+        sundayAlternatingBetaniaAllTogether ??
+        this.sundayAlternatingBetaniaAllTogether,
+    sundayAllTogetherTime: sundayAllTogetherTime ?? this.sundayAllTogetherTime,
+    betaniaNoRepeat: betaniaNoRepeat ?? this.betaniaNoRepeat,
+    pullScVisitData: pullScVisitData ?? this.pullScVisitData,
+    customTags: customTags ?? this.customTags,
+  );
 }
 
 /// Pequeno Cadastro de Territórios integrado entre Cartas & Atas e Hourglass Hub.
@@ -475,6 +730,7 @@ class CompactTerritoryItem {
   final String locality;
   final String regionId;
   final String defaultDepartureLocation;
+  final String defaultDepartureLocationTicuna;
   final String notes;
   final String? lastWorkedIso;
   final bool archived;
@@ -486,6 +742,7 @@ class CompactTerritoryItem {
     this.locality = '',
     this.regionId = 'cidade',
     this.defaultDepartureLocation = '',
+    this.defaultDepartureLocationTicuna = '',
     this.notes = '',
     this.lastWorkedIso,
     this.archived = false,
@@ -500,6 +757,8 @@ class CompactTerritoryItem {
         regionId: json['regionId']?.toString() ?? 'cidade',
         defaultDepartureLocation:
             json['defaultDepartureLocation']?.toString() ?? '',
+        defaultDepartureLocationTicuna:
+            json['defaultDepartureLocationTicuna']?.toString() ?? '',
         notes: json['notes']?.toString() ?? '',
         lastWorkedIso: json['lastWorkedIso']?.toString(),
         archived: json['archived'] == true,
@@ -512,6 +771,7 @@ class CompactTerritoryItem {
     'locality': locality,
     'regionId': regionId,
     'defaultDepartureLocation': defaultDepartureLocation,
+    'defaultDepartureLocationTicuna': defaultDepartureLocationTicuna,
     'notes': notes,
     'lastWorkedIso': lastWorkedIso,
     'archived': archived,
@@ -524,6 +784,7 @@ class CompactTerritoryItem {
     String? locality,
     String? regionId,
     String? defaultDepartureLocation,
+    String? defaultDepartureLocationTicuna,
     String? notes,
     String? lastWorkedIso,
     bool? archived,
@@ -536,6 +797,8 @@ class CompactTerritoryItem {
       regionId: regionId ?? this.regionId,
       defaultDepartureLocation:
           defaultDepartureLocation ?? this.defaultDepartureLocation,
+      defaultDepartureLocationTicuna:
+          defaultDepartureLocationTicuna ?? this.defaultDepartureLocationTicuna,
       notes: notes ?? this.notes,
       lastWorkedIso: lastWorkedIso ?? this.lastWorkedIso,
       archived: archived ?? this.archived,

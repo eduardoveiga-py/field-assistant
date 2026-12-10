@@ -13,6 +13,8 @@ import '../../../reports/binary_file_saver.dart';
 import '../../../territory/geocoding_service.dart';
 import '../../../territory/geolocation_helper.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
+import '../../../ticuna/ticuna_unicode_helper.dart';
+import '../../../ticuna/widgets/ticuna_diacritics_bar.dart';
 import '../../providers.dart';
 import 'hourglass_geojson_map_dialog.dart';
 import 'hourglass_slippy_map_widget.dart';
@@ -1909,6 +1911,12 @@ class _HourglassTerritoriesTabState
   }) async {
     final numberCtrl = TextEditingController(text: existing?.number ?? '');
     final localityCtrl = TextEditingController(text: existing?.locality ?? '');
+    final meetingPtCtrl = TextEditingController(
+      text: existing?.meetingPointPt ?? '',
+    );
+    final meetingTicCtrl = TextEditingController(
+      text: existing?.meetingPointTicuna ?? '',
+    );
     final notesCtrl = TextEditingController(text: existing?.notes ?? '');
     final customTagCtrl = TextEditingController();
     final availableTags = <String>{
@@ -1998,6 +2006,29 @@ class _HourglassTerritoriesTabState
                     ),
                     const SizedBox(height: 8),
                     TextField(
+                      controller: meetingPtCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Local da saída de campo (Português)',
+                        hintText: 'Ex.: Salão do Reino, Casa do Eduardo...',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: meetingTicCtrl,
+                      style: TicunaUnicodeHelper.textStyle(),
+                      inputFormatters: const [TicunaInputFormatter()],
+                      decoration: const InputDecoration(
+                        labelText: 'Local da saída de campo (Ticuna)',
+                        hintText: 'Ex.: Ngutaque\'epataü̃wa, Eduardopatawa...',
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    TicunaDiacriticsBar(
+                      controller: meetingTicCtrl,
+                      compact: true,
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
                       controller: notesCtrl,
                       maxLines: 2,
                       decoration: const InputDecoration(
@@ -2048,6 +2079,10 @@ class _HourglassTerritoriesTabState
           .copyWith(
             number: numberCtrl.text.trim(),
             locality: localityCtrl.text.trim(),
+            meetingPointPt: meetingPtCtrl.text.trim(),
+            meetingPointTicuna: TicunaUnicodeHelper.normalize(
+              meetingTicCtrl.text.trim(),
+            ),
             notes: notesCtrl.text.trim(),
             business: business,
             disabled: disabled,
@@ -2062,6 +2097,8 @@ class _HourglassTerritoriesTabState
     } finally {
       numberCtrl.dispose();
       localityCtrl.dispose();
+      meetingPtCtrl.dispose();
+      meetingTicCtrl.dispose();
       notesCtrl.dispose();
       customTagCtrl.dispose();
     }
@@ -2703,6 +2740,41 @@ class _HourglassTerritoriesTabState
                                 ),
                               ],
                             ),
+                            if (h.territory.meetingPointPt.trim().isNotEmpty ||
+                                h.territory.meetingPointTicuna
+                                    .trim()
+                                    .isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  const Icon(
+                                    Icons.place_outlined,
+                                    size: 15,
+                                    color: Color(0xFF0F766E),
+                                  ),
+                                  Text(
+                                    [
+                                      if (h.territory.meetingPointTicuna
+                                          .trim()
+                                          .isNotEmpty)
+                                        h.territory.meetingPointTicuna.trim(),
+                                      if (h.territory.meetingPointPt
+                                          .trim()
+                                          .isNotEmpty)
+                                        '(${h.territory.meetingPointPt.trim()})',
+                                    ].join(' '),
+                                    style: TicunaUnicodeHelper.textStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: const Color(0xFF0F766E),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                             if (h.territory.notes.trim().isNotEmpty) ...[
                               const SizedBox(height: 4),
                               Text(

@@ -143,6 +143,14 @@ enum AppFeature {
     icon: Icons.hourglass_bottom_outlined,
     category: FeatureCategory.tracking,
     isEssential: false,
+  ),
+  finance(
+    id: 'finance',
+    title: 'Finanças',
+    description: 'Contas bancárias, PIX, cartões de crédito, cofrinhos, lançamentos futuros, recibos e previsão de caixa',
+    icon: Icons.account_balance_wallet_outlined,
+    category: FeatureCategory.organization,
+    isEssential: false,
   );
 
   final String id;

@@ -228,6 +228,165 @@ class TranslationAssistantService {
     );
   }
 
+  /// Segmentação especializada para **Anúncios e Lembretes** (boletins `PARA AS CONGREGAÇÕES`
+  /// numerados com títulos em negrito/itálico OU tópicos com hífen `- ` para tradução bilíngue).
+  static SegmentedSourceResult segmentAnnouncementsSource(
+    String rawText, {
+    String targetLanguageId = 'tca',
+  }) {
+    final normalized = rawText.replaceAll('\r\n', '\n').trim();
+    final meta = Map<String, String>.from(
+      TranslationDocument.defaultAnnouncementsMetadata(
+        targetLanguageId: targetLanguageId,
+      ),
+    );
+    if (normalized.isEmpty) {
+      return SegmentedSourceResult(
+        detectedTitle: 'Anúncios e lembretes',
+        detectedMetadata: meta,
+        segments: const [],
+      );
+    }
+
+    final lines = normalized.split('\n');
+    String? title;
+    final bodyBlocks = <String>[];
+    final currentBuf = <String>[];
+
+    void flushBuf() {
+      if (currentBuf.isEmpty) return;
+      final joined = currentBuf
+          .join(' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (joined.isNotEmpty) bodyBlocks.add(joined);
+      currentBuf.clear();
+    }
+
+    final monthLineRx = RegExp(
+      r'^(?:janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+\d{4}$',
+      caseSensitive: false,
+    );
+    final numberedItemRx = RegExp(r'^\d+[\.\)]\s+\S+');
+    final bulletItemRx = RegExp(r'^[-\*•]\s+\S+');
+
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      if (line.isEmpty) {
+        flushBuf();
+        continue;
+      }
+      if (title == null &&
+          (i == 0 ||
+              line.toLowerCase().startsWith('anúncio') ||
+              line.toLowerCase().startsWith('anuncio'))) {
+        title = line.replaceFirst(RegExp(r'^#+\s*'), '').trim();
+        if (title.toLowerCase().contains('unagü')) {
+          meta['announcementMode'] = 'bilingual_bullets';
+        }
+        continue;
+      }
+      if (monthLineRx.hasMatch(line)) {
+        meta['themeValue'] = line;
+        meta['announcementMode'] = 'official_numbered';
+        continue;
+      }
+      if (line.toUpperCase() == 'PARA AS CONGREGAÇÕES' ||
+          line.toUpperCase() == 'PARA AS CONGREGACOES') {
+        meta['sectionValue'] = line;
+        meta['announcementMode'] = 'official_numbered';
+        continue;
+      }
+      if (line.toLowerCase().startsWith('natücumü:') ||
+          line.toLowerCase().startsWith('idioma:')) {
+        meta['congValue'] = line.split(':').skip(1).join(':').trim();
+        continue;
+      }
+
+      if (numberedItemRx.hasMatch(line) ||
+          bulletItemRx.hasMatch(line) ||
+          _isAllCapsHeading(line)) {
+        flushBuf();
+        if (numberedItemRx.hasMatch(line)) {
+          meta['announcementMode'] = 'official_numbered';
+        }
+        currentBuf.add(line);
+        continue;
+      }
+
+      currentBuf.add(line);
+    }
+    flushBuf();
+
+    final segments = <TranslationSegment>[];
+    for (final block in bodyBlocks) {
+      final clean = block.replaceFirst(RegExp(r'^[-\*•]\s+'), '').trim();
+      final isSectionHeading = _isAllCapsHeading(clean) && clean.length <= 70;
+      segments.add(
+        TranslationSegment.create(
+          kind: isSectionHeading
+              ? TranslationSegmentKind.heading
+              : TranslationSegmentKind.paragraph,
+          sourceText: clean,
+          isBold: isSectionHeading,
+        ),
+      );
+    }
+
+    return SegmentedSourceResult(
+      detectedTitle: title ?? 'Anúncios e lembretes',
+      detectedMetadata: meta,
+      segments: segments,
+    );
+  }
+
+  /// Extrai todas as referências bíblicas, formulários e publicações presentes no documento
+  /// para indexação e filtro na aba Traduções.
+  static List<String> extractAllReferences(TranslationDocument doc) {
+    final refs = <String>{};
+    final formCodeRx = RegExp(
+      r'\b(?:S-\d{1,4}|A-\d{1,4}|CA-\d{1,3}|CO-\d{1,3}|jw\.org|JW Library)\b',
+      caseSensitive: false,
+    );
+    final pubQuoteRx = RegExp(r'[“"]([^"”]{4,48})[”"]');
+
+    void scan(String text) {
+      if (text.trim().isEmpty) return;
+      refs.addAll(extractBibleCitations(text).map((c) => c.label));
+      for (final m in formCodeRx.allMatches(text)) {
+        final v = m.group(0)?.trim();
+        if (v != null && v.isNotEmpty) refs.add(v);
+      }
+      for (final m in pubQuoteRx.allMatches(text)) {
+        final v = m.group(1)?.trim();
+        if (v != null &&
+            v.isNotEmpty &&
+            !v.toLowerCase().startsWith('disponível')) {
+          refs.add(v);
+        }
+      }
+    }
+
+    scan(doc.title);
+    for (final v in doc.metadata.values) {
+      scan(v);
+    }
+    if ((doc.metadata['songValue'] ?? '').trim().isNotEmpty) {
+      refs.add('Cântico ${doc.metadata['songValue']!.trim()}');
+    }
+    if ((doc.metadata['themeValue'] ?? '').trim().isNotEmpty &&
+        doc.documentType == 'esboco') {
+      refs.add('Esboço ${doc.metadata['themeValue']!.trim()}');
+    }
+    for (final seg in doc.segments) {
+      scan(seg.sourceText);
+      scan(seg.translatedText);
+      scan(seg.notes);
+    }
+    final list = refs.toList()..sort();
+    return list;
+  }
+
   /// Importa rascunho já intercalado (linha PT seguida de linha traduzida abaixo).
   static SegmentedSourceResult parseBilingualInterlinear(
     String rawText, {

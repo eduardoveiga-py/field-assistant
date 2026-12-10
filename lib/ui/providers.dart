@@ -17,6 +17,8 @@ import '../core/biometric_auth_service.dart';
 import '../inbox/jw_email_service.dart';
 import '../appointments/availability_engine.dart';
 import '../core/feature_registry.dart';
+import '../finance/finance_models.dart';
+import '../finance/finance_repository.dart';
 import '../navigation/app_navigation_controller.dart';
 
 // Provider do Banco Drift
@@ -356,3 +358,14 @@ class E2eeStatusEpochNotifier extends Notifier<int> {
 final e2eeStatusEpochProvider = NotifierProvider<E2eeStatusEpochNotifier, int>(
   E2eeStatusEpochNotifier.new,
 );
+
+// Providers do Módulo Finanças (Offline-First + E2EE)
+final financeRepositoryProvider = Provider<FinanceRepository>((ref) {
+  final db = ref.watch(databaseProvider);
+  return FinanceRepository(db: db);
+});
+
+final financeLedgerStreamProvider = StreamProvider<FinanceLedger>((ref) {
+  final repo = ref.watch(financeRepositoryProvider);
+  return repo.watchLedger();
+});

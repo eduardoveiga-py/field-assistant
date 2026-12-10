@@ -2120,6 +2120,8 @@ class HourglassTerritory {
   final String boundariesJson;
   final String annotationsJson;
   final String notes;
+  final String meetingPointPt;
+  final String meetingPointTicuna;
   final bool disabled;
   final List<HourglassTerritoryTag> tagObjects;
   final Map<String, dynamic> raw;
@@ -2133,6 +2135,8 @@ class HourglassTerritory {
     this.boundariesJson = '',
     this.annotationsJson = '',
     this.notes = '',
+    this.meetingPointPt = '',
+    this.meetingPointTicuna = '',
     this.disabled = false,
     List<String> tags = const [],
     List<HourglassTerritoryTag>? tagObjects,
@@ -2216,6 +2220,8 @@ class HourglassTerritory {
       boundariesJson: boundariesStr,
       annotationsJson: annotationsStr,
       notes: json['notes']?.toString() ?? '',
+      meetingPointPt: json['meetingPointPt']?.toString() ?? '',
+      meetingPointTicuna: json['meetingPointTicuna']?.toString() ?? '',
       disabled: json['disabled'] == true || json['disabled'] == 1,
       tagObjects: parsedTags,
       raw: Map<String, dynamic>.from(json),
@@ -2234,6 +2240,10 @@ class HourglassTerritory {
       out['annotations'] = annotationsJson.isEmpty ? null : annotationsJson;
     }
     out['notes'] = notes.isEmpty ? null : notes;
+    out['meetingPointPt'] = meetingPointPt.isEmpty ? null : meetingPointPt;
+    out['meetingPointTicuna'] = meetingPointTicuna.isEmpty
+        ? null
+        : meetingPointTicuna;
     out['disabled'] = disabled;
     out['tags'] = tagObjects.map((t) => t.toJson()).toList();
     return out;
@@ -2248,6 +2258,8 @@ class HourglassTerritory {
     String? boundariesJson,
     String? annotationsJson,
     String? notes,
+    String? meetingPointPt,
+    String? meetingPointTicuna,
     bool? disabled,
     List<String>? tags,
     List<HourglassTerritoryTag>? tagObjects,
@@ -2266,6 +2278,8 @@ class HourglassTerritory {
       boundariesJson: boundariesJson ?? this.boundariesJson,
       annotationsJson: annotationsJson ?? this.annotationsJson,
       notes: notes ?? this.notes,
+      meetingPointPt: meetingPointPt ?? this.meetingPointPt,
+      meetingPointTicuna: meetingPointTicuna ?? this.meetingPointTicuna,
       disabled: disabled ?? this.disabled,
       tagObjects: nextTagObjs,
       raw: raw,

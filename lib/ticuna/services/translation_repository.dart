@@ -115,7 +115,13 @@ class TranslationRepository {
               )
             : seg,
     ];
-    final cleanDoc = doc.copyWith(segments: normalizedSegments, updatedAt: now);
+    final cleanDoc = doc.copyWith(
+      segments: normalizedSegments,
+      references: TranslationAssistantService.extractAllReferences(
+        doc.copyWith(segments: normalizedSegments),
+      ),
+      updatedAt: now,
+    );
 
     final encodedDoc = jsonEncode(cleanDoc.toJson());
     await _saveKv(docKey(cleanDoc.id), encodedDoc);

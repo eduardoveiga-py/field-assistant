@@ -475,6 +475,11 @@ class HourglassMapPdfService {
                       children: [
                         pw.Text(
                           [
+                            if (territory.meetingPointTicuna
+                                    .trim()
+                                    .isNotEmpty ||
+                                territory.meetingPointPt.trim().isNotEmpty)
+                              'Saída: ${[if (territory.meetingPointTicuna.trim().isNotEmpty) territory.meetingPointTicuna.trim(), if (territory.meetingPointPt.trim().isNotEmpty) '(${territory.meetingPointPt.trim()})'].join(' ')}',
                             if (territory.notes.trim().isNotEmpty)
                               'Notas: ${territory.notes.trim()}',
                             if (territory.business) 'Território Comercial',

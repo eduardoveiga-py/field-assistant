@@ -33,6 +33,7 @@ import 'screens/knowledge_base_screen.dart';
 import 'screens/official_documents_screen.dart';
 import 'screens/picture_bank_screen.dart';
 import 'screens/hourglass_hub_screen.dart';
+import 'screens/finance_screen.dart';
 
 class MainNavigationShell extends ConsumerStatefulWidget {
   const MainNavigationShell({super.key});
@@ -353,6 +354,8 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         return const OfficialDocumentsScreen();
       case AppFeature.hourglass:
         return const HourglassHubScreen();
+      case AppFeature.finance:
+        return const FinanceScreen();
     }
   }
 
@@ -524,6 +527,10 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         return isSelected
             ? Icons.hourglass_bottom
             : Icons.hourglass_bottom_outlined;
+      case AppFeature.finance:
+        return isSelected
+            ? Icons.account_balance_wallet
+            : Icons.account_balance_wallet_outlined;
     }
   }
 
@@ -640,6 +647,8 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         return 'Cartas & Atas';
       case AppFeature.hourglass:
         return 'Hourglass';
+      case AppFeature.finance:
+        return 'Finanças';
     }
   }
 
@@ -702,6 +711,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         AppFeature.pictureBank,
         AppFeature.officialDocuments,
         AppFeature.hourglass,
+        AppFeature.finance,
       ];
       final railCandidates = <AppFeature>[
         ...primaryRailOrder,

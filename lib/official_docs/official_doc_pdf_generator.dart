@@ -36,6 +36,8 @@ class OfficialDocPdfGenerator {
     );
     final metaFonts = await OfficialDocFonts.loadPdfBundle(fonts.metaFontId);
     final bodyFonts = await OfficialDocFonts.loadPdfBundle(fonts.bodyFontId);
+    final latoFallback = await OfficialDocFonts.loadPdfBundle('lato');
+    final caladeaFallback = await OfficialDocFonts.loadPdfBundle('caladea');
     final defaultSigFonts = await OfficialDocFonts.loadPdfBundle(
       fonts.signatureFontId,
     );
@@ -74,6 +76,12 @@ class OfficialDocPdfGenerator {
         bold: bodyFonts.bold,
         italic: bodyFonts.italic,
         boldItalic: bodyFonts.boldItalic,
+        fontFallback: [
+          latoFallback.base,
+          latoFallback.bold,
+          caladeaFallback.base,
+          caladeaFallback.bold,
+        ],
       ),
     );
 
