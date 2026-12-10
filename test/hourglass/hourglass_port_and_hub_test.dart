@@ -785,7 +785,10 @@ void main() {
         await tester.tap(maisNav);
         await tester.pumpAndSettle();
 
-        final hourglassMoreItem = find.text('Hourglass & S-13');
+        final hourglassMoreItem = find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Hourglass & S-13'),
+        );
         expect(hourglassMoreItem, findsOneWidget);
         await tester.ensureVisible(hourglassMoreItem);
         await tester.pumpAndSettle();
