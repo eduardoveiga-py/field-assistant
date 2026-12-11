@@ -7,11 +7,14 @@ import 'package:uuid/uuid.dart';
 import '../../../core/app_theme.dart';
 import '../../../finance/finance_attachment_store.dart';
 import '../../../finance/finance_category_catalog.dart';
+import '../../../finance/finance_currency_input_formatter.dart';
 import '../../../finance/finance_models.dart';
 import '../../../finance/finance_repository.dart';
+import '../../../finance/finance_yield_simulator.dart';
 import '../managed_text_controllers.dart';
 import 'finance_card_management_dialogs.dart';
 import 'finance_visual_helpers.dart';
+import 'finance_yield_simulator_dialog.dart';
 
 /// Aba unificada de **Assinaturas & Contas Fixas**, **Categorias Visuais & Orçamentos**
 /// (com ícones, cores e imagens customizadas) e **Cofrinhos / Metas**.
@@ -26,6 +29,8 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
   final ValueChanged<FinancePiggyBank> onEditPiggy;
   final void Function(FinancePiggyBank piggy, bool deposit) onMovePiggy;
   final ValueChanged<String> onOpenCategoryExtract;
+  final VoidCallback? onOpenYieldSimulator;
+  final ValueChanged<FinancePiggyBank>? onSimulatePiggyYield;
 
   const FinanceCategoriesAndSubscriptionsTab({
     super.key,
@@ -39,6 +44,8 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
     required this.onEditPiggy,
     required this.onMovePiggy,
     required this.onOpenCategoryExtract,
+    this.onOpenYieldSimulator,
+    this.onSimulatePiggyYield,
   });
 
   @override
@@ -51,11 +58,17 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
           : t.id;
       (groupedRecurring[gKey] ??= <FinanceTransaction>[]).add(t);
     }
+    final now = DateTime.now();
+    final todayIso =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final recurringTxs = <FinanceTransaction>[];
     final recurringGroupCounts = <String, int>{};
     for (final entry in groupedRecurring.entries) {
       entry.value.sort((a, b) => a.dateIso.compareTo(b.dateIso));
-      recurringTxs.add(entry.value.first);
+      final upcomingOrCurrent = entry.value
+          .where((item) => item.dateIso.compareTo(todayIso) >= 0)
+          .firstOrNull;
+      recurringTxs.add(upcomingOrCurrent ?? entry.value.last);
       recurringGroupCounts[entry.key] = entry.value.length;
     }
     recurringTxs.sort((a, b) => a.description.compareTo(b.description));
@@ -487,11 +500,25 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
               'Cofrinhos & Metas Financeiras',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
             ),
-            FilledButton.tonalIcon(
-              key: const Key('btn_finance_add_piggy'),
-              icon: const Icon(Icons.savings_outlined, size: 17),
-              label: const Text('Novo Cofrinho'),
-              onPressed: onAddPiggy,
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                OutlinedButton.icon(
+                  key: const Key('btn_finance_tab_yield_simulator'),
+                  icon: const Icon(Icons.trending_up_rounded, size: 17),
+                  label: const Text('Simular 120% CDI'),
+                  onPressed:
+                      onOpenYieldSimulator ??
+                      () => showFinanceYieldSimulatorDialog(context: context),
+                ),
+                FilledButton.tonalIcon(
+                  key: const Key('btn_finance_add_piggy'),
+                  icon: const Icon(Icons.savings_outlined, size: 17),
+                  label: const Text('Novo Cofrinho'),
+                  onPressed: onAddPiggy,
+                ),
+              ],
             ),
           ],
         ),
@@ -607,8 +634,32 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
                             ],
                           ),
                           const SizedBox(height: 10),
+                          if ((p.cdiPercent ?? 0) > 0 && p.currentCents > 0)
+                            () {
+                              final simDay = FinanceYieldSimulator.simulate(
+                                principalCents: p.currentCents,
+                                cdiMultiplierPercent: p.cdiPercent!,
+                                calendarDays: 30,
+                                applyMercadoPagoTierCap:
+                                    p.useMercadoPagoTierCap,
+                              );
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Text(
+                                  'Rendimento ${p.cdiPercent!.toStringAsFixed(0)}% CDI: '
+                                  '+${FinanceFormatters.brl(simDay.dailyGrossYieldCents, masked: maskValues)}/dia útil · '
+                                  '+${FinanceFormatters.brl(simDay.monthlyNetYieldCents, masked: maskValues)}/mês líq.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.green.shade800,
+                                  ),
+                                ),
+                              );
+                            }(),
                           Wrap(
                             spacing: 8,
+                            runSpacing: 6,
                             children: [
                               FilledButton.tonalIcon(
                                 icon: const Icon(Icons.add, size: 16),
@@ -621,6 +672,37 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
                                 onPressed: p.currentCents <= 0
                                     ? null
                                     : () => onMovePiggy(p, false),
+                              ),
+                              OutlinedButton.icon(
+                                icon: const Icon(
+                                  Icons.trending_up_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  (p.cdiPercent ?? 0) > 0
+                                      ? 'Simular ${p.cdiPercent!.toStringAsFixed(0)}% CDI'
+                                      : 'Simular CDI',
+                                ),
+                                onPressed: onSimulatePiggyYield != null
+                                    ? () => onSimulatePiggyYield!(p)
+                                    : () => showFinanceYieldSimulatorDialog(
+                                        context: context,
+                                        initialPrincipalCents:
+                                            p.currentCents > 0
+                                            ? p.currentCents
+                                            : (p.monthlyGoalCents > 0
+                                                  ? p.monthlyGoalCents
+                                                  : 100000),
+                                        initialMonthlyContributionCents:
+                                            p.monthlyGoalCents,
+                                        initialCdiMultiplierPercent:
+                                            p.cdiPercent ??
+                                            FinanceYieldSimulator
+                                                .mercadoPagoCdiPercent,
+                                        initialApplyMercadoPagoTierCap:
+                                            p.useMercadoPagoTierCap,
+                                        sourceLabel: p.name,
+                                      ),
                               ),
                             ],
                           ),
@@ -652,9 +734,9 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
         initialTexts: [
           existing?.name ?? '',
           (existing != null && existing.monthlyBudgetCents > 0)
-              ? (existing.monthlyBudgetCents / 100)
-                    .toStringAsFixed(2)
-                    .replaceAll('.', ',')
+              ? BrazilCurrencyInputFormatter.formatCentsForInput(
+                  existing.monthlyBudgetCents,
+                )
               : '',
         ],
         builder: (dCtx, ctrls) => StatefulBuilder(
@@ -706,9 +788,13 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
                             child: TextField(
                               controller: ctrls[1],
                               keyboardType: TextInputType.number,
+                              inputFormatters: const [
+                                BrazilCurrencyInputFormatter(),
+                              ],
                               decoration: const InputDecoration(
                                 labelText: 'Orçamento / Teto Mensal (R\$)',
-                                hintText: 'Ex: 1200,00 (0 = sem limite)',
+                                prefixText: 'R\$ ',
+                                hintText: 'Ex: 1.200,00 (0 = sem limite)',
                                 border: OutlineInputBorder(),
                                 isDense: true,
                               ),

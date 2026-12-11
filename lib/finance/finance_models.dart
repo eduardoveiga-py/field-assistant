@@ -25,15 +25,55 @@ class FinanceFormatters {
   }
 
   static int parseCents(String raw) {
-    final cleaned = raw
-        .trim()
-        .replaceAll('R\$', '')
-        .replaceAll(' ', '')
-        .replaceAll('.', '')
-        .replaceAll(',', '.');
-    final val = double.tryParse(cleaned);
-    if (val == null || val.isNaN || val.isInfinite) return 0;
-    return (val * 100).round();
+    var s = raw.trim();
+    if (s.isEmpty) return 0;
+    final negative = s.startsWith('-');
+    s = s.replaceAll(RegExp(r'[^0-9.,]'), '');
+    if (s.isEmpty) return 0;
+
+    final lastComma = s.lastIndexOf(',');
+    final lastDot = s.lastIndexOf('.');
+    String intPart;
+    var decPart = '';
+
+    if (lastComma >= 0 && lastDot >= 0) {
+      final sepIdx = lastComma > lastDot ? lastComma : lastDot;
+      final after = s.substring(sepIdx + 1).replaceAll(RegExp(r'[^0-9]'), '');
+      if (after.length <= 2) {
+        intPart = s.substring(0, sepIdx).replaceAll(RegExp(r'[^0-9]'), '');
+        decPart = after;
+      } else {
+        intPart = s.replaceAll(RegExp(r'[^0-9]'), '');
+      }
+    } else if (lastComma >= 0) {
+      final after = s
+          .substring(lastComma + 1)
+          .replaceAll(RegExp(r'[^0-9]'), '');
+      if (after.length <= 2) {
+        intPart = s.substring(0, lastComma).replaceAll(RegExp(r'[^0-9]'), '');
+        decPart = after;
+      } else {
+        intPart = s.replaceAll(RegExp(r'[^0-9]'), '');
+      }
+    } else if (lastDot >= 0) {
+      final dotCount = '.'.allMatches(s).length;
+      final after = s.substring(lastDot + 1).replaceAll(RegExp(r'[^0-9]'), '');
+      // Trata "166.80" / "166.8" como decimal e "1.250" / "1.250.000" como milhar BR.
+      if (dotCount == 1 && after.length <= 2) {
+        intPart = s.substring(0, lastDot).replaceAll(RegExp(r'[^0-9]'), '');
+        decPart = after;
+      } else {
+        intPart = s.replaceAll(RegExp(r'[^0-9]'), '');
+      }
+    } else {
+      intPart = s;
+    }
+
+    final whole = intPart.isEmpty ? 0 : (int.tryParse(intPart) ?? 0);
+    final paddedDec = decPart.padRight(2, '0').substring(0, 2);
+    final frac = int.tryParse(paddedDec) ?? 0;
+    final total = whole * 100 + frac;
+    return negative ? -total : total;
   }
 
   static String formatShortDate(String iso) {
@@ -163,6 +203,9 @@ class FinanceAccount {
   final String? iconKey;
   final String? coverPresetId;
   final String? imageBase64;
+  final double? cdiPercent;
+  final bool useMercadoPagoTierCap;
+  final String? updatedAtIso;
 
   const FinanceAccount({
     required this.id,
@@ -181,6 +224,9 @@ class FinanceAccount {
     this.iconKey,
     this.coverPresetId,
     this.imageBase64,
+    this.cdiPercent,
+    this.useMercadoPagoTierCap = false,
+    this.updatedAtIso,
   });
 
   FinanceBrandMeta? get detectedBrand {
@@ -212,6 +258,9 @@ class FinanceAccount {
     iconKey: json['iconKey']?.toString(),
     coverPresetId: json['coverPresetId']?.toString(),
     imageBase64: json['imageBase64']?.toString(),
+    cdiPercent: (json['cdiPercent'] as num?)?.toDouble(),
+    useMercadoPagoTierCap: json['useMercadoPagoTierCap'] == true,
+    updatedAtIso: json['updatedAtIso']?.toString(),
   );
 
   Map<String, dynamic> toJson() => {
@@ -231,6 +280,10 @@ class FinanceAccount {
     if (iconKey != null) 'iconKey': iconKey,
     if (coverPresetId != null) 'coverPresetId': coverPresetId,
     if (imageBase64 != null) 'imageBase64': imageBase64,
+    if (cdiPercent != null) 'cdiPercent': cdiPercent,
+    if (useMercadoPagoTierCap) 'useMercadoPagoTierCap': useMercadoPagoTierCap,
+    if (updatedAtIso != null && updatedAtIso!.isNotEmpty)
+      'updatedAtIso': updatedAtIso,
   };
 
   FinanceAccount copyWith({
@@ -250,6 +303,11 @@ class FinanceAccount {
     String? iconKey,
     String? coverPresetId,
     String? imageBase64,
+    bool clearImageBase64 = false,
+    double? cdiPercent,
+    bool clearCdiPercent = false,
+    bool? useMercadoPagoTierCap,
+    String? updatedAtIso,
   }) => FinanceAccount(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -266,7 +324,10 @@ class FinanceAccount {
     brandId: brandId ?? this.brandId,
     iconKey: iconKey ?? this.iconKey,
     coverPresetId: coverPresetId ?? this.coverPresetId,
-    imageBase64: imageBase64 ?? this.imageBase64,
+    imageBase64: clearImageBase64 ? null : (imageBase64 ?? this.imageBase64),
+    cdiPercent: clearCdiPercent ? null : (cdiPercent ?? this.cdiPercent),
+    useMercadoPagoTierCap: useMercadoPagoTierCap ?? this.useMercadoPagoTierCap,
+    updatedAtIso: updatedAtIso ?? this.updatedAtIso,
   );
 }
 
@@ -283,6 +344,7 @@ class FinanceCreditCard {
   final bool autoPayFromLinkedAccount;
   final String colorHex;
   final String notes;
+  final String? updatedAtIso;
 
   const FinanceCreditCard({
     required this.id,
@@ -296,6 +358,7 @@ class FinanceCreditCard {
     this.autoPayFromLinkedAccount = false,
     this.colorHex = '#7C3AED',
     this.notes = '',
+    this.updatedAtIso,
   });
 
   factory FinanceCreditCard.fromJson(Map<String, dynamic> json) =>
@@ -311,6 +374,7 @@ class FinanceCreditCard {
         autoPayFromLinkedAccount: json['autoPayFromLinkedAccount'] == true,
         colorHex: json['colorHex']?.toString() ?? '#7C3AED',
         notes: json['notes']?.toString() ?? '',
+        updatedAtIso: json['updatedAtIso']?.toString(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -322,10 +386,11 @@ class FinanceCreditCard {
     'closingDay': closingDay,
     'dueDay': dueDay,
     if (linkedAccountId != null) 'linkedAccountId': linkedAccountId,
-    if (autoPayFromLinkedAccount)
-      'autoPayFromLinkedAccount': autoPayFromLinkedAccount,
+    'autoPayFromLinkedAccount': autoPayFromLinkedAccount,
     'colorHex': colorHex,
     'notes': notes,
+    if (updatedAtIso != null && updatedAtIso!.isNotEmpty)
+      'updatedAtIso': updatedAtIso,
   };
 
   FinanceCreditCard copyWith({
@@ -337,9 +402,11 @@ class FinanceCreditCard {
     int? closingDay,
     int? dueDay,
     String? linkedAccountId,
+    bool clearLinkedAccountId = false,
     bool? autoPayFromLinkedAccount,
     String? colorHex,
     String? notes,
+    String? updatedAtIso,
   }) => FinanceCreditCard(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -348,11 +415,14 @@ class FinanceCreditCard {
     limitCents: limitCents ?? this.limitCents,
     closingDay: closingDay ?? this.closingDay,
     dueDay: dueDay ?? this.dueDay,
-    linkedAccountId: linkedAccountId ?? this.linkedAccountId,
+    linkedAccountId: clearLinkedAccountId
+        ? null
+        : (linkedAccountId ?? this.linkedAccountId),
     autoPayFromLinkedAccount:
         autoPayFromLinkedAccount ?? this.autoPayFromLinkedAccount,
     colorHex: colorHex ?? this.colorHex,
     notes: notes ?? this.notes,
+    updatedAtIso: updatedAtIso ?? this.updatedAtIso,
   );
 }
 
@@ -370,6 +440,9 @@ class FinancePiggyBank {
   final String? iconKey;
   final String? coverPresetId;
   final String? imageBase64;
+  final double? cdiPercent;
+  final bool useMercadoPagoTierCap;
+  final String? updatedAtIso;
 
   const FinancePiggyBank({
     required this.id,
@@ -384,6 +457,9 @@ class FinancePiggyBank {
     this.iconKey,
     this.coverPresetId,
     this.imageBase64,
+    this.cdiPercent,
+    this.useMercadoPagoTierCap = false,
+    this.updatedAtIso,
   });
 
   double get progress =>
@@ -403,6 +479,9 @@ class FinancePiggyBank {
         iconKey: json['iconKey']?.toString(),
         coverPresetId: json['coverPresetId']?.toString(),
         imageBase64: json['imageBase64']?.toString(),
+        cdiPercent: (json['cdiPercent'] as num?)?.toDouble(),
+        useMercadoPagoTierCap: json['useMercadoPagoTierCap'] == true,
+        updatedAtIso: json['updatedAtIso']?.toString(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -418,12 +497,17 @@ class FinancePiggyBank {
     if (iconKey != null) 'iconKey': iconKey,
     if (coverPresetId != null) 'coverPresetId': coverPresetId,
     if (imageBase64 != null) 'imageBase64': imageBase64,
+    if (cdiPercent != null) 'cdiPercent': cdiPercent,
+    if (useMercadoPagoTierCap) 'useMercadoPagoTierCap': useMercadoPagoTierCap,
+    if (updatedAtIso != null && updatedAtIso!.isNotEmpty)
+      'updatedAtIso': updatedAtIso,
   };
 
   FinancePiggyBank copyWith({
     String? id,
     String? name,
     String? accountId,
+    bool clearAccountId = false,
     int? currentCents,
     int? targetCents,
     int? monthlyGoalCents,
@@ -433,10 +517,15 @@ class FinancePiggyBank {
     String? iconKey,
     String? coverPresetId,
     String? imageBase64,
+    bool clearImageBase64 = false,
+    double? cdiPercent,
+    bool clearCdiPercent = false,
+    bool? useMercadoPagoTierCap,
+    String? updatedAtIso,
   }) => FinancePiggyBank(
     id: id ?? this.id,
     name: name ?? this.name,
-    accountId: accountId ?? this.accountId,
+    accountId: clearAccountId ? null : (accountId ?? this.accountId),
     currentCents: currentCents ?? this.currentCents,
     targetCents: targetCents ?? this.targetCents,
     monthlyGoalCents: monthlyGoalCents ?? this.monthlyGoalCents,
@@ -445,7 +534,10 @@ class FinancePiggyBank {
     notes: notes ?? this.notes,
     iconKey: iconKey ?? this.iconKey,
     coverPresetId: coverPresetId ?? this.coverPresetId,
-    imageBase64: imageBase64 ?? this.imageBase64,
+    imageBase64: clearImageBase64 ? null : (imageBase64 ?? this.imageBase64),
+    cdiPercent: clearCdiPercent ? null : (cdiPercent ?? this.cdiPercent),
+    useMercadoPagoTierCap: useMercadoPagoTierCap ?? this.useMercadoPagoTierCap,
+    updatedAtIso: updatedAtIso ?? this.updatedAtIso,
   );
 }
 
@@ -584,6 +676,10 @@ class FinanceTransaction {
   final int? invoiceMonth;
   final String? recurrenceEndIso;
   final List<String> skippedYearMonths;
+  final int? recurrenceAnchorDay;
+  final bool isScheduledCardBill;
+  final bool appliedToBalance;
+  final String? updatedAtIso;
 
   const FinanceTransaction({
     required this.id,
@@ -615,6 +711,10 @@ class FinanceTransaction {
     this.invoiceMonth,
     this.recurrenceEndIso,
     this.skippedYearMonths = const [],
+    this.recurrenceAnchorDay,
+    this.isScheduledCardBill = false,
+    this.appliedToBalance = false,
+    this.updatedAtIso,
   });
 
   bool get isPartOfSeries =>
@@ -687,6 +787,10 @@ class FinanceTransaction {
             .map((e) => e.toString())
             .where((e) => e.trim().isNotEmpty)
             .toList(),
+        recurrenceAnchorDay: (json['recurrenceAnchorDay'] as num?)?.toInt(),
+        isScheduledCardBill: json['isScheduledCardBill'] == true,
+        appliedToBalance: json['appliedToBalance'] == true,
+        updatedAtIso: json['updatedAtIso']?.toString(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -723,6 +827,11 @@ class FinanceTransaction {
     if (recurrenceEndIso != null && recurrenceEndIso!.isNotEmpty)
       'recurrenceEndIso': recurrenceEndIso,
     if (skippedYearMonths.isNotEmpty) 'skippedYearMonths': skippedYearMonths,
+    if (recurrenceAnchorDay != null) 'recurrenceAnchorDay': recurrenceAnchorDay,
+    if (isScheduledCardBill) 'isScheduledCardBill': isScheduledCardBill,
+    if (appliedToBalance) 'appliedToBalance': appliedToBalance,
+    if (updatedAtIso != null && updatedAtIso!.isNotEmpty)
+      'updatedAtIso': updatedAtIso,
   };
 
   FinanceTransaction copyWith({
@@ -733,8 +842,11 @@ class FinanceTransaction {
     String? category,
     String? counterparty,
     String? accountId,
+    bool clearAccountId = false,
     String? destinationAccountId,
+    bool clearDestinationAccountId = false,
     String? creditCardId,
+    bool clearCreditCardId = false,
     String? piggyBankId,
     String? dateIso,
     FinanceTransactionStatus? status,
@@ -756,6 +868,10 @@ class FinanceTransaction {
     String? recurrenceEndIso,
     bool clearRecurrenceEndIso = false,
     List<String>? skippedYearMonths,
+    int? recurrenceAnchorDay,
+    bool? isScheduledCardBill,
+    bool? appliedToBalance,
+    String? updatedAtIso,
   }) => FinanceTransaction(
     id: id ?? this.id,
     type: type ?? this.type,
@@ -763,9 +879,13 @@ class FinanceTransaction {
     description: description ?? this.description,
     category: category ?? this.category,
     counterparty: counterparty ?? this.counterparty,
-    accountId: accountId ?? this.accountId,
-    destinationAccountId: destinationAccountId ?? this.destinationAccountId,
-    creditCardId: creditCardId ?? this.creditCardId,
+    accountId: clearAccountId ? null : (accountId ?? this.accountId),
+    destinationAccountId: clearDestinationAccountId
+        ? null
+        : (destinationAccountId ?? this.destinationAccountId),
+    creditCardId: clearCreditCardId
+        ? null
+        : (creditCardId ?? this.creditCardId),
     piggyBankId: piggyBankId ?? this.piggyBankId,
     dateIso: dateIso ?? this.dateIso,
     status: status ?? this.status,
@@ -788,6 +908,10 @@ class FinanceTransaction {
         ? null
         : (recurrenceEndIso ?? this.recurrenceEndIso),
     skippedYearMonths: skippedYearMonths ?? this.skippedYearMonths,
+    recurrenceAnchorDay: recurrenceAnchorDay ?? this.recurrenceAnchorDay,
+    isScheduledCardBill: isScheduledCardBill ?? this.isScheduledCardBill,
+    appliedToBalance: appliedToBalance ?? this.appliedToBalance,
+    updatedAtIso: updatedAtIso ?? this.updatedAtIso,
   );
 }
 
@@ -1002,6 +1126,7 @@ class FinanceLedger {
   final List<FinanceTransaction> transactions;
   final List<String> customCategories;
   final List<FinanceCategoryMeta> categoryConfigs;
+  final Map<String, String> deletedItems;
   final DateTime updatedAt;
 
   const FinanceLedger({
@@ -1011,6 +1136,7 @@ class FinanceLedger {
     this.transactions = const [],
     this.customCategories = const [],
     this.categoryConfigs = const [],
+    this.deletedItems = const {},
     required this.updatedAt,
   });
 
@@ -1047,35 +1173,51 @@ class FinanceLedger {
 
   factory FinanceLedger.empty() => FinanceLedger(updatedAt: DateTime.now());
 
-  factory FinanceLedger.fromJson(Map<String, dynamic> json) => FinanceLedger(
-    accounts: ((json['accounts'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => FinanceAccount.fromJson(Map<String, dynamic>.from(e)))
-        .toList(),
-    creditCards: ((json['creditCards'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => FinanceCreditCard.fromJson(Map<String, dynamic>.from(e)))
-        .toList(),
-    piggyBanks: ((json['piggyBanks'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => FinancePiggyBank.fromJson(Map<String, dynamic>.from(e)))
-        .toList(),
-    transactions: ((json['transactions'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => FinanceTransaction.fromJson(Map<String, dynamic>.from(e)))
-        .toList(),
-    customCategories: ((json['customCategories'] as List?) ?? const [])
-        .map((e) => e.toString())
-        .where((e) => e.trim().isNotEmpty)
-        .toList(),
-    categoryConfigs: ((json['categoryConfigs'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => FinanceCategoryMeta.fromJson(Map<String, dynamic>.from(e)))
-        .toList(),
-    updatedAt:
-        DateTime.tryParse(json['updatedAt']?.toString() ?? '') ??
-        DateTime.now(),
-  );
+  factory FinanceLedger.fromJson(Map<String, dynamic> json) {
+    final rawDeleted = json['deletedItems'];
+    final deletedMap = <String, String>{};
+    if (rawDeleted is Map) {
+      rawDeleted.forEach((k, v) {
+        final key = k.toString().trim();
+        final val = v?.toString().trim() ?? '';
+        if (key.isNotEmpty && val.isNotEmpty) {
+          deletedMap[key] = val;
+        }
+      });
+    }
+    return FinanceLedger(
+      accounts: ((json['accounts'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => FinanceAccount.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      creditCards: ((json['creditCards'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => FinanceCreditCard.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      piggyBanks: ((json['piggyBanks'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => FinancePiggyBank.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      transactions: ((json['transactions'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => FinanceTransaction.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      customCategories: ((json['customCategories'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .where((e) => e.trim().isNotEmpty)
+          .toList(),
+      categoryConfigs: ((json['categoryConfigs'] as List?) ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => FinanceCategoryMeta.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(),
+      deletedItems: deletedMap,
+      updatedAt:
+          DateTime.tryParse(json['updatedAt']?.toString() ?? '') ??
+          DateTime.now(),
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'accounts': accounts.map((a) => a.toJson()).toList(),
@@ -1084,6 +1226,7 @@ class FinanceLedger {
     'transactions': transactions.map((t) => t.toJson()).toList(),
     'customCategories': customCategories,
     'categoryConfigs': categoryConfigs.map((c) => c.toJson()).toList(),
+    if (deletedItems.isNotEmpty) 'deletedItems': deletedItems,
     'updatedAt': updatedAt.toIso8601String(),
   };
 
@@ -1094,6 +1237,7 @@ class FinanceLedger {
     List<FinanceTransaction>? transactions,
     List<String>? customCategories,
     List<FinanceCategoryMeta>? categoryConfigs,
+    Map<String, String>? deletedItems,
     DateTime? updatedAt,
   }) => FinanceLedger(
     accounts: accounts ?? this.accounts,
@@ -1102,8 +1246,215 @@ class FinanceLedger {
     transactions: transactions ?? this.transactions,
     customCategories: customCategories ?? this.customCategories,
     categoryConfigs: categoryConfigs ?? this.categoryConfigs,
+    deletedItems: deletedItems ?? this.deletedItems,
     updatedAt: updatedAt ?? this.updatedAt,
   );
+
+  /// Mescla sem perda (CRDT LWW-Element-Set com tombstones) dois snapshots
+  /// de `FinanceLedger` de dispositivos distintos. Um segundo aparelho vazio
+  /// ou desatualizado nunca apaga registros existentes do primeiro aparelho.
+  static FinanceLedger merge(
+    FinanceLedger local,
+    FinanceLedger remote, {
+    bool preferRemoteOnTie = true,
+  }) {
+    final mergedDeleted = <String, String>{...local.deletedItems};
+    remote.deletedItems.forEach((k, rv) {
+      final lv = mergedDeleted[k];
+      if (lv == null) {
+        mergedDeleted[k] = rv;
+      } else {
+        final ld = DateTime.tryParse(lv)?.toUtc();
+        final rd = DateTime.tryParse(rv)?.toUtc();
+        if (ld == null || (rd != null && rd.isAfter(ld))) {
+          mergedDeleted[k] = rv;
+        }
+      }
+    });
+
+    bool isTombstoned(String prefix, String id, String? itemUpdatedIso) {
+      final delIso = mergedDeleted['$prefix:$id'];
+      if (delIso == null || delIso.isEmpty) return false;
+      final delDt = DateTime.tryParse(delIso)?.toUtc();
+      if (delDt == null) return true;
+      final itemDt = itemUpdatedIso != null
+          ? DateTime.tryParse(itemUpdatedIso)?.toUtc()
+          : null;
+      if (itemDt == null) return true;
+      return !itemDt.isAfter(delDt);
+    }
+
+    List<T> mergeCollection<T>({
+      required List<T> localItems,
+      required List<T> remoteItems,
+      required String prefix,
+      required String Function(T) idOf,
+      required String? Function(T) updatedIsoOf,
+    }) {
+      final byId = <String, T>{};
+      for (final item in localItems) {
+        final id = idOf(item);
+        if (id.isNotEmpty) byId[id] = item;
+      }
+      for (final item in remoteItems) {
+        final id = idOf(item);
+        if (id.isEmpty) continue;
+        final existing = byId[id];
+        if (existing == null) {
+          byId[id] = item;
+        } else {
+          final lDt = updatedIsoOf(existing) != null
+              ? DateTime.tryParse(updatedIsoOf(existing)!)?.toUtc()
+              : null;
+          final rDt = updatedIsoOf(item) != null
+              ? DateTime.tryParse(updatedIsoOf(item)!)?.toUtc()
+              : null;
+          if (lDt == null && rDt == null) {
+            if (preferRemoteOnTie) byId[id] = item;
+          } else if (lDt == null && rDt != null) {
+            byId[id] = item;
+          } else if (lDt != null && rDt != null) {
+            if (rDt.isAfter(lDt) ||
+                (rDt.isAtSameMomentAs(lDt) && preferRemoteOnTie)) {
+              byId[id] = item;
+            }
+          }
+        }
+      }
+      return byId.values
+          .where((e) => !isTombstoned(prefix, idOf(e), updatedIsoOf(e)))
+          .toList();
+    }
+
+    var mergedAccounts = mergeCollection<FinanceAccount>(
+      localItems: local.accounts,
+      remoteItems: remote.accounts,
+      prefix: 'acc',
+      idOf: (a) => a.id,
+      updatedIsoOf: (a) => a.updatedAtIso,
+    );
+    final mergedCards = mergeCollection<FinanceCreditCard>(
+      localItems: local.creditCards,
+      remoteItems: remote.creditCards,
+      prefix: 'card',
+      idOf: (c) => c.id,
+      updatedIsoOf: (c) => c.updatedAtIso,
+    );
+    final mergedPiggies = mergeCollection<FinancePiggyBank>(
+      localItems: local.piggyBanks,
+      remoteItems: remote.piggyBanks,
+      prefix: 'piggy',
+      idOf: (p) => p.id,
+      updatedIsoOf: (p) => p.updatedAtIso,
+    );
+    final mergedTxs =
+        mergeCollection<FinanceTransaction>(
+          localItems: local.transactions,
+          remoteItems: remote.transactions,
+          prefix: 'tx',
+          idOf: (t) => t.id,
+          updatedIsoOf: (t) => t.updatedAtIso,
+        )..sort((a, b) {
+          final c = b.dateIso.compareTo(a.dateIso);
+          return c != 0 ? c : a.id.compareTo(b.id);
+        });
+    final mergedCats = mergeCollection<FinanceCategoryMeta>(
+      localItems: local.categoryConfigs,
+      remoteItems: remote.categoryConfigs,
+      prefix: 'cat',
+      idOf: (c) => c.id,
+      updatedIsoOf: (c) => c.updatedAtIso,
+    );
+
+    // Reconcilia deltas de transações pagas criadas concorrentemente offline na mesma conta
+    final localAccById = {for (final a in local.accounts) a.id: a};
+    final remoteAccById = {for (final a in remote.accounts) a.id: a};
+    final localTxIds = {for (final t in local.transactions) t.id};
+    final remoteTxIds = {for (final t in remote.transactions) t.id};
+
+    final extraDeltaByAcc = <String, int>{};
+    for (final t in mergedTxs) {
+      if (!t.appliedToBalance ||
+          t.status != FinanceTransactionStatus.paid ||
+          (t.creditCardId != null && !t.isCreditCardPayment)) {
+        continue;
+      }
+      final inLocal = localTxIds.contains(t.id);
+      final inRemote = remoteTxIds.contains(t.id);
+      if (inLocal == inRemote) continue; // Presente em ambos, nada extra
+
+      void addDeltaIfWinnerCameFromOtherSide(String? accId, int delta) {
+        if (accId == null || accId.isEmpty || delta == 0) return;
+        final accL = localAccById[accId];
+        final accR = remoteAccById[accId];
+        if (accL == null || accR == null) return;
+        final winnerAcc = mergedAccounts
+            .where((a) => a.id == accId)
+            .firstOrNull;
+        if (winnerAcc == null) return;
+        final lDt = accL.updatedAtIso != null
+            ? DateTime.tryParse(accL.updatedAtIso!)?.toUtc()
+            : null;
+        final rDt = accR.updatedAtIso != null
+            ? DateTime.tryParse(accR.updatedAtIso!)?.toUtc()
+            : null;
+        final remoteWonAcc = (lDt == null && rDt == null)
+            ? preferRemoteOnTie
+            : (lDt == null && rDt != null) ||
+                  (lDt != null &&
+                      rDt != null &&
+                      (rDt.isAfter(lDt) ||
+                          (rDt.isAtSameMomentAs(lDt) && preferRemoteOnTie)));
+        if (inLocal && !inRemote && remoteWonAcc) {
+          extraDeltaByAcc[accId] = (extraDeltaByAcc[accId] ?? 0) + delta;
+        } else if (inRemote && !inLocal && !remoteWonAcc) {
+          extraDeltaByAcc[accId] = (extraDeltaByAcc[accId] ?? 0) + delta;
+        }
+      }
+
+      if (t.type == FinanceTransactionType.income) {
+        addDeltaIfWinnerCameFromOtherSide(t.accountId, t.amountCents);
+      } else if (t.type == FinanceTransactionType.expense) {
+        addDeltaIfWinnerCameFromOtherSide(t.accountId, -t.amountCents);
+      } else if (t.type == FinanceTransactionType.transfer) {
+        addDeltaIfWinnerCameFromOtherSide(t.accountId, -t.amountCents);
+        addDeltaIfWinnerCameFromOtherSide(
+          t.destinationAccountId,
+          t.amountCents,
+        );
+      }
+    }
+
+    if (extraDeltaByAcc.isNotEmpty) {
+      mergedAccounts = [
+        for (final a in mergedAccounts)
+          if ((extraDeltaByAcc[a.id] ?? 0) != 0)
+            a.copyWith(balanceCents: a.balanceCents + extraDeltaByAcc[a.id]!)
+          else
+            a,
+      ];
+    }
+
+    final mergedCustomCats = <String>{
+      ...local.customCategories,
+      ...remote.customCategories,
+    }.where((c) => c.trim().isNotEmpty).toList()..sort();
+
+    final latestUpdated = local.updatedAt.isAfter(remote.updatedAt)
+        ? local.updatedAt
+        : remote.updatedAt;
+
+    return FinanceLedger(
+      accounts: mergedAccounts,
+      creditCards: mergedCards,
+      piggyBanks: mergedPiggies,
+      transactions: mergedTxs,
+      customCategories: mergedCustomCats,
+      categoryConfigs: mergedCats,
+      deletedItems: mergedDeleted,
+      updatedAt: latestUpdated,
+    );
+  }
 
   int get totalConsolidatedBalanceCents => accounts
       .where((a) => a.includeInTotal)
@@ -1113,11 +1464,19 @@ class FinanceLedger {
       piggyBanks.fold<int>(0, (sum, p) => sum + p.currentCents);
 
   int pendingExpensesForMonth(int year, int month) {
+    final excludedAccIds = {
+      for (final a in accounts)
+        if (!a.includeInTotal) a.id,
+    };
     return transactions
         .where((t) {
           if (t.status != FinanceTransactionStatus.pending ||
               t.type != FinanceTransactionType.expense ||
-              t.creditCardId != null) {
+              t.creditCardId != null ||
+              t.isCreditCardPayment) {
+            return false;
+          }
+          if (t.accountId != null && excludedAccIds.contains(t.accountId)) {
             return false;
           }
           final dt = t.parsedDate;
@@ -1127,10 +1486,17 @@ class FinanceLedger {
   }
 
   int monthIncomePaid(int year, int month) {
+    final excludedAccIds = {
+      for (final a in accounts)
+        if (!a.includeInTotal) a.id,
+    };
     return transactions
         .where((t) {
           if (t.status != FinanceTransactionStatus.paid ||
               t.type != FinanceTransactionType.income) {
+            return false;
+          }
+          if (t.accountId != null && excludedAccIds.contains(t.accountId)) {
             return false;
           }
           final dt = t.parsedDate;
@@ -1140,10 +1506,19 @@ class FinanceLedger {
   }
 
   int monthExpensePaid(int year, int month) {
+    final excludedAccIds = {
+      for (final a in accounts)
+        if (!a.includeInTotal) a.id,
+    };
     return transactions
         .where((t) {
           if (t.status != FinanceTransactionStatus.paid ||
               t.type != FinanceTransactionType.expense) {
+            return false;
+          }
+          if (t.creditCardId == null &&
+              t.accountId != null &&
+              excludedAccIds.contains(t.accountId)) {
             return false;
           }
           final dt = t.parsedDate;
@@ -1174,7 +1549,8 @@ class FinanceLedger {
           if (t.accountId != account.id ||
               t.status != FinanceTransactionStatus.pending ||
               t.type != FinanceTransactionType.expense ||
-              t.creditCardId != null) {
+              t.creditCardId != null ||
+              t.isCreditCardPayment) {
             return false;
           }
           final dt = t.parsedDate;
@@ -1217,6 +1593,13 @@ class FinanceLedger {
       final dt = t.parsedDate;
       if (dt == null) continue;
       final due = cardDueDateForPurchase(card, dt);
+      // Assinaturas recorrentes de meses futuros ainda não faturados não consomem
+      // limite hoje; parcelamentos (12x) e compras avulsas consomem o limite integral.
+      final isFutureSubscription =
+          t.recurrence != FinanceRecurrence.none &&
+          !t.isInstallment &&
+          due.isAfter(nextDue);
+      if (isFutureSubscription) continue;
       final k = (due.year, due.month);
       pendingByCycle[k] = (pendingByCycle[k] ?? 0) + t.amountCents;
     }
@@ -1329,7 +1712,7 @@ class FinanceLedger {
       final projectedGroupsThisDay = <String>{};
 
       for (final t in transactions) {
-        if (t.creditCardId != null && !t.isCreditCardPayment) continue;
+        if (t.creditCardId != null || t.isCreditCardPayment) continue;
         if (t.status == FinanceTransactionStatus.pending && t.dateIso == iso) {
           if (t.type == FinanceTransactionType.income) {
             inflow += t.amountCents;
@@ -1338,9 +1721,12 @@ class FinanceLedger {
           }
         } else if (t.recurrence == FinanceRecurrence.monthly && offset > 0) {
           final origin = t.parsedDate;
+          final anchorDay = t.recurrenceAnchorDay ?? origin?.day;
           if (origin == null ||
+              anchorDay == null ||
               !origin.isBefore(day) ||
-              origin.day != day.day) {
+              anchorDay.clamp(1, DateTime(day.year, day.month + 1, 0).day) !=
+                  day.day) {
             continue;
           }
           if (t.skippedYearMonths.contains(ym)) continue;
@@ -1414,6 +1800,18 @@ class FinanceLedger {
       dueMonth.month,
       card.dueDay.clamp(1, maxInDue),
     );
+  }
+
+  /// Retorna uma data de lançamento cujo vencimento cai exatamente em `(dueYear, dueMonth)`.
+  static DateTime purchaseDateForDueCycle(
+    FinanceCreditCard card,
+    int dueYear,
+    int dueMonth,
+  ) {
+    final closingMonth = card.dueDay >= card.closingDay
+        ? DateTime(dueYear, dueMonth, 1)
+        : DateTime(dueYear, dueMonth - 1, 1);
+    return DateTime(closingMonth.year, closingMonth.month, 1);
   }
 
   /// Calcula o horizonte completo encadeado de [-monthsBack .. 0 .. +monthsForward] meses (padrão ±1 ano = 25 meses).
@@ -1525,6 +1923,10 @@ class FinanceLedger {
     final isFuture = targetYM.isAfter(anchorYM);
 
     final cardsById = {for (final c in creditCards) c.id: c};
+    final excludedAccIds = {
+      for (final a in accounts)
+        if (!a.includeInTotal) a.id,
+    };
     final monthTxs = <FinanceTransaction>[];
 
     var realizedIncome = 0;
@@ -1543,6 +1945,7 @@ class FinanceLedger {
     String recNameKey(FinanceTransaction t) =>
         '${t.type.id}|${t.description.trim().toLowerCase()}|${resolveCategoryMeta(t.category).name.toLowerCase()}';
 
+    var realizedCardPaymentsInMonth = 0;
     for (final t in transactions) {
       final dt = t.parsedDate;
       if (dt == null) continue;
@@ -1558,6 +1961,11 @@ class FinanceLedger {
         }
 
         if (t.type == FinanceTransactionType.transfer) continue;
+        if (t.creditCardId == null &&
+            t.accountId != null &&
+            excludedAccIds.contains(t.accountId)) {
+          continue;
+        }
 
         final resolvedCat = resolveCategoryMeta(t.category).name;
 
@@ -1576,8 +1984,16 @@ class FinanceLedger {
             // Compra no cartão é contabilizada pelo vencimento da fatura abaixo
             continue;
           }
+          // Fatura de cartão agendada (pending) é contabilizada via cardBills abaixo (zero dupla contagem)
+          if (t.isCreditCardPayment &&
+              t.status == FinanceTransactionStatus.pending) {
+            continue;
+          }
           if (t.status == FinanceTransactionStatus.paid) {
             realizedExpense += t.amountCents;
+            if (t.isCreditCardPayment) {
+              realizedCardPaymentsInMonth += t.amountCents;
+            }
             catRealizedExp[resolvedCat] =
                 (catRealizedExp[resolvedCat] ?? 0) + t.amountCents;
           } else {
@@ -1594,6 +2010,7 @@ class FinanceLedger {
     final realCardPending = <String, int>{};
     final realCardPaid = <String, int>{};
     final partialCardPayments = <String, int>{};
+    final paidCardItemsForCatAttribution = <FinanceTransaction>[];
     for (final card in creditCards) {
       final items = <FinanceTransaction>[];
       var pending = 0;
@@ -1635,6 +2052,7 @@ class FinanceLedger {
                 (catPendingExp[resolvedCat] ?? 0) + t.amountCents;
           } else {
             paid += t.amountCents;
+            paidCardItemsForCatAttribution.add(t);
           }
         }
       }
@@ -1642,6 +2060,41 @@ class FinanceLedger {
       realCardPending[card.id] = pending;
       realCardPaid[card.id] = paid;
       partialCardPayments[card.id] = partialPaidForCycle;
+    }
+
+    // Reatribui pagamentos de fatura feitos no mês às categorias reais das compras quitadas do mês
+    if (realizedCardPaymentsInMonth > 0 &&
+        paidCardItemsForCatAttribution.isNotEmpty) {
+      final totalPaidItems = paidCardItemsForCatAttribution.fold<int>(
+        0,
+        (s, t) => s + t.amountCents,
+      );
+      final attributable = totalPaidItems < realizedCardPaymentsInMonth
+          ? totalPaidItems
+          : realizedCardPaymentsInMonth;
+      if (attributable > 0) {
+        final ccCatCur = catRealizedExp['Cartão de Crédito'] ?? 0;
+        final deduct = attributable < ccCatCur ? attributable : ccCatCur;
+        if (deduct > 0) {
+          catRealizedExp['Cartão de Crédito'] = ccCatCur - deduct;
+          var remainingToDistribute = deduct;
+          for (var i = 0; i < paidCardItemsForCatAttribution.length; i++) {
+            final item = paidCardItemsForCatAttribution[i];
+            if (remainingToDistribute <= 0) break;
+            final share = i == paidCardItemsForCatAttribution.length - 1
+                ? remainingToDistribute
+                : ((item.amountCents * deduct) ~/ totalPaidItems).clamp(
+                    0,
+                    remainingToDistribute,
+                  );
+            if (share > 0) {
+              final cName = resolveCategoryMeta(item.category).name;
+              catRealizedExp[cName] = (catRealizedExp[cName] ?? 0) + share;
+              remainingToDistribute -= share;
+            }
+          }
+        }
+      }
     }
 
     // Projeções recorrentes virtuais (apenas se não materializadas neste mês)
@@ -1698,7 +2151,8 @@ class FinanceLedger {
         }
         if (!appliesToMonth) continue;
 
-        final targetDay = origin.day.clamp(1, maxDayInMonth);
+        final anchorDay = t.recurrenceAnchorDay ?? origin.day;
+        final targetDay = anchorDay.clamp(1, maxDayInMonth);
         final effDate = DateTime(year, month, targetDay);
         if (t.recurrenceEndIso != null && t.recurrenceEndIso!.isNotEmpty) {
           final endDt = DateTime.tryParse(t.recurrenceEndIso!);

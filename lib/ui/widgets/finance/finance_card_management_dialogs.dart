@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/app_theme.dart';
+import '../../../finance/finance_card_rates.dart';
 import '../../../finance/finance_category_catalog.dart';
+import '../../../finance/finance_currency_input_formatter.dart';
 import '../../../finance/finance_models.dart';
 import '../../../finance/finance_repository.dart';
 import '../managed_text_controllers.dart';
@@ -180,6 +182,10 @@ Future<bool> showFinanceCardPaymentDialog(
       ? card.linkedAccountId!
       : ledger.accounts.first.id;
   var isPartialMode = openCycleCents <= 0;
+  var partialStrategy = CardPartialPaymentStrategy.revolving;
+  var installments = 3;
+  var includeLateFees = false;
+  var daysLate = 1;
   final monthLabel = FinanceFormatters.monthYearShort(
     invoiceYear,
     invoiceMonth,
@@ -189,9 +195,10 @@ Future<bool> showFinanceCardPaymentDialog(
     context: context,
     builder: (dCtx) => ManagedTextControllers(
       initialTexts: [
-        suggestedCents > 0
-            ? (suggestedCents / 100).toStringAsFixed(2).replaceAll('.', ',')
-            : '0,00',
+        BrazilCurrencyInputFormatter.formatCentsForInput(suggestedCents),
+        MercadoPagoCardRates.defaultRevolvingMonthlyPct
+            .toStringAsFixed(2)
+            .replaceAll('.', ','),
       ],
       builder: (dCtx, ctrls) => StatefulBuilder(
         builder: (dCtx, setDState) {
@@ -203,6 +210,30 @@ Future<bool> showFinanceCardPaymentDialog(
             0,
             1 << 62,
           );
+          final ratePct =
+              double.tryParse(ctrls[1].text.trim().replaceAll(',', '.')) ??
+              (partialStrategy == CardPartialPaymentStrategy.installmentPlan
+                  ? MercadoPagoCardRates.defaultInstallmentMonthlyPct
+                  : MercadoPagoCardRates.defaultRevolvingMonthlyPct);
+
+          CardFinancingSimulation? financingSim;
+          if (isPartialMode && remainingBill > 0) {
+            if (partialStrategy == CardPartialPaymentStrategy.revolving) {
+              financingSim = MercadoPagoCardRates.simulateRevolving(
+                principalCents: remainingBill,
+                monthlyRatePct: ratePct,
+                includeLateFees: includeLateFees,
+                daysLate: daysLate,
+              );
+            } else if (partialStrategy ==
+                CardPartialPaymentStrategy.installmentPlan) {
+              financingSim = MercadoPagoCardRates.simulateInstallmentPlan(
+                principalCents: remainingBill,
+                installments: installments,
+                monthlyRatePct: ratePct,
+              );
+            }
+          }
 
           return AlertDialog(
             title: Text('Pagar / Abater Fatura · ${card.name}'),
@@ -267,9 +298,10 @@ Future<bool> showFinanceCardPaymentDialog(
                           setDState(() {
                             isPartialMode = s.first;
                             if (!isPartialMode && openCycleCents > 0) {
-                              ctrls[0].text = (openCycleCents / 100)
-                                  .toStringAsFixed(2)
-                                  .replaceAll('.', ',');
+                              ctrls[0].text =
+                                  BrazilCurrencyInputFormatter.formatCentsForInput(
+                                    openCycleCents,
+                                  );
                             }
                           });
                         },
@@ -280,20 +312,183 @@ Future<bool> showFinanceCardPaymentDialog(
                           key: const Key('field_card_partial_pay_amount'),
                           controller: ctrls[0],
                           keyboardType: TextInputType.number,
+                          inputFormatters: const [
+                            BrazilCurrencyInputFormatter(),
+                          ],
                           onChanged: (_) => setDState(() {}),
                           decoration: const InputDecoration(
                             labelText: 'Valor a pagar / adiantar (R\$) *',
+                            prefixText: 'R\$ ',
                             hintText: 'Ex.: 400,00',
                             border: OutlineInputBorder(),
                             isDense: true,
                           ),
                         ),
                         const SizedBox(height: 10),
+                        if (remainingBill > 0) ...[
+                          const Text(
+                            'Saldo restante na fatura (taxas ref. Mercado Pago):',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          DropdownButtonFormField<CardPartialPaymentStrategy>(
+                            key: const Key('dropdown_card_partial_strategy'),
+                            isExpanded: true,
+                            initialValue: partialStrategy,
+                            decoration: const InputDecoration(
+                              labelText: 'Modalidade do saldo restante',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: CardPartialPaymentStrategy.revolving,
+                                child: Text(
+                                  'Rotativo Mercado Pago (~18,01%/mês + IOF)',
+                                ),
+                              ),
+                              DropdownMenuItem(
+                                value:
+                                    CardPartialPaymentStrategy.installmentPlan,
+                                child: Text(
+                                  'Parcelar Saldo Mercado Pago (~15,45%/mês + IOF)',
+                                ),
+                              ),
+                              DropdownMenuItem(
+                                value: CardPartialPaymentStrategy.advanceOnly,
+                                child: Text('Apenas abater sem gerar encargos'),
+                              ),
+                            ],
+                            onChanged: (v) {
+                              if (v == null) return;
+                              setDState(() {
+                                partialStrategy = v;
+                                if (v == CardPartialPaymentStrategy.revolving) {
+                                  ctrls[1].text = MercadoPagoCardRates
+                                      .defaultRevolvingMonthlyPct
+                                      .toStringAsFixed(2)
+                                      .replaceAll('.', ',');
+                                } else if (v ==
+                                    CardPartialPaymentStrategy
+                                        .installmentPlan) {
+                                  ctrls[1].text = MercadoPagoCardRates
+                                      .defaultInstallmentMonthlyPct
+                                      .toStringAsFixed(2)
+                                      .replaceAll('.', ',');
+                                }
+                              });
+                            },
+                          ),
+                          if (partialStrategy !=
+                              CardPartialPaymentStrategy.advanceOnly) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    key: const Key('field_card_partial_rate'),
+                                    controller: ctrls[1],
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                          decimal: true,
+                                        ),
+                                    onChanged: (_) => setDState(() {}),
+                                    decoration: const InputDecoration(
+                                      labelText: 'Juros ao mês (%)',
+                                      helperText:
+                                          'Editável · ref. Bacen Mercado Pago',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                                if (partialStrategy ==
+                                    CardPartialPaymentStrategy
+                                        .installmentPlan) ...[
+                                  const SizedBox(width: 8),
+                                  SizedBox(
+                                    width: 112,
+                                    child: DropdownButtonFormField<int>(
+                                      key: const Key(
+                                        'dropdown_card_partial_installments',
+                                      ),
+                                      isExpanded: true,
+                                      initialValue: installments,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Parcelas',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                      items: [
+                                        for (var n = 2; n <= 12; n++)
+                                          DropdownMenuItem(
+                                            value: n,
+                                            child: Text('${n}x'),
+                                          ),
+                                      ],
+                                      onChanged: (v) {
+                                        if (v != null) {
+                                          setDState(() => installments = v);
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            if (partialStrategy ==
+                                CardPartialPaymentStrategy.revolving)
+                              CheckboxListTile(
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                controlAffinity:
+                                    ListTileControlAffinity.leading,
+                                value: includeLateFees,
+                                onChanged: (v) => setDState(
+                                  () => includeLateFees = v ?? false,
+                                ),
+                                title: const Text(
+                                  'Incluir multa de atraso (2%) + mora (1%/mês)',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            if (financingSim != null)
+                              Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(top: 6),
+                                padding: const EdgeInsets.all(9),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: Colors.amber.withValues(alpha: 0.4),
+                                  ),
+                                ),
+                                child: Text(
+                                  partialStrategy ==
+                                          CardPartialPaymentStrategy
+                                              .installmentPlan
+                                      ? 'Financiado: ${FinanceFormatters.brl(financingSim.principalCents, masked: maskValues)} -> ${financingSim.installments}x de ${FinanceFormatters.brl(financingSim.installmentAmountCents, masked: maskValues)}\nJuros + IOF: ${FinanceFormatters.brl(financingSim.totalChargesCents, masked: maskValues)} · Total: ${FinanceFormatters.brl(financingSim.totalFinancedWithChargesCents, masked: maskValues)}'
+                                      : 'Rotativo na próxima fatura: Principal ${FinanceFormatters.brl(financingSim.principalCents, masked: maskValues)} + Juros ${FinanceFormatters.brl(financingSim.interestCents, masked: maskValues)} + IOF ${FinanceFormatters.brl(financingSim.iofCents, masked: maskValues)}${financingSim.lateFeesCents > 0 ? " + Multa/Mora ${FinanceFormatters.brl(financingSim.lateFeesCents, masked: maskValues)}" : ""}\nTotal lançado no próximo ciclo: ${FinanceFormatters.brl(financingSim.totalFinancedWithChargesCents, masked: maskValues)}',
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                          ],
+                          const SizedBox(height: 10),
+                        ],
                       ],
                       DropdownButtonFormField<String>(
                         key: const Key('dropdown_card_pay_account'),
                         isExpanded: true,
-                        initialValue: accId,
+                        initialValue: ledger.accounts.any((a) => a.id == accId)
+                            ? accId
+                            : ledger.accounts.first.id,
                         decoration: const InputDecoration(
                           labelText: 'Debitar da Conta',
                           border: OutlineInputBorder(),
@@ -346,6 +541,15 @@ Future<bool> showFinanceCardPaymentDialog(
                 onPressed: effectivePay <= 0
                     ? null
                     : () async {
+                        final plan = (isPartialMode && remainingBill > 0)
+                            ? FinanceCardPartialFinancingPlan(
+                                strategy: partialStrategy,
+                                monthlyRatePct: ratePct,
+                                installments: installments,
+                                includeLateFees: includeLateFees,
+                                daysLate: daysLate,
+                              )
+                            : null;
                         await repo.payCreditCardAmount(
                           cardId: card.id,
                           paymentAccountId: accId,
@@ -353,6 +557,7 @@ Future<bool> showFinanceCardPaymentDialog(
                           invoiceYear: invoiceYear,
                           invoiceMonth: invoiceMonth,
                           partialAmountCents: effectivePay,
+                          financingPlan: plan,
                         );
                         if (dCtx.mounted) Navigator.pop(dCtx, true);
                       },

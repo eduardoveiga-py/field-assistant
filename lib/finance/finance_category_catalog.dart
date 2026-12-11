@@ -65,6 +65,7 @@ class FinanceCategoryMeta {
   final bool isEssential;
   final String? imageBase64;
   final bool isBuiltIn;
+  final String? updatedAtIso;
 
   const FinanceCategoryMeta({
     required this.id,
@@ -77,6 +78,7 @@ class FinanceCategoryMeta {
     this.isEssential = false,
     this.imageBase64,
     this.isBuiltIn = false,
+    this.updatedAtIso,
   });
 
   IconData get iconData => FinanceCategoryCatalog.iconForKey(iconKey);
@@ -97,6 +99,7 @@ class FinanceCategoryMeta {
         isEssential: json['isEssential'] == true,
         imageBase64: json['imageBase64']?.toString(),
         isBuiltIn: json['isBuiltIn'] == true,
+        updatedAtIso: json['updatedAtIso']?.toString(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -111,6 +114,8 @@ class FinanceCategoryMeta {
     if (imageBase64 != null && imageBase64!.isNotEmpty)
       'imageBase64': imageBase64,
     'isBuiltIn': isBuiltIn,
+    if (updatedAtIso != null && updatedAtIso!.isNotEmpty)
+      'updatedAtIso': updatedAtIso,
   };
 
   FinanceCategoryMeta copyWith({
@@ -125,6 +130,7 @@ class FinanceCategoryMeta {
     String? imageBase64,
     bool clearImage = false,
     bool? isBuiltIn,
+    String? updatedAtIso,
   }) => FinanceCategoryMeta(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -136,6 +142,7 @@ class FinanceCategoryMeta {
     isEssential: isEssential ?? this.isEssential,
     imageBase64: clearImage ? null : (imageBase64 ?? this.imageBase64),
     isBuiltIn: isBuiltIn ?? this.isBuiltIn,
+    updatedAtIso: updatedAtIso ?? this.updatedAtIso,
   );
 }
 

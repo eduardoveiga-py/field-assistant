@@ -11,10 +11,14 @@ import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../finance/finance_attachment_store.dart';
 import '../../finance/finance_category_catalog.dart';
+import '../../finance/finance_currency_input_formatter.dart';
 import '../../finance/finance_models.dart';
 import '../../finance/finance_pdf_service.dart';
 import '../../finance/finance_repository.dart';
+import '../../finance/finance_yield_simulator.dart';
 import '../../reports/binary_file_saver.dart';
+import '../../sync/supabase_sync_service.dart';
+import '../../sync/sync_engine.dart';
 import '../providers.dart';
 import '../widgets/finance/finance_card_management_dialogs.dart';
 import '../widgets/finance/finance_categories_and_subscriptions_tab.dart';
@@ -22,6 +26,7 @@ import '../widgets/finance/finance_month_navigator.dart';
 import '../widgets/finance/finance_reports_charts_tab.dart';
 import '../widgets/finance/finance_statement_import_dialog.dart';
 import '../widgets/finance/finance_visual_helpers.dart';
+import '../widgets/finance/finance_yield_simulator_dialog.dart';
 import '../widgets/managed_text_controllers.dart';
 
 /// Módulo Finanças — Offline-First + E2EE Sync + Proteção Biométrica/PIN obrigatória.
@@ -40,6 +45,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
 
   bool _unlocked = false;
   bool _authBusy = false;
+  bool _syncBusy = false;
   bool _autoSettledThisSession = false;
   bool _maskValues = false;
   bool _showAllSummaryItems = false;
@@ -129,6 +135,62 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
       }
     } catch (e, st) {
       AppLogger.warning('Falha na efetivação automática financeira', e, st);
+    }
+  }
+
+  Future<void> _triggerManualSync() async {
+    if (_syncBusy || !mounted) return;
+    if (!SupabaseSyncService.isInitialized) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Dados salvos localmente offline. Conecte uma conta na nuvem para sincronizar entre aparelhos.',
+          ),
+        ),
+      );
+      return;
+    }
+    setState(() => _syncBusy = true);
+    try {
+      final syncService = ref.read(supabaseSyncServiceProvider);
+      await syncService.ensureFreshSession();
+      final result = await syncService.sync();
+      if (!mounted) return;
+      if (result.success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.message.isNotEmpty
+                  ? result.message
+                  : (result.successCount > 0
+                        ? 'Sincronização concluída (${result.successCount} registro(s) atualizado(s)).'
+                        : 'Finanças já estão sincronizadas com a nuvem.'),
+            ),
+          ),
+        );
+      } else {
+        final err = result.errors.isNotEmpty
+            ? result.errors.first
+            : 'Falha ao sincronizar com a nuvem.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Sincronização com avisos: $err'),
+            backgroundColor: Colors.orange.shade800,
+          ),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.error('Erro na sincronização manual em Finanças', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao sincronizar Finanças: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _syncBusy = false);
     }
   }
 
@@ -222,10 +284,45 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
       ),
     );
 
+    final syncQueue = ref.watch(syncQueueCountsProvider).value;
+    final syncStatus = SupabaseSyncService.isInitialized
+        ? ref.watch(syncStatusStreamProvider).value
+        : null;
+    final pendingSyncCount = syncQueue?.pending ?? 0;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Finanças'),
         actions: [
+          IconButton(
+            key: const Key('btn_appbar_sync_finance'),
+            tooltip: pendingSyncCount > 0
+                ? 'Sincronizar Finanças ($pendingSyncCount pendente(s))'
+                : 'Sincronizar Finanças agora',
+            icon: (_syncBusy || syncStatus == SyncStatus.syncing)
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Badge(
+                    isLabelVisible: pendingSyncCount > 0,
+                    label: Text('$pendingSyncCount'),
+                    child: Icon(
+                      syncStatus == SyncStatus.error ||
+                              syncStatus == SyncStatus.conflict
+                          ? Icons.sync_problem_rounded
+                          : Icons.sync_rounded,
+                    ),
+                  ),
+            onPressed: _syncBusy ? null : _triggerManualSync,
+          ),
+          IconButton(
+            key: const Key('btn_appbar_yield_simulator'),
+            tooltip: 'Simulador de Rendimento Diário (120% CDI Mercado Pago)',
+            icon: const Icon(Icons.trending_up_rounded),
+            onPressed: () => showFinanceYieldSimulatorDialog(context: context),
+          ),
           IconButton(
             key: const Key('btn_appbar_import_statement'),
             tooltip: 'Importar Extrato (Mercado Pago / CSV / OFX / PDF)',
@@ -393,7 +490,11 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
 
     final pendingInSelectedMonth =
         sheet.monthTransactions
-            .where((t) => t.status == FinanceTransactionStatus.pending)
+            .where(
+              (t) =>
+                  t.status == FinanceTransactionStatus.pending &&
+                  (t.creditCardId == null || t.isCreditCardPayment),
+            )
             .toList()
           ..sort((a, b) => a.dateIso.compareTo(b.dateIso));
     final sortedCats = sheet.categoryBreakdown;
@@ -735,6 +836,12 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                           : pendingInSelectedMonth.take(8)))
                     () {
                       final catMeta = ledger.resolveCategoryMeta(t.category);
+                      final billCard =
+                          t.isCreditCardPayment && t.creditCardId != null
+                          ? ledger.creditCards
+                                .where((c) => c.id == t.creditCardId)
+                                .firstOrNull
+                          : null;
                       return ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
@@ -776,7 +883,9 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                           ],
                         ),
                         subtitle: Text(
-                          '${FinanceFormatters.formatShortDate(t.dateIso)} · ${catMeta.name}${t.autoExecuteOnDueDate ? ' · Efetiva auto no venc.' : ''}',
+                          t.isCreditCardPayment
+                              ? '${FinanceFormatters.formatShortDate(t.dateIso)} · Fatura Consolidada${t.autoExecuteOnDueDate ? ' · Débito automático' : ' · Pagamento manual'}'
+                              : '${FinanceFormatters.formatShortDate(t.dateIso)} · ${catMeta.name}${t.autoExecuteOnDueDate ? ' · Efetiva auto no venc.' : ''}',
                         ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -791,16 +900,31 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                               ),
                             ),
                             const SizedBox(width: 4),
-                            TextButton(
-                              onPressed: () => _toggleStatusWithSeriesPrompt(t),
-                              child: Text(
-                                t.autoExecuteOnDueDate
-                                    ? 'Efetivar já'
-                                    : (t.type == FinanceTransactionType.income
-                                          ? 'Receber'
-                                          : 'Pagar'),
+                            if (t.isCreditCardPayment && billCard != null)
+                              TextButton(
+                                onPressed: () => showFinanceCardPaymentDialog(
+                                  context,
+                                  ledger: ledger,
+                                  card: billCard,
+                                  repo: _repo,
+                                  invoiceYear: t.invoiceYear ?? sheet.year,
+                                  invoiceMonth: t.invoiceMonth ?? sheet.month,
+                                  maskValues: _maskValues,
+                                ),
+                                child: const Text('Pagar / Parte'),
+                              )
+                            else
+                              TextButton(
+                                onPressed: () =>
+                                    _toggleStatusWithSeriesPrompt(t),
+                                child: Text(
+                                  t.autoExecuteOnDueDate
+                                      ? 'Efetivar já'
+                                      : (t.type == FinanceTransactionType.income
+                                            ? 'Receber'
+                                            : 'Pagar'),
+                                ),
                               ),
-                            ),
                           ],
                         ),
                       );
@@ -868,6 +992,14 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                               ),
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Editar série recorrente',
+                              icon: const Icon(Icons.edit_outlined, size: 17),
+                              onPressed: () => _openTransactionDialog(
+                                ledger,
+                                existing: proj.sourceTx,
                               ),
                             ),
                             TextButton(
@@ -1082,6 +1214,13 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                   final bill = sheet.cardBills
                       .where((b) => b.card.id == card.id)
                       .firstOrNull;
+                  final now = DateTime.now();
+                  final st = ledger.cardStatement(card, now);
+                  final utilColor = st.utilizationPercent >= 70
+                      ? Colors.redAccent
+                      : (st.utilizationPercent >= 30
+                            ? Colors.amber.shade800
+                            : const Color(0xFF0D9488));
                   final brand = FinanceCategoryCatalog.detectBrand(
                     '${card.issuer} ${card.name}',
                   );
@@ -1128,7 +1267,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                     ),
                                   ),
                                   Text(
-                                    'Fecha dia ${card.closingDay} · Vence ${dueDay.toString().padLeft(2, '0')}/${sheet.month.toString().padLeft(2, '0')} · ${bill?.items.length ?? 0} compra(s)',
+                                    'Fecha dia ${card.closingDay} · Vence ${dueDay.toString().padLeft(2, '0')}/${sheet.month.toString().padLeft(2, '0')} · ${bill?.items.length ?? 0} compra(s)${card.autoPayFromLinkedAccount ? ' · ⚡ Auto' : ''}',
                                     style: const TextStyle(fontSize: 11),
                                   ),
                                 ],
@@ -1181,6 +1320,36 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                               ),
                             ),
                           ],
+                        ),
+                        const SizedBox(height: 6),
+                        LinearProgressIndicator(
+                          value: (st.utilizationPercent / 100).clamp(0.0, 1.0),
+                          minHeight: 5,
+                          color: utilColor,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        const SizedBox(height: 4),
+                        SizedBox(
+                          width: double.infinity,
+                          child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            spacing: 8,
+                            runSpacing: 2,
+                            children: [
+                              Text(
+                                'Usado: ${FinanceFormatters.brl(st.totalOpenCents, masked: _maskValues)}',
+                                style: const TextStyle(fontSize: 10.5),
+                              ),
+                              Text(
+                                'Disponível: ${FinanceFormatters.brl(st.availableLimitCents, masked: _maskValues)} / ${FinanceFormatters.brl(card.limitCents, masked: _maskValues)}',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: utilColor,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                         if (bill != null && bill.items.isNotEmpty) ...[
                           const Divider(height: 12),
@@ -1617,7 +1786,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                       'Fatura ${FinanceFormatters.monthYearShort(cardInvoiceDue.year, cardInvoiceDue.month)}',
                                     if (t.status ==
                                         FinanceTransactionStatus.pending)
-                                      'Pendente',
+                                      (t.creditCardId != null &&
+                                              !t.isCreditCardPayment)
+                                          ? 'Na fatura (em aberto)'
+                                          : 'Pendente',
                                     if (t.autoExecuteOnDueDate) 'Automático',
                                   ].join(' · '),
                                 ),
@@ -1670,7 +1842,30 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                 } else if (act == 'attach') {
                                   await _attachFileToTransaction(t);
                                 } else if (act == 'toggle_paid') {
-                                  await _toggleStatusWithSeriesPrompt(t);
+                                  if ((t.creditCardId != null &&
+                                          originCard != null) &&
+                                      (t.isCreditCardPayment ||
+                                          t.status ==
+                                              FinanceTransactionStatus
+                                                  .pending)) {
+                                    await showFinanceCardPaymentDialog(
+                                      context,
+                                      ledger: ledger,
+                                      card: originCard,
+                                      repo: _repo,
+                                      invoiceYear:
+                                          t.invoiceYear ??
+                                          cardInvoiceDue?.year ??
+                                          sheet.year,
+                                      invoiceMonth:
+                                          t.invoiceMonth ??
+                                          cardInvoiceDue?.month ??
+                                          sheet.month,
+                                      maskValues: _maskValues,
+                                    );
+                                  } else {
+                                    await _toggleStatusWithSeriesPrompt(t);
+                                  }
                                 } else if (act == 'edit') {
                                   await _openTransactionDialog(
                                     ledger,
@@ -1684,9 +1879,18 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                 PopupMenuItem(
                                   value: 'toggle_paid',
                                   child: Text(
-                                    t.status == FinanceTransactionStatus.pending
-                                        ? 'Marcar como Efetivado / Pago'
-                                        : 'Reabrir como Pendente',
+                                    (t.creditCardId != null &&
+                                            originCard != null &&
+                                            (t.isCreditCardPayment ||
+                                                t.status ==
+                                                    FinanceTransactionStatus
+                                                        .pending))
+                                        ? 'Pagar / Abater Fatura (${cardInvoiceDue != null ? FinanceFormatters.monthYearShort(cardInvoiceDue.year, cardInvoiceDue.month) : sheet.shortLabel})...'
+                                        : (t.status ==
+                                                  FinanceTransactionStatus
+                                                      .pending
+                                              ? 'Marcar como Efetivado / Pago'
+                                              : 'Reabrir como Pendente'),
                                   ),
                                 ),
                                 const PopupMenuItem(
@@ -1760,6 +1964,17 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                   ),
                                   style: const TextStyle(
                                     fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Editar série recorrente',
+                                  icon: const Icon(
+                                    Icons.edit_outlined,
+                                    size: 17,
+                                  ),
+                                  onPressed: () => _openTransactionDialog(
+                                    ledger,
+                                    existing: proj.sourceTx,
                                   ),
                                 ),
                                 const SizedBox(width: 4),
@@ -1927,6 +2142,26 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             ),
                           ),
                           IconButton(
+                            tooltip: 'Simular rendimento diário (CDI)',
+                            icon: const Icon(
+                              Icons.trending_up_rounded,
+                              size: 19,
+                            ),
+                            onPressed: () => showFinanceYieldSimulatorDialog(
+                              context: context,
+                              initialPrincipalCents: acc.balanceCents > 0
+                                  ? acc.balanceCents
+                                  : 100000,
+                              initialCdiMultiplierPercent:
+                                  acc.cdiPercent ??
+                                  FinanceYieldSimulator.mercadoPagoCdiPercent,
+                              initialApplyMercadoPagoTierCap:
+                                  acc.useMercadoPagoTierCap ||
+                                  (acc.cdiPercent ?? 0) >= 115,
+                              sourceLabel: acc.name,
+                            ),
+                          ),
+                          IconButton(
                             icon: const Icon(Icons.edit_outlined, size: 19),
                             onPressed: () => _openAccountDialog(existing: acc),
                           ),
@@ -1953,6 +2188,24 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             'Comprometido (mês): ${FinanceFormatters.brl(alloc.pendingOutflowsCents, masked: _maskValues)}',
                             style: const TextStyle(fontSize: 12),
                           ),
+                          if ((acc.cdiPercent ?? 0) > 0 && acc.balanceCents > 0)
+                            () {
+                              final sim = FinanceYieldSimulator.simulate(
+                                principalCents: acc.balanceCents,
+                                cdiMultiplierPercent: acc.cdiPercent!,
+                                calendarDays: 30,
+                                applyMercadoPagoTierCap:
+                                    acc.useMercadoPagoTierCap,
+                              );
+                              return Text(
+                                'CDI ${acc.cdiPercent!.toStringAsFixed(0)}%: +${FinanceFormatters.brl(sim.dailyGrossYieldCents, masked: _maskValues)}/DU (+${FinanceFormatters.brl(sim.monthlyNetYieldCents, masked: _maskValues)}/mês líq.)',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.green.shade800,
+                                ),
+                              );
+                            }(),
                         ],
                       ),
                       if (acc.pixKeys.isNotEmpty) ...[
@@ -2139,18 +2392,32 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                         borderRadius: BorderRadius.circular(4),
                       ),
                       const SizedBox(height: 8),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Fatura ${sheet.shortLabel}: ${FinanceFormatters.brl(selectedBill?.totalCents ?? 0, masked: _maskValues)}',
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          Text(
-                            'Disponível: ${FinanceFormatters.brl(st.availableLimitCents, masked: _maskValues)}',
-                            style: TextStyle(color: utilColor),
-                          ),
-                        ],
+                      SizedBox(
+                        width: double.infinity,
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          spacing: 12,
+                          runSpacing: 4,
+                          children: [
+                            Text(
+                              'Fatura ${sheet.shortLabel}: ${FinanceFormatters.brl(selectedBill?.totalCents ?? 0, masked: _maskValues)}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            Text(
+                              'Disponível: ${FinanceFormatters.brl(st.availableLimitCents, masked: _maskValues)} / ${FinanceFormatters.brl(card.limitCents, masked: _maskValues)}',
+                              style: TextStyle(
+                                color: utilColor,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        'Limite utilizado total: ${FinanceFormatters.brl(st.totalOpenCents, masked: _maskValues)} · ${card.autoPayFromLinkedAccount ? 'Débito automático no vencimento' : 'Pagamento manual no vencimento'}',
+                        style: const TextStyle(fontSize: 11.5),
                       ),
                       if (st.currentCycleCents !=
                               (selectedBill?.totalCents ?? 0) ||
@@ -2228,6 +2495,8 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
 
   Future<void> _openAccountDialog({FinanceAccount? existing}) async {
     var type = existing?.type ?? FinanceAccountType.checking;
+    var includeInTotal = existing?.includeInTotal ?? true;
+    var useMercadoPagoTierCap = existing?.useMercadoPagoTierCap ?? true;
     final pixKeys = List<FinancePixKey>.from(existing?.pixKeys ?? const []);
 
     final saved = await showDialog<FinanceAccount>(
@@ -2240,10 +2509,13 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
           existing?.agency ?? '',
           existing?.accountNumber ?? '',
           existing != null
-              ? (existing.balanceCents / 100)
-                    .toStringAsFixed(2)
-                    .replaceAll('.', ',')
+              ? BrazilCurrencyInputFormatter.formatCentsForInput(
+                  existing.balanceCents,
+                )
               : '0,00',
+          existing?.cdiPercent != null
+              ? existing!.cdiPercent!.toStringAsFixed(0)
+              : '',
         ],
         builder: (dCtx, ctrls) {
           final nameCtrl = ctrls[0];
@@ -2252,6 +2524,8 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
           final agCtrl = ctrls[3];
           final numCtrl = ctrls[4];
           final balCtrl = ctrls[5];
+          final cdiCtrl = ctrls[6];
+          String? accError;
           return StatefulBuilder(
             builder: (dCtx, setDState) => AlertDialog(
               title: Text(
@@ -2305,15 +2579,65 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                           Expanded(
                             child: TextField(
                               controller: balCtrl,
-                              keyboardType: TextInputType.number,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    signed: true,
+                                  ),
+                              inputFormatters: const [
+                                BrazilCurrencyInputFormatter(
+                                  allowNegative: true,
+                                ),
+                              ],
                               decoration: const InputDecoration(
                                 labelText: 'Saldo Atual (R\$)',
+                                prefixText: 'R\$ ',
                                 border: OutlineInputBorder(),
                                 isDense: true,
                               ),
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: cdiCtrl,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
+                              onChanged: (_) => setDState(() {}),
+                              decoration: const InputDecoration(
+                                labelText: 'Rendimento % CDI (opcional)',
+                                hintText: 'Ex: 120 (Mercado Pago)',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          ActionChip(
+                            label: const Text('MP 120% CDI'),
+                            onPressed: () {
+                              setDState(() {
+                                cdiCtrl.text = '120';
+                                useMercadoPagoTierCap = true;
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: const Text(
+                          'Incluir no saldo consolidado',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                        value: includeInTotal,
+                        onChanged: (v) => setDState(() => includeInTotal = v),
                       ),
                       const SizedBox(height: 8),
                       Row(
@@ -2383,6 +2707,20 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                 setDState(() => pixKeys.removeAt(i)),
                           ),
                         ),
+                      if (accError != null)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              accError!,
+                              style: const TextStyle(
+                                color: Colors.redAccent,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -2405,7 +2743,13 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                 ),
                 FilledButton(
                   onPressed: () {
-                    if (nameCtrl.text.trim().isEmpty) return;
+                    if (nameCtrl.text.trim().isEmpty) {
+                      setDState(() => accError = 'Informe o nome da conta.');
+                      return;
+                    }
+                    final parsedCdi = double.tryParse(
+                      cdiCtrl.text.trim().replaceAll(',', '.'),
+                    );
                     Navigator.pop(
                       dCtx,
                       (existing ?? FinanceAccount(id: _uuid.v4(), name: ''))
@@ -2419,6 +2763,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             balanceCents: FinanceFormatters.parseCents(
                               balCtrl.text,
                             ),
+                            includeInTotal: includeInTotal,
+                            cdiPercent: parsedCdi,
+                            clearCdiPercent: parsedCdi == null,
+                            useMercadoPagoTierCap: useMercadoPagoTierCap,
                             pixKeys: pixKeys,
                           ),
                     );
@@ -2505,10 +2853,15 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     FinanceLedger ledger, {
     FinanceCreditCard? existing,
   }) async {
-    var linkedAccountId =
-        existing?.linkedAccountId ??
-        (ledger.accounts.isNotEmpty ? ledger.accounts.first.id : null);
-    var autoPayFromLinkedAccount = existing?.autoPayFromLinkedAccount ?? false;
+    String? linkedAccountId =
+        (existing?.linkedAccountId != null &&
+            ledger.accounts.any((a) => a.id == existing!.linkedAccountId))
+        ? existing!.linkedAccountId
+        : (ledger.accounts.isNotEmpty ? ledger.accounts.first.id : null);
+    // Padrão: faturas de cartão descontam automaticamente da conta na data de vencimento
+    // (usuário pode alterar quando precisar).
+    var autoPayFromLinkedAccount =
+        existing?.autoPayFromLinkedAccount ?? (linkedAccountId != null);
     final saved = await showDialog<FinanceCreditCard>(
       context: context,
       builder: (dCtx) => ManagedTextControllers(
@@ -2517,10 +2870,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
           existing?.issuer ?? '',
           existing?.last4Digits ?? '',
           existing != null
-              ? (existing.limitCents / 100)
-                    .toStringAsFixed(2)
-                    .replaceAll('.', ',')
-              : '1000,00',
+              ? BrazilCurrencyInputFormatter.formatCentsForInput(
+                  existing.limitCents,
+                )
+              : '1.000,00',
           '${existing?.closingDay ?? 5}',
           '${existing?.dueDay ?? 12}',
         ],
@@ -2573,8 +2926,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                     TextField(
                       controller: ctrls[3],
                       keyboardType: TextInputType.number,
+                      inputFormatters: const [BrazilCurrencyInputFormatter()],
                       decoration: const InputDecoration(
                         labelText: 'Limite Total (R\$)',
+                        prefixText: 'R\$ ',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
@@ -2612,7 +2967,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                     if (ledger.accounts.isNotEmpty) ...[
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String?>(
-                        initialValue: linkedAccountId,
+                        initialValue:
+                            ledger.accounts.any((a) => a.id == linkedAccountId)
+                            ? linkedAccountId
+                            : null,
                         decoration: const InputDecoration(
                           labelText: 'Conta de Débito Padrão',
                           border: OutlineInputBorder(),
@@ -2622,7 +2980,13 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                           for (final a in ledger.accounts)
                             DropdownMenuItem(value: a.id, child: Text(a.name)),
                         ],
-                        onChanged: (v) => setDState(() => linkedAccountId = v),
+                        onChanged: (v) => setDState(() {
+                          final wasNull = linkedAccountId == null;
+                          linkedAccountId = v;
+                          if (wasNull && v != null && existing == null) {
+                            autoPayFromLinkedAccount = true;
+                          }
+                        }),
                       ),
                       if (linkedAccountId != null)
                         SwitchListTile.adaptive(
@@ -2801,22 +3165,30 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     FinanceLedger ledger, {
     FinancePiggyBank? existing,
   }) async {
-    var accountId = existing?.accountId;
+    String? accountId =
+        (existing?.accountId != null &&
+            ledger.accounts.any((a) => a.id == existing!.accountId))
+        ? existing!.accountId
+        : null;
+    var useMercadoPagoTierCap = existing?.useMercadoPagoTierCap ?? true;
     final saved = await showDialog<FinancePiggyBank>(
       context: context,
       builder: (dCtx) => ManagedTextControllers(
         initialTexts: [
           existing?.name ?? '',
           existing != null
-              ? (existing.currentCents / 100)
-                    .toStringAsFixed(2)
-                    .replaceAll('.', ',')
+              ? BrazilCurrencyInputFormatter.formatCentsForInput(
+                  existing.currentCents,
+                )
               : '0,00',
           existing != null
-              ? (existing.targetCents / 100)
-                    .toStringAsFixed(2)
-                    .replaceAll('.', ',')
-              : '5000,00',
+              ? BrazilCurrencyInputFormatter.formatCentsForInput(
+                  existing.targetCents,
+                )
+              : '5.000,00',
+          existing?.cdiPercent != null
+              ? existing!.cdiPercent!.toStringAsFixed(0)
+              : (existing == null ? '120' : ''),
         ],
         builder: (dCtx, ctrls) => StatefulBuilder(
           builder: (dCtx, setDState) => AlertDialog(
@@ -2825,70 +3197,107 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
             ),
             content: SizedBox(
               width: 420,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: ctrls[0],
-                    decoration: const InputDecoration(
-                      labelText: 'Objetivo (ex: Reserva, Viagem)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: ctrls[1],
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Saldo Inicial (R\$)',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: ctrls[2],
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Meta (R\$)',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (ledger.accounts.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    DropdownButtonFormField<String?>(
-                      initialValue: accountId,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: ctrls[0],
                       decoration: const InputDecoration(
-                        labelText:
-                            'Conta onde o dinheiro fica (divisão de valores)',
+                        labelText: 'Objetivo (ex: Reserva, Viagem)',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
-                      items: [
-                        const DropdownMenuItem<String?>(
-                          value: null,
-                          child: Text('Sem vínculo (reserva independente)'),
-                        ),
-                        for (final a in ledger.accounts)
-                          DropdownMenuItem<String?>(
-                            value: a.id,
-                            child: Text(a.name),
-                          ),
-                      ],
-                      onChanged: (v) => setDState(() => accountId = v),
                     ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: ctrls[1],
+                            keyboardType: TextInputType.number,
+                            inputFormatters: const [
+                              BrazilCurrencyInputFormatter(),
+                            ],
+                            decoration: const InputDecoration(
+                              labelText: 'Saldo Inicial (R\$)',
+                              prefixText: 'R\$ ',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: ctrls[2],
+                            keyboardType: TextInputType.number,
+                            inputFormatters: const [
+                              BrazilCurrencyInputFormatter(),
+                            ],
+                            decoration: const InputDecoration(
+                              labelText: 'Meta (R\$)',
+                              prefixText: 'R\$ ',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: ctrls[3],
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Rendimento % CDI (opcional)',
+                              hintText: 'Ex: 120 (Cofrinho Mercado Pago)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ActionChip(
+                          label: const Text('120% MP'),
+                          onPressed: () => setDState(() {
+                            ctrls[3].text = '120';
+                            useMercadoPagoTierCap = true;
+                          }),
+                        ),
+                      ],
+                    ),
+                    if (ledger.accounts.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String?>(
+                        initialValue: accountId,
+                        decoration: const InputDecoration(
+                          labelText:
+                              'Conta onde o dinheiro fica (divisão de valores)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: [
+                          const DropdownMenuItem<String?>(
+                            value: null,
+                            child: Text('Sem vínculo (reserva independente)'),
+                          ),
+                          for (final a in ledger.accounts)
+                            DropdownMenuItem<String?>(
+                              value: a.id,
+                              child: Text(a.name),
+                            ),
+                        ],
+                        onChanged: (v) => setDState(() => accountId = v),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
             actions: [
@@ -2935,18 +3344,25 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
               FilledButton(
                 onPressed: () {
                   if (ctrls[0].text.trim().isEmpty) return;
+                  final parsedCdi = double.tryParse(
+                    ctrls[3].text.trim().replaceAll(',', '.'),
+                  );
                   Navigator.pop(
                     dCtx,
                     (existing ?? FinancePiggyBank(id: _uuid.v4(), name: ''))
                         .copyWith(
                           name: ctrls[0].text.trim(),
                           accountId: accountId,
+                          clearAccountId: accountId == null,
                           currentCents: FinanceFormatters.parseCents(
                             ctrls[1].text,
                           ),
                           targetCents: FinanceFormatters.parseCents(
                             ctrls[2].text,
                           ),
+                          cdiPercent: parsedCdi,
+                          clearCdiPercent: parsedCdi == null,
+                          useMercadoPagoTierCap: useMercadoPagoTierCap,
                         ),
                   );
                 },
@@ -2967,36 +3383,58 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
   ) async {
     final cents = await showDialog<int>(
       context: context,
-      builder: (dCtx) => ManagedTextControllers(
-        initialTexts: const [''],
-        builder: (dCtx, ctrls) => AlertDialog(
-          title: Text(
-            deposit ? 'Aportar em ${piggy.name}' : 'Resgatar de ${piggy.name}',
-          ),
-          content: TextField(
-            controller: ctrls[0],
-            autofocus: true,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: 'Valor (R\$)',
-              border: OutlineInputBorder(),
+      builder: (dCtx) {
+        String? errMsg;
+        return ManagedTextControllers(
+          initialTexts: const [''],
+          builder: (dCtx, ctrls) => StatefulBuilder(
+            builder: (dCtx, setDState) => AlertDialog(
+              title: Text(
+                deposit
+                    ? 'Aportar em ${piggy.name}'
+                    : 'Resgatar de ${piggy.name}',
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: ctrls[0],
+                    autofocus: true,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: const [BrazilCurrencyInputFormatter()],
+                    decoration: InputDecoration(
+                      labelText: 'Valor (R\$)',
+                      prefixText: 'R\$ ',
+                      errorText: errMsg,
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dCtx),
+                  child: const Text('Cancelar'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    final val = FinanceFormatters.parseCents(ctrls[0].text);
+                    if (val <= 0) {
+                      setDState(
+                        () => errMsg = 'Informe um valor maior que R\$ 0,00.',
+                      );
+                      return;
+                    }
+                    Navigator.pop(dCtx, deposit ? val : -val);
+                  },
+                  child: const Text('Confirmar'),
+                ),
+              ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dCtx),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final val = FinanceFormatters.parseCents(ctrls[0].text);
-                if (val > 0) Navigator.pop(dCtx, deposit ? val : -val);
-              },
-              child: const Text('Confirmar'),
-            ),
-          ],
-        ),
-      ),
+        );
+      },
     );
     if (cents != null && cents != 0) {
       await _repo.movePiggyBankAmount(
@@ -3033,6 +3471,9 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
         existing?.creditCardId ??
         initialCreditCardId ??
         (initialUseCard ? cardsList.firstOrNull?.id : null);
+    if (creditCardId != null && !cardsList.any((c) => c.id == creditCardId)) {
+      creditCardId = cardsList.firstOrNull?.id;
+    }
     var useCard =
         (existing?.creditCardId != null || initialUseCard) &&
         txType == FinanceTransactionType.expense;
@@ -3048,7 +3489,14 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
         ? ledger.resolveCategoryMeta(existing.category).name
         : (catNames.isNotEmpty ? catNames.first : 'Outros');
     var accountId = existing?.accountId ?? ledger.accounts.firstOrNull?.id;
+    if (accountId != null && !ledger.accounts.any((a) => a.id == accountId)) {
+      accountId = ledger.accounts.firstOrNull?.id;
+    }
     var destAccountId = existing?.destinationAccountId;
+    if (destAccountId != null &&
+        !ledger.accounts.any((a) => a.id == destAccountId)) {
+      destAccountId = null;
+    }
     var installments = 1;
     var amountIsPerInstallment = false;
     var isContinuousRecurrence = true;
@@ -3058,6 +3506,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     final pickedDate = existing?.parsedDate ?? defaultDateForSelectedMonth;
     var selectedDate = pickedDate;
     String? cardError;
+    String? formError;
     final receipts = List<FinanceReceiptRef>.from(
       existing?.receipts ?? const [],
     );
@@ -3068,9 +3517,9 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
         initialTexts: [
           existing?.description ?? '',
           existing != null
-              ? (existing.amountCents / 100)
-                    .toStringAsFixed(2)
-                    .replaceAll('.', ',')
+              ? BrazilCurrencyInputFormatter.formatCentsForInput(
+                  existing.amountCents,
+                )
               : '',
           existing?.counterparty ?? '',
           existing?.tags.join(', ') ?? '',
@@ -3146,8 +3595,18 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                               key: const Key('field_tx_amount'),
                               controller: ctrls[1],
                               keyboardType: TextInputType.number,
+                              inputFormatters: const [
+                                BrazilCurrencyInputFormatter(),
+                              ],
+                              onChanged: (_) {
+                                if (formError != null) {
+                                  setDState(() => formError = null);
+                                }
+                              },
                               decoration: const InputDecoration(
                                 labelText: 'Valor R\$ *',
+                                prefixText: 'R\$ ',
+                                hintText: '0,00',
                                 border: OutlineInputBorder(),
                                 isDense: true,
                               ),
@@ -3607,7 +4066,17 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                       DropdownMenuItem(
                                         value: s,
                                         child: Text(
-                                          s.label,
+                                          useCard
+                                              ? (s ==
+                                                        FinanceTransactionStatus
+                                                            .pending
+                                                    ? 'Na fatura (ocupa limite)'
+                                                    : (s ==
+                                                              FinanceTransactionStatus
+                                                                  .paid
+                                                          ? 'Fatura já paga (não ocupa)'
+                                                          : s.label))
+                                              : s.label,
                                           overflow: TextOverflow.ellipsis,
                                         ),
                                       ),
@@ -3644,8 +4113,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                     final wasNone =
                                         recurrence == FinanceRecurrence.none;
                                     recurrence = v;
-                                    if (existing == null &&
-                                        wasNone &&
+                                    if (wasNone &&
                                         v != FinanceRecurrence.none) {
                                       // Por padrão recorrências já entram no automático
                                       autoExecute = true;
@@ -3668,8 +4136,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                           ),
                         ],
                       ),
-                      if (existing == null &&
-                          recurrence != FinanceRecurrence.none) ...[
+                      if (recurrence != FinanceRecurrence.none &&
+                          (existing == null ||
+                              existing.recurrence ==
+                                  FinanceRecurrence.none)) ...[
                         const SizedBox(height: 8),
                         Row(
                           children: [
@@ -3793,12 +4263,12 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                           ),
                         ],
                       ),
-                      if (cardError != null) ...[
+                      if (cardError != null || formError != null) ...[
                         const SizedBox(height: 6),
                         Align(
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            cardError!,
+                            formError ?? cardError!,
                             style: const TextStyle(
                               color: Colors.redAccent,
                               fontSize: 12,
@@ -3820,7 +4290,20 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                 key: const Key('btn_save_finance_tx'),
                 onPressed: () async {
                   final cents = FinanceFormatters.parseCents(ctrls[1].text);
-                  if (ctrls[0].text.trim().isEmpty || cents <= 0) return;
+                  if (ctrls[0].text.trim().isEmpty) {
+                    setDState(
+                      () => formError =
+                          'Informe uma descrição para o lançamento.',
+                    );
+                    return;
+                  }
+                  if (cents <= 0) {
+                    setDState(
+                      () => formError =
+                          'Informe um valor válido maior que R\$ 0,00.',
+                    );
+                    return;
+                  }
                   if (useCard && (creditCardId == null || cardsList.isEmpty)) {
                     setDState(
                       () => cardError = 'Selecione ou cadastre um cartão de crédito para lançar.',
@@ -3863,6 +4346,12 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                     invoiceMonth: existing?.invoiceMonth,
                     recurrenceEndIso: existing?.recurrenceEndIso,
                     skippedYearMonths: existing?.skippedYearMonths ?? const [],
+                    recurrenceAnchorDay:
+                        existing?.recurrenceAnchorDay ?? selectedDate.day,
+                    isScheduledCardBill: existing?.isScheduledCardBill ?? false,
+                    appliedToBalance:
+                        existing?.appliedToBalance ??
+                        (existing?.status == FinanceTransactionStatus.paid),
                     receipts: receipts,
                   );
                   final effectiveInstallments = installments == -1
@@ -3879,13 +4368,33 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                   } else if (existing == null &&
                       recurrence != FinanceRecurrence.none) {
                     final repeatCount = isContinuousRecurrence
-                        ? 13
+                        ? FinanceRepository.defaultContinuousCountFor(
+                            recurrence,
+                          )
                         : (int.tryParse(ctrls[6].text.trim()) ?? 12).clamp(
                             1,
                             60,
                           );
                     await _repo.recordRecurringSeries(
                       baseTx: tx,
+                      occurrences: repeatCount,
+                      continuous: isContinuousRecurrence,
+                    );
+                  } else if (existing != null &&
+                      existing.recurrence == FinanceRecurrence.none &&
+                      !existing.isPartOfSeries &&
+                      recurrence != FinanceRecurrence.none) {
+                    final repeatCount = isContinuousRecurrence
+                        ? FinanceRepository.defaultContinuousCountFor(
+                            recurrence,
+                          )
+                        : (int.tryParse(ctrls[6].text.trim()) ?? 12).clamp(
+                            1,
+                            60,
+                          );
+                    await _repo.convertToRecurringSeries(
+                      anchorOld: existing,
+                      editedTemplate: tx,
                       occurrences: repeatCount,
                       continuous: isContinuousRecurrence,
                     );
@@ -3901,11 +4410,14 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                       anchorOld: existing,
                       editedTemplate: tx,
                       scope: scope,
+                      updateDateForSingleOnly: false,
                     );
                   } else {
                     await _repo.recordTransaction(tx);
                   }
-                  if (autoExecute) {
+                  if (autoExecute ||
+                      useCard ||
+                      existing?.isScheduledCardBill == true) {
                     await _repo.processDueAutomaticTransactions(DateTime.now());
                   }
                   if (dCtx.mounted) Navigator.pop(dCtx, true);
@@ -3949,10 +4461,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
   }
 
   Future<void> _openReceiptViewer(FinanceReceiptRef rec) async {
-    final bytes = await FinanceAttachmentStore.readBytes(
-      localPath: rec.localPath,
-      inlineBase64: rec.inlineBase64,
-    );
+    final bytes = await _repo.loadReceiptBytes(rec);
     if (!mounted) return;
     if (bytes == null) {
       ScaffoldMessenger.of(context).showSnackBar(

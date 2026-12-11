@@ -12,11 +12,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ministerio_pessoal/core/biometric_auth_service.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
+import 'package:ministerio_pessoal/finance/finance_card_rates.dart';
 import 'package:ministerio_pessoal/finance/finance_category_catalog.dart';
+import 'package:ministerio_pessoal/finance/finance_currency_input_formatter.dart';
 import 'package:ministerio_pessoal/finance/finance_models.dart';
 import 'package:ministerio_pessoal/finance/finance_pdf_service.dart';
 import 'package:ministerio_pessoal/finance/finance_repository.dart';
 import 'package:ministerio_pessoal/finance/finance_statement_importer.dart';
+import 'package:ministerio_pessoal/finance/finance_yield_simulator.dart';
 import 'package:ministerio_pessoal/sync/synced_kv_bridge.dart';
 import 'package:ministerio_pessoal/ui/providers.dart';
 import 'package:ministerio_pessoal/ui/screens/finance_screen.dart';
@@ -1311,6 +1314,360 @@ OFXHEADER:100
 
         await tester.tap(find.text('Fechar'));
         await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
+
+    test('Máscara monetária e parser exato evitam erro 100x (ex.: 166.80, 1.250,40)', () {
+      expect(FinanceFormatters.parseCents('166,80'), 16680);
+      expect(FinanceFormatters.parseCents('166.80'), 16680);
+      expect(FinanceFormatters.parseCents('R\$ 1.250,40'), 125040);
+      expect(FinanceFormatters.parseCents('R\$ 2,001.60'), 200160);
+      expect(FinanceFormatters.parseCents('50'), 5000);
+      expect(FinanceFormatters.parseCents('50.5'), 5050);
+      expect(FinanceFormatters.parseCents('-450,25'), -45025);
+
+      const formatter = BrazilCurrencyInputFormatter();
+      // Digitação incremental estilo caixa (dígito a dígito)
+      var cur = const TextEditingValue(text: '');
+      for (final ch in ['1', '6', '6', '8', '0']) {
+        cur = formatter.formatEditUpdate(
+          cur,
+          TextEditingValue(
+            text: '${cur.text}$ch',
+            selection: TextSelection.collapsed(offset: cur.text.length + 1),
+          ),
+        );
+      }
+      expect(cur.text, '166,80');
+
+      // Colagem / entrada completa com ponto decimal ou milhar
+      TextEditingValue pasteStr(String v) => formatter.formatEditUpdate(
+        const TextEditingValue(text: ''),
+        TextEditingValue(
+          text: v,
+          selection: TextSelection.collapsed(offset: v.length),
+        ),
+      );
+      expect(pasteStr('166.80').text, '166,80');
+      expect(pasteStr('1.250,40').text, '1.250,40');
+      expect(pasteStr('250').text, '250,00');
+      expect(
+        BrazilCurrencyInputFormatter.formatCentsForInput(-45025),
+        '-450,25',
+      );
+    });
+
+    test('Simulador de rendimento diário CDI (Mercado Pago 120% CDI + teto R\$ 10 mil + IOF/IR)', () {
+      final mp5k30d = FinanceYieldSimulator.simulate(
+        principalCents: 500000,
+        calendarDays: 30,
+      );
+      expect(mp5k30d.dailyGrossYieldCents, greaterThan(0));
+      expect(mp5k30d.iofCents, 0); // >= 30 dias isenta IOF
+      expect(mp5k30d.irRatePercent, closeTo(22.5, 0.01));
+      expect(mp5k30d.netProfitCents, greaterThan(5000));
+
+      final mp5k10d = FinanceYieldSimulator.simulate(
+        principalCents: 500000,
+        calendarDays: 10,
+      );
+      expect(mp5k10d.iofCents, greaterThan(0)); // < 30 dias cobra IOF
+
+      // Teto Meli+ R$ 10 mil: acima de R$ 10k o excedente rende 100% CDI
+      final capped = FinanceYieldSimulator.simulate(
+        principalCents: 2000000,
+        calendarDays: 365,
+        applyMercadoPagoTierCap: true,
+      );
+      final uncapped = FinanceYieldSimulator.simulate(
+        principalCents: 2000000,
+        calendarDays: 365,
+        applyMercadoPagoTierCap: false,
+      );
+      expect(capped.grossProfitCents, lessThan(uncapped.grossProfitCents));
+      expect(capped.irRatePercent, closeTo(17.5, 0.01));
+    });
+
+    test('Conversão para recorrência, edição com shift de data sem aprovar futuro manualmente, dia 31 e 56 semanas', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = FinanceRepository(db: db);
+
+      await repo.upsertAccount(
+        const FinanceAccount(
+          id: 'acc-rec',
+          name: 'Conta Fixa',
+          balanceCents: 1000000,
+        ),
+      );
+
+      // Lançamento inicialmente NÃO recorrente no dia 31
+      const singleTx = FinanceTransaction(
+        id: 'tx-convert-1',
+        type: FinanceTransactionType.expense,
+        amountCents: 10000,
+        description: 'Aluguel',
+        category: 'Moradia',
+        accountId: 'acc-rec',
+        dateIso: '2027-01-31',
+        status: FinanceTransactionStatus.paid,
+      );
+      await repo.recordTransaction(singleTx);
+
+      // Converte para mensal contínua (ancora dia 31 -> fev 28 -> mar 31!)
+      await repo.convertToRecurringSeries(
+        anchorOld: singleTx,
+        editedTemplate: singleTx.copyWith(
+          recurrence: FinanceRecurrence.monthly,
+          autoExecuteOnDueDate: true,
+        ),
+        continuous: true,
+        referenceNow: DateTime(2027, 1, 15),
+      );
+
+      var ledger = await repo.loadLedger();
+      final janAfterConvert = ledger.transactions
+          .where((t) => t.dateIso == '2027-01-31')
+          .single;
+      final febTx = ledger.transactions
+          .where((t) => t.dateIso == '2027-02-28')
+          .single;
+      final marTx = ledger.transactions
+          .where((t) => t.dateIso == '2027-03-31')
+          .single;
+      expect(febTx.recurrence, FinanceRecurrence.monthly);
+      expect(febTx.recurrenceAnchorDay, 31);
+      expect(febTx.status, FinanceTransactionStatus.pending);
+      expect(janAfterConvert.recurrenceGroupId, febTx.recurrenceGroupId);
+      expect(marTx.recurrenceAnchorDay, 31);
+
+      // Edita Fev para dia 25 e valor R$ 150,00 (thisAndFuture, updateDateForSingleOnly: false)
+      // Mesmo com template.status == paid, futuros DEVEM continuar pending + autoExecute!
+      await repo.updateSeriesTransactions(
+        anchorOld: febTx,
+        editedTemplate: febTx.copyWith(
+          dateIso: '2027-02-25',
+          amountCents: 15000,
+          status: FinanceTransactionStatus.paid,
+          autoExecuteOnDueDate: true,
+        ),
+        scope: FinanceSeriesScope.thisAndFuture,
+        updateDateForSingleOnly: false,
+        referenceNow: DateTime(2027, 2, 1),
+      );
+
+      ledger = await repo.loadLedger();
+      final janCheck = ledger.transactions
+          .where((t) => t.id == janAfterConvert.id)
+          .single;
+      expect(janCheck.amountCents, 10000); // Passado intacto!
+
+      final marShifted = ledger.transactions
+          .where((t) => t.dateIso == '2027-03-25')
+          .single;
+      expect(marShifted.amountCents, 15000);
+      expect(marShifted.status, FinanceTransactionStatus.pending);
+      expect(marShifted.autoExecuteOnDueDate, isTrue);
+
+      // Quando chega abril (2027-04-26), processDueAutomaticTransactions efetiva Mar e Abr sem pular!
+      final balBeforeAuto = ledger.accounts.single.balanceCents;
+      expect(balBeforeAuto, 975000); // Jan (-10k) + Feb anchor (-15k)
+      await repo.processDueAutomaticTransactions(DateTime(2027, 4, 26));
+      ledger = await repo.loadLedger();
+      expect(
+        ledger.transactions
+            .where((t) => t.dateIso == '2027-02-25')
+            .single
+            .status,
+        FinanceTransactionStatus.paid,
+      );
+      expect(
+        ledger.transactions
+            .where((t) => t.dateIso == '2027-03-25')
+            .single
+            .status,
+        FinanceTransactionStatus.paid,
+      );
+      expect(
+        ledger.transactions
+            .where((t) => t.dateIso == '2027-04-25')
+            .single
+            .status,
+        FinanceTransactionStatus.paid,
+      );
+      // Descontou Mar + Abr (2 * R$ 150,00 = R$ 300,00), totalizando R$ 945.000 centavos
+      expect(ledger.accounts.single.balanceCents, balBeforeAuto - 30000);
+      expect(ledger.accounts.single.balanceCents, 945000);
+
+      // Recorrência semanal contínua gera >= 56 semanas (>1 ano completo)
+      expect(
+        FinanceRepository.defaultContinuousCountFor(FinanceRecurrence.weekly),
+        56,
+      );
+      await repo.recordRecurringSeries(
+        baseTx: const FinanceTransaction(
+          id: 'tx-wk-0',
+          type: FinanceTransactionType.expense,
+          amountCents: 5000,
+          description: 'Feira Semanal',
+          accountId: 'acc-rec',
+          dateIso: '2027-01-04',
+          status: FinanceTransactionStatus.pending,
+          recurrence: FinanceRecurrence.weekly,
+          autoExecuteOnDueDate: true,
+        ),
+        occurrences: FinanceRepository.defaultContinuousCountFor(
+          FinanceRecurrence.weekly,
+        ),
+        continuous: true,
+      );
+      ledger = await repo.loadLedger();
+      expect(
+        ledger.transactions
+            .where((t) => t.description == 'Feira Semanal')
+            .length,
+        56,
+      );
+    });
+
+    testWidgets(
+      'Compra 12x de R\$ 166,80 no cartão desconta limite total, gera fatura consolidada no vencimento, aceita pagamento parcial c/ taxas Mercado Pago e não lista 12 botões na Aba 1',
+      (tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = FinanceRepository(db: db);
+
+        final baseDate = DateTime.now();
+        final purchaseIso =
+            '${baseDate.year}-${baseDate.month.toString().padLeft(2, '0')}-02';
+
+        await repo.upsertAccount(
+          const FinanceAccount(
+            id: 'acc-mp',
+            name: 'Mercado Pago',
+            balanceCents: 500000,
+          ),
+        );
+        const card = FinanceCreditCard(
+          id: 'card-mp',
+          name: 'Cartão Mercado Pago',
+          limitCents: 300000, // R$ 3.000,00
+          closingDay: 10,
+          dueDay: 17,
+          linkedAccountId: 'acc-mp',
+          autoPayFromLinkedAccount: true,
+        );
+        await repo.upsertCreditCard(card);
+
+        await repo.recordInstallments(
+          baseTx: FinanceTransaction(
+            id: 'tx-12x-0',
+            type: FinanceTransactionType.expense,
+            amountCents: 16680, // R$ 166,80/mês
+            description: 'Notebook 12x',
+            category: 'Outros',
+            creditCardId: card.id,
+            dateIso: purchaseIso,
+            status: FinanceTransactionStatus.pending,
+          ),
+          totalInstallments: 12,
+          amountIsPerInstallment: true,
+        );
+
+        var ledger = await repo.loadLedger();
+        var st = ledger.cardStatement(
+          card,
+          DateTime(baseDate.year, baseDate.month, 3),
+        );
+        expect(st.totalOpenCents, 200160); // 12 * 166,80 = R$ 2.001,60
+        expect(st.availableLimitCents, 99840); // 3000 - 2001,60 = R$ 998,40
+
+        // Verifica criação das 12 saídas consolidadas da fatura na data de vencimento (dia 17)
+        final scheduledBills = ledger.transactions
+            .where((t) => t.isScheduledCardBill && t.isCreditCardPayment)
+            .toList();
+        expect(scheduledBills.length, 12);
+        expect(scheduledBills.every((b) => b.amountCents == 16680), isTrue);
+        expect(scheduledBills.every((b) => b.dateIso.endsWith('-17')), isTrue);
+
+        // Pagamento parcial na fatura 1: paga R$ 66,80 e financia R$ 100,00 no Rotativo Mercado Pago (18,01% + IOF)
+        final firstDue = FinanceLedger.cardDueDateForPurchase(
+          card,
+          DateTime.parse(purchaseIso),
+        );
+        ledger = await repo.payCreditCardAmount(
+          cardId: card.id,
+          paymentAccountId: 'acc-mp',
+          referenceDate: DateTime(firstDue.year, firstDue.month, firstDue.day),
+          invoiceYear: firstDue.year,
+          invoiceMonth: firstDue.month,
+          partialAmountCents: 6680,
+          financingPlan: const FinanceCardPartialFinancingPlan(
+            strategy: CardPartialPaymentStrategy.revolving,
+            monthlyRatePct: MercadoPagoCardRates.defaultRevolvingMonthlyPct,
+          ),
+        );
+
+        // Banco saiu R$ 66,80 -> R$ 4.933,20
+        expect(ledger.accounts.single.balanceCents, 493320);
+
+        // Saldo restante R$ 100,00 + encargos Mercado Pago (juros + IOF) entrou na fatura seguinte
+        final month2Due = DateTime(firstDue.year, firstDue.month + 1, 17);
+        final simExpected = MercadoPagoCardRates.simulateRevolving(
+          principalCents: 10000,
+          monthlyRatePct: MercadoPagoCardRates.defaultRevolvingMonthlyPct,
+        );
+        final sheetMonth2 = ledger.buildMonthBalanceSheet(
+          month2Due.year,
+          month2Due.month,
+          anchorNow: DateTime(firstDue.year, firstDue.month, firstDue.day),
+        );
+        expect(
+          sheetMonth2.cardBills.single.pendingCents,
+          16680 + simExpected.totalFinancedWithChargesCents,
+        );
+
+        // UI Aba 1 NÃO lista as 11 parcelas individuais como "Pagar", exibe apenas Fatura consolidada
+        final fakeAuth = _FakeBiometricAuthService(
+          unlocked: true,
+          allowAuthenticate: true,
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              biometricAuthServiceProvider.overrideWithValue(fakeAuth),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: [Locale('pt', 'BR')],
+              home: FinanceScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Notebook 12x (1/12)'), findsNothing);
+        final cardViewBtn = find.byKey(Key('btn_summary_view_card_${card.id}'));
+        await tester.scrollUntilVisible(
+          cardViewBtn,
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byKey(const Key('finance_summary_listview')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Disponível:'), findsWidgets);
+
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 50));
       },

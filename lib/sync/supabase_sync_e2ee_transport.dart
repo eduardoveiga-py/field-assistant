@@ -58,7 +58,9 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
     final appliedTables = <String>{};
 
     const pageSize = 100;
-    const maxPagesPerCycle = 20;
+    // Drena o histórico completo (até 50.000 registros/ciclo) para que um novo
+    // aparelho nunca inicie backfill/push antes de puxar os dados do 1º aparelho.
+    const maxPagesPerCycle = 500;
     try {
       // 1. Coleta páginas ordenadas por server_seq validando monotonicidade estrita.
       // A ordenação posterior por dependência de tabela (SupabaseSyncService.syncTables) evita deadlocks

@@ -9,6 +9,7 @@ import '../core/feature_registry.dart';
 import '../core/sync_timestamp.dart';
 import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
+import '../finance/finance_models.dart';
 import '../settings/backup_service.dart';
 
 /// Ponte E2EE para chaves de estado de UI/janelas em `AppKvStore`, sincronizando-as
@@ -96,58 +97,66 @@ class SyncedKvBridge {
   }
 
   /// Publica uma alteração de chave sincronizável em `synced_kv_entries` + `sync_queue`.
-  static Future<void> publishKvChange(
+  /// Retorna `true` se enfileirada para sincronização E2EE, ou `false` se bloqueada
+  /// (chave não elegível ou tamanho acima de [maxEnvelopeSafeChars]).
+  static Future<bool> publishKvChange(
     AppDatabase db, {
     required String key,
     required String value,
   }) async {
-    if (!isSyncableKey(key)) return;
+    if (!isSyncableKey(key)) return false;
     if (value.length > maxEnvelopeSafeChars) {
       AppLogger.warning(
         'Chave KV "$key" excedeu o limite seguro de envelope E2EE (${value.length} chars); mantida localmente.',
       );
-      return;
+      return false;
     }
     final now = DateTime.now().toUtc();
-    final existing = await (db.select(
-      db.syncedKvEntries,
-    )..where((t) => t.id.equals(key))).getSingleOrNull();
-    final nextRev = (existing?.revision ?? 0) + 1;
-    final op = existing == null ? 'INSERT' : 'UPDATE';
+    await db.transaction(() async {
+      final existing = await (db.select(
+        db.syncedKvEntries,
+      )..where((t) => t.id.equals(key))).getSingleOrNull();
+      final nextRev = (existing?.revision ?? 0) + 1;
+      final op = existing == null ? 'INSERT' : 'UPDATE';
 
-    await db
-        .into(db.syncedKvEntries)
-        .insertOnConflictUpdate(
-          SyncedKvEntriesCompanion.insert(
-            id: key,
-            valueJson: value,
-            updatedAt: now,
-            deletedAt: const drift.Value(null),
-            revision: drift.Value(nextRev),
-          ),
-        );
+      await db
+          .into(db.syncedKvEntries)
+          .insertOnConflictUpdate(
+            SyncedKvEntriesCompanion.insert(
+              id: key,
+              valueJson: value,
+              updatedAt: now,
+              deletedAt: const drift.Value(null),
+              revision: drift.Value(nextRev),
+            ),
+          );
 
-    final rowMap = <String, dynamic>{
-      'id': key,
-      'value_json': value,
-      'updated_at': now.toIso8601String(),
-      'deleted_at': null,
-      'revision': nextRev,
-    };
+      final rowMap = <String, dynamic>{
+        'id': key,
+        'value_json': value,
+        'updated_at': now.toIso8601String(),
+        'deleted_at': null,
+        'revision': nextRev,
+      };
+      if (existing != null) {
+        rowMap['_base'] = SyncTimestamp.normalizeMapDates(existing.toJson());
+      }
 
-    await db
-        .into(db.syncQueue)
-        .insert(
-          SyncQueueCompanion.insert(
-            id: const Uuid().v4(),
-            entityType: 'synced_kv_entries',
-            entityId: key,
-            operation: op,
-            payload: jsonEncode(SyncTimestamp.normalizeMapDates(rowMap)),
-            createdAt: now,
-            status: const drift.Value('pending'),
-          ),
-        );
+      await db
+          .into(db.syncQueue)
+          .insert(
+            SyncQueueCompanion.insert(
+              id: const Uuid().v4(),
+              entityType: 'synced_kv_entries',
+              entityId: key,
+              operation: op,
+              payload: jsonEncode(SyncTimestamp.normalizeMapDates(rowMap)),
+              createdAt: now,
+              status: const drift.Value('pending'),
+            ),
+          );
+    });
+    return true;
   }
 
   /// Marca uma chave KV sincronizável como removida remotamente via E2EE.
@@ -197,12 +206,19 @@ class SyncedKvBridge {
       if (!isSyncableKey(kv.key)) continue;
       if (kv.value.length > maxEnvelopeSafeChars) continue;
       final existing = existingSynced[kv.key];
+      final kvNewer =
+          kv.updatedAt != null &&
+          existing != null &&
+          kv.updatedAt!.toUtc().isAfter(existing.updatedAt.toUtc());
+      final contentDiffers = existing == null || existing.valueJson != kv.value;
       if (existing == null ||
-          (kv.updatedAt != null &&
-              kv.updatedAt!.toUtc().isAfter(existing.updatedAt.toUtc()) &&
-              existing.valueJson != kv.value)) {
-        await publishKvChange(db, key: kv.key, value: kv.value);
-        queued++;
+          (contentDiffers && (kvNewer || kv.key.startsWith('finance_')))) {
+        final published = await publishKvChange(
+          db,
+          key: kv.key,
+          value: kv.value,
+        );
+        if (published) queued++;
       }
     }
     return queued;
@@ -275,6 +291,7 @@ class SyncedKvBridge {
         db,
         key: key,
         mergedValue: cleanedMerged,
+        remoteValueJson: remoteValueJson,
         remoteUpdatedAt: remoteUpdatedAt,
         localUpdated: localUpdated,
         remoteRevision: remoteRevision,
@@ -295,6 +312,7 @@ class SyncedKvBridge {
       db,
       key: key,
       mergedValue: mergedValue,
+      remoteValueJson: remoteValueJson,
       remoteUpdatedAt: remoteUpdatedAt,
       localUpdated: localUpdated,
       remoteRevision: remoteRevision,
@@ -311,6 +329,7 @@ class SyncedKvBridge {
     AppDatabase db, {
     required String key,
     required String mergedValue,
+    required String remoteValueJson,
     required DateTime remoteUpdatedAt,
     required DateTime? localUpdated,
     required int remoteRevision,
@@ -321,9 +340,57 @@ class SyncedKvBridge {
         localUpdated != null && localUpdated.isAfter(remoteUpdatedAt.toUtc())
         ? localUpdated
         : remoteUpdatedAt.toUtc();
-    final effectiveRevision = remoteRevision > (localSynced?.revision ?? 0)
+    final mergedDiffersFromRemote =
+        mergedValue != remoteValueJson &&
+        mergedValue.length <= maxEnvelopeSafeChars;
+    var effectiveRevision = remoteRevision > (localSynced?.revision ?? 0)
         ? remoteRevision
         : (localSynced?.revision ?? 0);
+
+    // Se a mesclagem preservou itens locais que ainda não estavam no servidor,
+    // publica um UPDATE na fila para que o outro aparelho também receba a união.
+    if (mergedDiffersFromRemote) {
+      final existingPending =
+          await (db.select(db.syncQueue)..where(
+                (t) =>
+                    t.entityType.equals('synced_kv_entries') &
+                    t.entityId.equals(key) &
+                    (t.status.equals('pending') |
+                        t.status.equals('in_progress')),
+              ))
+              .get();
+      if (existingPending.isEmpty) {
+        effectiveRevision += 1;
+        final baseMap = <String, dynamic>{
+          'id': key,
+          'value_json': remoteValueJson,
+          'updated_at': remoteUpdatedAt.toUtc().toIso8601String(),
+          'deleted_at': null,
+          'revision': remoteRevision,
+        };
+        final rowMap = <String, dynamic>{
+          'id': key,
+          'value_json': mergedValue,
+          'updated_at': effectiveUpdatedAt.toIso8601String(),
+          'deleted_at': null,
+          'revision': effectiveRevision,
+          '_base': baseMap,
+        };
+        await db
+            .into(db.syncQueue)
+            .insert(
+              SyncQueueCompanion.insert(
+                id: const Uuid().v4(),
+                entityType: 'synced_kv_entries',
+                entityId: key,
+                operation: 'UPDATE',
+                payload: jsonEncode(SyncTimestamp.normalizeMapDates(rowMap)),
+                createdAt: now,
+                status: const drift.Value('pending'),
+              ),
+            );
+      }
+    }
 
     await db
         .into(db.syncedKvEntries)
@@ -343,7 +410,7 @@ class SyncedKvBridge {
           AppKvStoreCompanion.insert(
             key: key,
             value: mergedValue,
-            updatedAt: drift.Value(now),
+            updatedAt: drift.Value(effectiveUpdatedAt),
           ),
         );
     _notifyKeyApplied(key);
@@ -621,6 +688,57 @@ class SyncedKvBridge {
           }
         });
         return jsonEncode(out);
+      }
+
+      if (key == 'finance_ledger_v1') {
+        final lLedger = FinanceLedger.fromJson(_decodeMap(localValue));
+        final rLedger = FinanceLedger.fromJson(_decodeMap(remoteValue));
+        final merged = FinanceLedger.merge(
+          lLedger,
+          rLedger,
+          preferRemoteOnTie: preferRemote,
+        );
+        return jsonEncode(merged.toJson());
+      }
+
+      if (key.startsWith('finance_ledger_tx_')) {
+        final lList = _decodeMapList(localValue);
+        final rList = _decodeMapList(remoteValue);
+        final byId = <String, Map<String, dynamic>>{};
+        for (final item in lList) {
+          final id = item['id']?.toString() ?? '';
+          if (id.isNotEmpty) byId[id] = item;
+        }
+        for (final item in rList) {
+          final id = item['id']?.toString() ?? '';
+          if (id.isEmpty) continue;
+          final existing = byId[id];
+          if (existing == null) {
+            byId[id] = item;
+          } else {
+            final lt = DateTime.tryParse(
+              existing['updatedAtIso']?.toString() ?? '',
+            )?.toUtc();
+            final rt = DateTime.tryParse(item['updatedAtIso']?.toString() ?? '')
+                ?.toUtc();
+            if (lt == null && rt == null) {
+              if (preferRemote) byId[id] = item;
+            } else if (lt == null && rt != null) {
+              byId[id] = item;
+            } else if (lt != null && rt != null) {
+              if (rt.isAfter(lt) || (rt.isAtSameMomentAs(lt) && preferRemote)) {
+                byId[id] = item;
+              }
+            }
+          }
+        }
+        final list = byId.values.toList()
+          ..sort(
+            (a, b) => (b['dateIso']?.toString() ?? '').compareTo(
+              a['dateIso']?.toString() ?? '',
+            ),
+          );
+        return jsonEncode(list);
       }
 
       if (key == 'bible_nwt_manual_v1') {
