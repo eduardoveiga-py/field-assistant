@@ -16,6 +16,7 @@ import '../../finance/finance_pdf_service.dart';
 import '../../finance/finance_repository.dart';
 import '../../reports/binary_file_saver.dart';
 import '../providers.dart';
+import '../widgets/finance/finance_card_management_dialogs.dart';
 import '../widgets/finance/finance_categories_and_subscriptions_tab.dart';
 import '../widgets/finance/finance_month_navigator.dart';
 import '../widgets/finance/finance_reports_charts_tab.dart';
@@ -41,6 +42,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
   bool _authBusy = false;
   bool _autoSettledThisSession = false;
   bool _maskValues = false;
+  bool _showAllSummaryItems = false;
   int _forecastDays = 30;
   String _txTypeFilter =
       'all'; // 'all', 'income', 'expense', 'transfer', 'pending'
@@ -699,15 +701,38 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Vencimentos & Previsões · ${sheet.label}',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                    ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Vencimentos & Previsões · ${sheet.label}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15,
+                          ),
+                        ),
+                      ),
+                      if (pendingInSelectedMonth.length +
+                              sheet.projectedEntries.length >
+                          8)
+                        TextButton(
+                          onPressed: () => setState(
+                            () => _showAllSummaryItems = !_showAllSummaryItems,
+                          ),
+                          child: Text(
+                            _showAllSummaryItems
+                                ? 'Mostrar menos'
+                                : 'Ver todos (${pendingInSelectedMonth.length + sheet.projectedEntries.length})',
+                          ),
+                        ),
+                    ],
                   ),
                   const SizedBox(height: 8),
-                  for (final t in pendingInSelectedMonth.take(6))
+                  for (final t
+                      in (_showAllSummaryItems
+                          ? pendingInSelectedMonth
+                          : pendingInSelectedMonth.take(8)))
                     () {
                       final catMeta = ledger.resolveCategoryMeta(t.category);
                       return ListTile(
@@ -717,12 +742,41 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                           category: catMeta,
                           size: 34,
                         ),
-                        title: Text(
-                          t.displayDescription,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        title: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                t.displayDescription,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (t.autoExecuteOnDueDate)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF0D9488)
+                                      .withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  '⚡ Auto',
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF0F766E),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                         subtitle: Text(
-                          '${FinanceFormatters.formatShortDate(t.dateIso)} · ${catMeta.name}',
+                          '${FinanceFormatters.formatShortDate(t.dateIso)} · ${catMeta.name}${t.autoExecuteOnDueDate ? ' · Efetiva auto no venc.' : ''}',
                         ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -738,18 +792,23 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             ),
                             const SizedBox(width: 4),
                             TextButton(
-                              onPressed: () => _repo.markTransactionPaid(t.id),
+                              onPressed: () => _toggleStatusWithSeriesPrompt(t),
                               child: Text(
-                                t.type == FinanceTransactionType.income
-                                    ? 'Receber'
-                                    : 'Pagar',
+                                t.autoExecuteOnDueDate
+                                    ? 'Efetivar já'
+                                    : (t.type == FinanceTransactionType.income
+                                          ? 'Receber'
+                                          : 'Pagar'),
                               ),
                             ),
                           ],
                         ),
                       );
                     }(),
-                  for (final proj in sheet.projectedEntries.take(6))
+                  for (final proj
+                      in (_showAllSummaryItems
+                          ? sheet.projectedEntries
+                          : sheet.projectedEntries.take(8)))
                     () {
                       final catMeta = ledger.resolveCategoryMeta(
                         proj.sourceTx.category,
@@ -777,12 +836,18 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                 vertical: 1,
                               ),
                               decoration: BoxDecoration(
-                                color: Colors.amber.withValues(alpha: 0.18),
+                                color:
+                                    (proj.sourceTx.autoExecuteOnDueDate
+                                            ? const Color(0xFF0D9488)
+                                            : Colors.amber)
+                                        .withValues(alpha: 0.18),
                                 borderRadius: BorderRadius.circular(6),
                               ),
-                              child: const Text(
-                                'Recorrente Prev.',
-                                style: TextStyle(
+                              child: Text(
+                                proj.sourceTx.autoExecuteOnDueDate
+                                    ? '⚡ Recorrência Auto'
+                                    : 'Recorrente Prev.',
+                                style: const TextStyle(
                                   fontSize: 9.5,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -814,6 +879,26 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                         ),
                       );
                     }(),
+                  if (sheet.monthTransactions.any(
+                    (t) => t.status == FinanceTransactionStatus.paid,
+                  ))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            setState(() => _allPeriodsFilter = false);
+                            _tabCtrl.animateTo(2);
+                          },
+                          icon: const Icon(Icons.list_alt_rounded, size: 16),
+                          label: Text(
+                            '+ ${sheet.monthTransactions.where((t) => t.status == FinanceTransactionStatus.paid).length} efetivado(s) em ${sheet.shortLabel} · Ver em Lançamentos',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -1103,12 +1188,57 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             ledger,
                             bill,
                             maxItems: 3,
-                            onSeeAll: () {
-                              setState(() => _txTypeFilter = 'card');
-                              _tabCtrl.animateTo(2);
-                            },
+                            onSeeAll: () =>
+                                _openCardStatementViewer(ledger, card),
                           ),
                         ],
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            OutlinedButton.icon(
+                              key: Key('btn_summary_view_card_${card.id}'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              icon: const Icon(
+                                Icons.receipt_long_outlined,
+                                size: 15,
+                              ),
+                              label: const Text(
+                                'Ver Lançamentos',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
+                              onPressed: () =>
+                                  _openCardStatementViewer(ledger, card),
+                            ),
+                            if (ledger.accounts.isNotEmpty)
+                              OutlinedButton.icon(
+                                key: Key('btn_summary_pay_card_${card.id}'),
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                icon: const Icon(
+                                  Icons.payments_outlined,
+                                  size: 15,
+                                ),
+                                label: const Text(
+                                  'Pagar / Abater',
+                                  style: TextStyle(fontSize: 11.5),
+                                ),
+                                onPressed: () => showFinanceCardPaymentDialog(
+                                  context,
+                                  ledger: ledger,
+                                  card: card,
+                                  repo: _repo,
+                                  invoiceYear: sheet.year,
+                                  invoiceMonth: sheet.month,
+                                  maskValues: _maskValues,
+                                ),
+                              ),
+                          ],
+                        ),
                       ],
                     ),
                   );
@@ -1539,24 +1669,26 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                   );
                                 } else if (act == 'attach') {
                                   await _attachFileToTransaction(t);
-                                } else if (act == 'mark_paid') {
-                                  await _repo.markTransactionPaid(t.id);
+                                } else if (act == 'toggle_paid') {
+                                  await _toggleStatusWithSeriesPrompt(t);
                                 } else if (act == 'edit') {
                                   await _openTransactionDialog(
                                     ledger,
                                     existing: t,
                                   );
                                 } else if (act == 'delete') {
-                                  await _repo.deleteTransaction(t.id);
+                                  await _deleteWithSeriesPrompt(t);
                                 }
                               },
                               itemBuilder: (_) => [
-                                if (t.status ==
-                                    FinanceTransactionStatus.pending)
-                                  const PopupMenuItem(
-                                    value: 'mark_paid',
-                                    child: Text('Marcar como Pago / Recebido'),
+                                PopupMenuItem(
+                                  value: 'toggle_paid',
+                                  child: Text(
+                                    t.status == FinanceTransactionStatus.pending
+                                        ? 'Marcar como Efetivado / Pago'
+                                        : 'Reabrir como Pendente',
                                   ),
+                                ),
                                 const PopupMenuItem(
                                   value: 'receipt_pdf',
                                   child: Text('Gerar Recibo / Comprovante PDF'),
@@ -1569,11 +1701,15 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                   value: 'edit',
                                   child: Text('Editar'),
                                 ),
-                                const PopupMenuItem(
+                                PopupMenuItem(
                                   value: 'delete',
                                   child: Text(
-                                    'Excluir',
-                                    style: TextStyle(color: Colors.redAccent),
+                                    t.isPartOfSeries
+                                        ? 'Excluir (este ou toda a série)...'
+                                        : 'Excluir',
+                                    style: const TextStyle(
+                                      color: Colors.redAccent,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1612,7 +1748,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                               ),
                             ),
                             subtitle: Text(
-                              '${FinanceFormatters.formatShortDate(proj.effectiveDateIso)} · ${proj.sourceTx.category}',
+                              '${FinanceFormatters.formatShortDate(proj.effectiveDateIso)} · ${proj.sourceTx.category}${proj.sourceTx.autoExecuteOnDueDate ? ' · ⚡ Automático' : ''}',
                             ),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
@@ -1626,11 +1762,44 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
+                                const SizedBox(width: 4),
                                 TextButton(
                                   onPressed: () => _repo
                                       .materializeProjectedTransaction(proj),
                                   child: const Text('Efetivar'),
+                                ),
+                                PopupMenuButton<String>(
+                                  onSelected: (act) async {
+                                    if (act == 'delete_proj') {
+                                      final scope =
+                                          await showFinanceSeriesScopeDialog(
+                                            context,
+                                            title:
+                                                'Excluir projeção recorrente',
+                                            subtitle:
+                                                'Escolha o escopo para "${proj.sourceTx.description}":',
+                                            sample: proj.sourceTx,
+                                            isDelete: true,
+                                          );
+                                      if (scope != null) {
+                                        await _repo.deleteOrSkipProjectedEntry(
+                                          entry: proj,
+                                          scope: scope,
+                                        );
+                                      }
+                                    }
+                                  },
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                      value: 'delete_proj',
+                                      child: Text(
+                                        'Excluir / Parar recorrência...',
+                                        style: TextStyle(
+                                          color: Colors.redAccent,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -1659,8 +1828,11 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
       key: const Key('finance_accounts_cards_listview'),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 92),
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
           children: [
             const Text(
               'Contas Bancárias & PIX',
@@ -1668,6 +1840,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
             ),
             Wrap(
               spacing: 8,
+              runSpacing: 6,
               children: [
                 OutlinedButton.icon(
                   icon: const Icon(Icons.upload_file_outlined, size: 17),
@@ -1993,10 +2166,8 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                           ledger,
                           selectedBill,
                           maxItems: 6,
-                          onSeeAll: () {
-                            setState(() => _txTypeFilter = 'card');
-                            _tabCtrl.animateTo(2);
-                          },
+                          onSeeAll: () =>
+                              _openCardStatementViewer(ledger, card),
                         ),
                       ],
                       const SizedBox(height: 10),
@@ -2004,6 +2175,16 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                         spacing: 8,
                         runSpacing: 6,
                         children: [
+                          OutlinedButton.icon(
+                            key: Key('btn_view_card_txs_${card.id}'),
+                            icon: const Icon(
+                              Icons.receipt_long_outlined,
+                              size: 17,
+                            ),
+                            label: const Text('Ver Lançamentos'),
+                            onPressed: () =>
+                                _openCardStatementViewer(ledger, card),
+                          ),
                           FilledButton.tonalIcon(
                             key: Key('btn_launch_on_card_${card.id}'),
                             icon: const Icon(Icons.add_card_outlined, size: 17),
@@ -2014,15 +2195,19 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                               initialCreditCardId: card.id,
                             ),
                           ),
-                          if (st.currentCycleCents > 0 &&
-                              ledger.accounts.isNotEmpty)
+                          if (ledger.accounts.isNotEmpty)
                             OutlinedButton.icon(
+                              key: Key('btn_pay_card_partial_${card.id}'),
                               icon: const Icon(
-                                Icons.check_circle_outline,
+                                Icons.payments_outlined,
                                 size: 17,
                               ),
                               label: Text(
-                                'Pagar Fatura (${FinanceFormatters.brl(st.currentCycleCents, masked: _maskValues)})',
+                                (selectedBill?.pendingCents ?? 0) > 0
+                                    ? 'Pagar / Abater (${FinanceFormatters.brl(selectedBill!.pendingCents, masked: _maskValues)})'
+                                    : (st.totalOpenCents > 0
+                                          ? 'Abater Limite'
+                                          : 'Adiantar Fatura'),
                               ),
                               onPressed: () => _payCreditCardFlow(ledger, card),
                             ),
@@ -2462,6 +2647,42 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
               ),
             ),
             actions: [
+              if (existing != null)
+                TextButton(
+                  key: const Key('btn_delete_finance_card'),
+                  onPressed: () async {
+                    final confirm = await showDialog<bool>(
+                      context: dCtx,
+                      builder: (cCtx) => AlertDialog(
+                        title: const Text('Excluir Cartão'),
+                        content: Text(
+                          'Remover "${existing.name}" da lista de cartões? Os lançamentos históricos permanecerão salvos.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(cCtx, false),
+                            child: const Text('Cancelar'),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.redAccent,
+                            ),
+                            onPressed: () => Navigator.pop(cCtx, true),
+                            child: const Text('Excluir'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirm == true && dCtx.mounted) {
+                      await _repo.deleteCreditCard(existing.id);
+                      if (dCtx.mounted) Navigator.pop(dCtx);
+                    }
+                  },
+                  child: const Text(
+                    'Excluir',
+                    style: TextStyle(color: Colors.redAccent),
+                  ),
+                ),
               TextButton(
                 onPressed: () => Navigator.pop(dCtx),
                 child: const Text('Cancelar'),
@@ -2504,46 +2725,76 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     FinanceLedger ledger,
     FinanceCreditCard card,
   ) async {
-    var accId = card.linkedAccountId ?? ledger.accounts.first.id;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dCtx) => StatefulBuilder(
-        builder: (dCtx, setDState) => AlertDialog(
-          title: Text('Pagar Fatura — ${card.name}'),
-          content: DropdownButtonFormField<String>(
-            initialValue: accId,
-            decoration: const InputDecoration(
-              labelText: 'Debitar da Conta',
-              border: OutlineInputBorder(),
-            ),
-            items: [
-              for (final a in ledger.accounts)
-                DropdownMenuItem(value: a.id, child: Text(a.name)),
-            ],
-            onChanged: (v) {
-              if (v != null) setDState(() => accId = v);
-            },
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dCtx, false),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dCtx, true),
-              child: const Text('Confirmar Pagamento'),
-            ),
-          ],
-        ),
-      ),
+    await showFinanceCardPaymentDialog(
+      context,
+      ledger: ledger,
+      card: card,
+      repo: _repo,
+      invoiceYear: _selectedYear,
+      invoiceMonth: _selectedMonth,
+      maskValues: _maskValues,
     );
-    if (ok == true) {
-      await _repo.payCreditCardCycle(
-        cardId: card.id,
-        paymentAccountId: accId,
-        referenceDate: DateTime.now(),
+  }
+
+  Future<void> _openCardStatementViewer(
+    FinanceLedger ledger,
+    FinanceCreditCard card,
+  ) async {
+    await showFinanceCardStatementDialog(
+      context,
+      initialLedger: ledger,
+      card: card,
+      repo: _repo,
+      selectedYear: _selectedYear,
+      selectedMonth: _selectedMonth,
+      maskValues: _maskValues,
+      onAddCharge: () => _openTransactionDialog(
+        ledger,
+        initialUseCard: true,
+        initialCreditCardId: card.id,
+      ),
+      onEditTx: (curLedger, tx) =>
+          _openTransactionDialog(curLedger, existing: tx),
+      onDeleteTx: _deleteWithSeriesPrompt,
+    );
+  }
+
+  Future<void> _deleteWithSeriesPrompt(FinanceTransaction tx) async {
+    if (tx.isPartOfSeries) {
+      final scope = await showFinanceSeriesScopeDialog(
+        context,
+        title: 'Excluir lançamento da série',
+        subtitle:
+            'Escolha quais lançamentos de "${tx.description}" deseja remover:',
+        sample: tx,
+        isDelete: true,
       );
+      if (scope != null) {
+        await _repo.deleteSeriesTransactions(anchorTx: tx, scope: scope);
+      }
+      return;
     }
+    await _repo.deleteTransaction(tx.id);
+  }
+
+  Future<void> _toggleStatusWithSeriesPrompt(FinanceTransaction tx) async {
+    if (tx.isPartOfSeries) {
+      final targetLabel = tx.status == FinanceTransactionStatus.paid
+          ? 'Reabrir como Pendente'
+          : 'Efetivar / Pagar';
+      final scope = await showFinanceSeriesScopeDialog(
+        context,
+        title: targetLabel,
+        subtitle:
+            'Aplicar alteração de situação em "${tx.description}" apenas neste mês ou na série (${tx.recurrence.label})?',
+        sample: tx,
+      );
+      if (scope != null) {
+        await _repo.toggleTransactionPaidStatus(tx, scope: scope);
+      }
+      return;
+    }
+    await _repo.toggleTransactionPaidStatus(tx);
   }
 
   Future<void> _openPiggyDialog(
@@ -2641,6 +2892,42 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
               ),
             ),
             actions: [
+              if (existing != null)
+                TextButton(
+                  key: const Key('btn_delete_finance_piggy'),
+                  onPressed: () async {
+                    final confirm = await showDialog<bool>(
+                      context: dCtx,
+                      builder: (cCtx) => AlertDialog(
+                        title: const Text('Excluir Cofrinho / Meta'),
+                        content: Text(
+                          'Remover "${existing.name}"? O histórico anterior permanece intacto.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(cCtx, false),
+                            child: const Text('Cancelar'),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.redAccent,
+                            ),
+                            onPressed: () => Navigator.pop(cCtx, true),
+                            child: const Text('Excluir'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirm == true && dCtx.mounted) {
+                      await _repo.deletePiggyBank(existing.id);
+                      if (dCtx.mounted) Navigator.pop(dCtx);
+                    }
+                  },
+                  child: const Text(
+                    'Excluir',
+                    style: TextStyle(color: Colors.redAccent),
+                  ),
+                ),
               TextButton(
                 onPressed: () => Navigator.pop(dCtx),
                 child: const Text('Cancelar'),
@@ -2763,7 +3050,11 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     var accountId = existing?.accountId ?? ledger.accounts.firstOrNull?.id;
     var destAccountId = existing?.destinationAccountId;
     var installments = 1;
-    var autoExecute = existing?.autoExecuteOnDueDate ?? false;
+    var amountIsPerInstallment = false;
+    var isContinuousRecurrence = true;
+    var autoExecute =
+        existing?.autoExecuteOnDueDate ??
+        (recurrence != FinanceRecurrence.none);
     final pickedDate = existing?.parsedDate ?? defaultDateForSelectedMonth;
     var selectedDate = pickedDate;
     String? cardError;
@@ -2784,6 +3075,8 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
           existing?.counterparty ?? '',
           existing?.tags.join(', ') ?? '',
           existing?.notes ?? '',
+          '1',
+          '12',
         ],
         builder: (dCtx, ctrls) => StatefulBuilder(
           builder: (dCtx, setDState) => AlertDialog(
@@ -3055,15 +3348,47 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                     isDense: true,
                                   ),
                                   items: [
-                                    for (var p = 1; p <= 12; p++)
+                                    for (final p in const [
+                                      1,
+                                      2,
+                                      3,
+                                      4,
+                                      5,
+                                      6,
+                                      7,
+                                      8,
+                                      9,
+                                      10,
+                                      11,
+                                      12,
+                                      15,
+                                      18,
+                                      24,
+                                      36,
+                                      48,
+                                    ])
                                       DropdownMenuItem(
                                         value: p,
-                                        child: Text('${p}x'),
+                                        child: Text(
+                                          p == 1 ? 'À vista (1x)' : '${p}x',
+                                        ),
                                       ),
+                                    const DropdownMenuItem(
+                                      value: -1,
+                                      child: Text('Outro nº...'),
+                                    ),
                                   ],
                                   onChanged: (v) {
                                     if (v != null) {
-                                      setDState(() => installments = v);
+                                      setDState(() {
+                                        installments = v;
+                                        if (v == -1 && ctrls[5].text == '1') {
+                                          ctrls[5].text = '10';
+                                        }
+                                        if (v != 1) {
+                                          recurrence = FinanceRecurrence.none;
+                                        }
+                                      });
                                     }
                                   },
                                 ),
@@ -3071,6 +3396,57 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             ],
                           ],
                         ),
+                        if (existing == null && installments != 1) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              if (installments == -1) ...[
+                                SizedBox(
+                                  width: 115,
+                                  child: TextField(
+                                    key: const Key(
+                                      'field_tx_custom_installments',
+                                    ),
+                                    controller: ctrls[5],
+                                    keyboardType: TextInputType.number,
+                                    onChanged: (_) => setDState(() {}),
+                                    decoration: const InputDecoration(
+                                      labelText: 'Qtd. (x)',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
+                              Expanded(
+                                child: SegmentedButton<bool>(
+                                  key: const Key('seg_tx_installment_mode'),
+                                  segments: const [
+                                    ButtonSegment(
+                                      value: false,
+                                      label: Text(
+                                        'Valor Total',
+                                        style: TextStyle(fontSize: 11.5),
+                                      ),
+                                    ),
+                                    ButtonSegment(
+                                      value: true,
+                                      label: Text(
+                                        'Valor da Parcela',
+                                        style: TextStyle(fontSize: 11.5),
+                                      ),
+                                    ),
+                                  ],
+                                  selected: {amountIsPerInstallment},
+                                  onSelectionChanged: (s) => setDState(
+                                    () => amountIsPerInstallment = s.first,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                         const SizedBox(height: 6),
                         Builder(
                           builder: (_) {
@@ -3085,6 +3461,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             );
                             final dueIso =
                                 '${dueDt.year}-${dueDt.month.toString().padLeft(2, '0')}-${dueDt.day.toString().padLeft(2, '0')}';
+                            final effInst = installments == -1
+                                ? (int.tryParse(ctrls[5].text.trim()) ?? 1)
+                                      .clamp(1, 99)
+                                : installments;
                             return Container(
                               width: double.infinity,
                               padding: const EdgeInsets.symmetric(
@@ -3103,11 +3483,20 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                               child: ValueListenableBuilder<TextEditingValue>(
                                 valueListenable: ctrls[1],
                                 builder: (_, amtVal, _) {
-                                  final totalCents =
-                                      FinanceFormatters.parseCents(amtVal.text);
+                                  final rawCents = FinanceFormatters.parseCents(
+                                    amtVal.text,
+                                  );
+                                  final occupiedCents = amountIsPerInstallment
+                                      ? (rawCents * effInst)
+                                      : rawCents;
+                                  final perParcel = amountIsPerInstallment
+                                      ? rawCents
+                                      : (effInst > 0
+                                            ? rawCents ~/ effInst
+                                            : rawCents);
                                   final parcelHint =
-                                      installments > 1 && totalCents > 0
-                                      ? ' · ${installments}x de ${FinanceFormatters.brl(totalCents ~/ installments)}'
+                                      effInst > 1 && occupiedCents > 0
+                                      ? ' · Ocupa ${FinanceFormatters.brl(occupiedCents)} do limite (${effInst}x de ${FinanceFormatters.brl(perParcel)})'
                                       : '';
                                   return Text(
                                     'Entra na fatura de ${FinanceFormatters.monthYearLabel(dueDt.year, dueDt.month)} (vence ${FinanceFormatters.formatShortDate(dueIso)} · fecha dia ${selCard.closingDay})$parcelHint',
@@ -3250,7 +3639,19 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                   ),
                               ],
                               onChanged: (v) {
-                                if (v != null) setDState(() => recurrence = v);
+                                if (v != null) {
+                                  setDState(() {
+                                    final wasNone =
+                                        recurrence == FinanceRecurrence.none;
+                                    recurrence = v;
+                                    if (existing == null &&
+                                        wasNone &&
+                                        v != FinanceRecurrence.none) {
+                                      // Por padrão recorrências já entram no automático
+                                      autoExecute = true;
+                                    }
+                                  });
+                                }
                               },
                             ),
                           ),
@@ -3267,6 +3668,60 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                           ),
                         ],
                       ),
+                      if (existing == null &&
+                          recurrence != FinanceRecurrence.none) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              flex: 2,
+                              child: DropdownButtonFormField<bool>(
+                                key: const Key('dropdown_tx_recurrence_mode'),
+                                isExpanded: true,
+                                initialValue: isContinuousRecurrence,
+                                decoration: const InputDecoration(
+                                  labelText: 'Duração da recorrência',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: true,
+                                    child: Text('Contínuo (todos os meses)'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: false,
+                                    child: Text(
+                                      'Definir quantidade de meses/vezes',
+                                    ),
+                                  ),
+                                ],
+                                onChanged: (v) {
+                                  if (v != null) {
+                                    setDState(() => isContinuousRecurrence = v);
+                                  }
+                                },
+                              ),
+                            ),
+                            if (!isContinuousRecurrence) ...[
+                              const SizedBox(width: 8),
+                              SizedBox(
+                                width: 110,
+                                child: TextField(
+                                  key: const Key('field_tx_recurrence_count'),
+                                  controller: ctrls[6],
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Repetições',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       if ((!useCard && accountId != null) ||
                           (useCard && recurrence != FinanceRecurrence.none))
@@ -3403,12 +3858,49 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                     installmentTotal: existing?.installmentTotal,
                     installmentGroupId: existing?.installmentGroupId,
                     autoExecuteOnDueDate: autoExecute,
+                    isCreditCardPayment: existing?.isCreditCardPayment ?? false,
+                    invoiceYear: existing?.invoiceYear,
+                    invoiceMonth: existing?.invoiceMonth,
+                    recurrenceEndIso: existing?.recurrenceEndIso,
+                    skippedYearMonths: existing?.skippedYearMonths ?? const [],
                     receipts: receipts,
                   );
-                  if (existing == null && useCard && installments > 1) {
+                  final effectiveInstallments = installments == -1
+                      ? (int.tryParse(ctrls[5].text.trim()) ?? 1).clamp(1, 99)
+                      : installments;
+                  if (existing == null &&
+                      useCard &&
+                      effectiveInstallments > 1) {
                     await _repo.recordInstallments(
                       baseTx: tx,
-                      totalInstallments: installments,
+                      totalInstallments: effectiveInstallments,
+                      amountIsPerInstallment: amountIsPerInstallment,
+                    );
+                  } else if (existing == null &&
+                      recurrence != FinanceRecurrence.none) {
+                    final repeatCount = isContinuousRecurrence
+                        ? 13
+                        : (int.tryParse(ctrls[6].text.trim()) ?? 12).clamp(
+                            1,
+                            60,
+                          );
+                    await _repo.recordRecurringSeries(
+                      baseTx: tx,
+                      occurrences: repeatCount,
+                      continuous: isContinuousRecurrence,
+                    );
+                  } else if (existing != null && existing.isPartOfSeries) {
+                    final scope = await showFinanceSeriesScopeDialog(
+                      dCtx,
+                      title: 'Aplicar alterações da recorrência/parcela',
+                      subtitle: 'Deseja aplicar esta edição apenas neste mês, para frente (futuros), para trás (passados) ou em toda a série?',
+                      sample: existing,
+                    );
+                    if (scope == null) return;
+                    await _repo.updateSeriesTransactions(
+                      anchorOld: existing,
+                      editedTemplate: tx,
+                      scope: scope,
                     );
                   } else {
                     await _repo.recordTransaction(tx);

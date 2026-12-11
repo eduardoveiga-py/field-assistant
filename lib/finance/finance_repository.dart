@@ -115,64 +115,124 @@ class FinanceRepository {
     );
   }
 
-  /// Liquida todas as compras pendentes do ciclo atual do cartão,
-  /// debitando da conta bancária informada com total transparência.
-  Future<FinanceLedger> payCreditCardCycle({
+  /// Paga total ou parcialmente uma fatura do cartão (ou adianta valor para liberar limite),
+  /// debitando da conta bancária informada com total transparência contábil.
+  Future<FinanceLedger> payCreditCardAmount({
     required String cardId,
     required String paymentAccountId,
     required DateTime referenceDate,
+    int? invoiceYear,
+    int? invoiceMonth,
+    int? partialAmountCents,
   }) async {
     final ledger = await loadLedger();
     final card = ledger.creditCards.where((c) => c.id == cardId).firstOrNull;
     if (card == null) return ledger;
 
     final summary = ledger.cardStatement(card, referenceDate);
-    if (summary.currentCycleCents <= 0) return ledger;
+    final targetYear = invoiceYear ?? summary.nextDueDate.year;
+    final targetMonth = invoiceMonth ?? summary.nextDueDate.month;
 
-    final updatedTx = <FinanceTransaction>[];
-    for (final t in ledger.transactions) {
-      if (t.creditCardId == card.id &&
-          t.type == FinanceTransactionType.expense &&
-          t.status == FinanceTransactionStatus.pending) {
-        final dt = t.parsedDate;
-        if (dt != null) {
-          final due = FinanceLedger.cardDueDateForPurchase(card, dt);
-          if (!due.isAfter(summary.nextDueDate)) {
-            updatedTx.add(t.copyWith(status: FinanceTransactionStatus.paid));
-            continue;
-          }
-        }
+    var cyclePendingTotal = 0;
+    final matchingIndices = <int>[];
+    for (var i = 0; i < ledger.transactions.length; i++) {
+      final t = ledger.transactions[i];
+      if (t.creditCardId != card.id ||
+          t.isCreditCardPayment ||
+          t.type != FinanceTransactionType.expense ||
+          t.status != FinanceTransactionStatus.pending) {
+        continue;
       }
-      updatedTx.add(t);
+      final dt = t.parsedDate;
+      if (dt == null) continue;
+      final due = FinanceLedger.cardDueDateForPurchase(card, dt);
+      final matchesTarget = (invoiceYear != null && invoiceMonth != null)
+          ? (due.year == targetYear && due.month == targetMonth)
+          : !due.isAfter(summary.nextDueDate);
+      if (matchesTarget) {
+        matchingIndices.add(i);
+        cyclePendingTotal += t.amountCents;
+      }
+    }
+
+    var partialAlreadyPaid = 0;
+    for (final t in ledger.transactions) {
+      if (t.creditCardId != card.id ||
+          !t.isCreditCardPayment ||
+          t.status != FinanceTransactionStatus.paid) {
+        continue;
+      }
+      final dt = t.parsedDate;
+      final py = t.invoiceYear ?? dt?.year;
+      final pm = t.invoiceMonth ?? dt?.month;
+      if (py == targetYear && pm == targetMonth) {
+        partialAlreadyPaid += t.amountCents;
+      }
+    }
+
+    final remainingOpen = (cyclePendingTotal - partialAlreadyPaid).clamp(
+      0,
+      1 << 62,
+    );
+    final payCents = partialAmountCents ?? remainingOpen;
+    if (payCents <= 0) return ledger;
+
+    final updatedTx = List<FinanceTransaction>.from(ledger.transactions);
+    final isFullSettle = payCents >= remainingOpen && remainingOpen > 0;
+    if (isFullSettle) {
+      for (final idx in matchingIndices) {
+        updatedTx[idx] = updatedTx[idx].copyWith(
+          status: FinanceTransactionStatus.paid,
+        );
+      }
     }
 
     final payIso =
         '${referenceDate.year}-${referenceDate.month.toString().padLeft(2, '0')}-${referenceDate.day.toString().padLeft(2, '0')}';
+    final ymLabel = FinanceFormatters.monthYearShort(targetYear, targetMonth);
     updatedTx.insert(
       0,
       FinanceTransaction(
         id: _uuid.v4(),
         type: FinanceTransactionType.expense,
-        amountCents: summary.currentCycleCents,
-        description: 'Pagamento Fatura ${card.name}',
+        amountCents: payCents,
+        description: isFullSettle
+            ? 'Pagamento Fatura ${card.name} ($ymLabel)'
+            : 'Abatimento Parcial Fatura ${card.name} ($ymLabel)',
         category: 'Cartão de Crédito',
         counterparty: card.issuer.isNotEmpty ? card.issuer : card.name,
         accountId: paymentAccountId,
+        creditCardId: card.id,
         dateIso: payIso,
         status: FinanceTransactionStatus.paid,
+        isCreditCardPayment: true,
+        invoiceYear: targetYear,
+        invoiceMonth: targetMonth,
       ),
     );
 
     final updatedAccounts = _applyBalanceDelta(
       ledger.accounts,
       accountId: paymentAccountId,
-      deltaCents: -summary.currentCycleCents,
+      deltaCents: -payCents,
     );
 
     return saveLedger(
       ledger.copyWith(accounts: updatedAccounts, transactions: updatedTx),
     );
   }
+
+  /// Liquida todas as compras pendentes do ciclo atual do cartão,
+  /// debitando da conta bancária informada com total transparência.
+  Future<FinanceLedger> payCreditCardCycle({
+    required String cardId,
+    required String paymentAccountId,
+    required DateTime referenceDate,
+  }) => payCreditCardAmount(
+    cardId: cardId,
+    paymentAccountId: paymentAccountId,
+    referenceDate: referenceDate,
+  );
 
   // ===========================================================================
   // COFRINHOS & METAS
@@ -282,10 +342,11 @@ class FinanceRepository {
     );
   }
 
-  /// Cria compra parcelada no cartão de crédito ou parcelamento futuro (ex: 1/6 .. 6/6).
+  /// Cria compra parcelada no cartão de crédito ou parcelamento futuro (ex: 1/12 .. 12/12).
   Future<FinanceLedger> recordInstallments({
     required FinanceTransaction baseTx,
     required int totalInstallments,
+    bool amountIsPerInstallment = false,
   }) async {
     if (totalInstallments <= 1) {
       return recordTransaction(baseTx);
@@ -294,8 +355,12 @@ class FinanceRepository {
     final txs = List<FinanceTransaction>.from(ledger.transactions);
     final startDate = baseTx.parsedDate ?? DateTime.now();
     final groupId = _uuid.v4();
-    final perPartCents = baseTx.amountCents ~/ totalInstallments;
-    final remainder = baseTx.amountCents - (perPartCents * totalInstallments);
+    final perPartCents = amountIsPerInstallment
+        ? baseTx.amountCents
+        : (baseTx.amountCents ~/ totalInstallments);
+    final remainder = amountIsPerInstallment
+        ? 0
+        : (baseTx.amountCents - (perPartCents * totalInstallments));
 
     for (var i = 0; i < totalInstallments; i++) {
       final targetMonth = DateTime(startDate.year, startDate.month + i, 1);
@@ -325,6 +390,329 @@ class FinanceRepository {
     return saveLedger(ledger.copyWith(transactions: txs));
   }
 
+  /// Cria uma série recorrente concreta (semanal, mensal ou anual) garantindo que o mês
+  /// inicial e todos os seguintes apareçam com o mesmo `recurrenceGroupId` e suporte a
+  /// edição/exclusão por escopo (este, para frente, para trás ou toda a série).
+  Future<FinanceLedger> recordRecurringSeries({
+    required FinanceTransaction baseTx,
+    int occurrences = 13,
+    bool continuous = true,
+    DateTime? referenceNow,
+  }) async {
+    if (baseTx.recurrence == FinanceRecurrence.none) {
+      return recordTransaction(baseTx);
+    }
+    final ledger = await loadLedger();
+    final now = referenceNow ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final startDate = baseTx.parsedDate ?? today;
+    final groupId = (baseTx.recurrenceGroupId?.isNotEmpty ?? false)
+        ? baseTx.recurrenceGroupId!
+        : _uuid.v4();
+    final count = occurrences.clamp(1, 60);
+
+    final dates = <DateTime>[];
+    for (var i = 0; i < count; i++) {
+      if (baseTx.recurrence == FinanceRecurrence.monthly) {
+        final ym = DateTime(startDate.year, startDate.month + i, 1);
+        final maxDay = DateTime(ym.year, ym.month + 1, 0).day;
+        dates.add(DateTime(ym.year, ym.month, startDate.day.clamp(1, maxDay)));
+      } else if (baseTx.recurrence == FinanceRecurrence.yearly) {
+        final y = startDate.year + i;
+        final maxDay = DateTime(y, startDate.month + 1, 0).day;
+        dates.add(DateTime(y, startDate.month, startDate.day.clamp(1, maxDay)));
+      } else {
+        dates.add(
+          DateTime(
+            startDate.year,
+            startDate.month,
+            startDate.day,
+          ).add(Duration(days: 7 * i)),
+        );
+      }
+    }
+
+    String isoOf(DateTime d) =>
+        '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final endIso = continuous ? null : isoOf(dates.last);
+
+    var accounts = ledger.accounts;
+    final txs = List<FinanceTransaction>.from(ledger.transactions);
+    for (var i = 0; i < dates.length; i++) {
+      final dt = dates[i];
+      final isFuture = dt.isAfter(today);
+      final effectiveStatus = baseTx.creditCardId != null
+          ? FinanceTransactionStatus.pending
+          : (!isFuture &&
+                    (baseTx.autoExecuteOnDueDate ||
+                        i == 0 &&
+                            baseTx.status == FinanceTransactionStatus.paid)
+                ? FinanceTransactionStatus.paid
+                : (isFuture
+                      ? FinanceTransactionStatus.pending
+                      : baseTx.status));
+      final item = baseTx.copyWith(
+        id: (i == 0 && baseTx.id.isNotEmpty) ? baseTx.id : _uuid.v4(),
+        dateIso: isoOf(dt),
+        status: effectiveStatus,
+        recurrenceGroupId: groupId,
+        recurrenceEndIso: endIso,
+        clearRecurrenceEndIso: continuous,
+      );
+      txs.insert(0, item);
+      accounts = _applyTransactionEffect(accounts, item, reverse: false);
+    }
+
+    txs.sort((a, b) => b.dateIso.compareTo(a.dateIso));
+    return saveLedger(ledger.copyWith(accounts: accounts, transactions: txs));
+  }
+
+  List<int> _findSeriesTargetIndices(
+    FinanceLedger ledger,
+    FinanceTransaction anchorTx,
+    FinanceSeriesScope scope,
+  ) {
+    if (scope == FinanceSeriesScope.onlyThis) {
+      final idx = ledger.transactions.indexWhere((t) => t.id == anchorTx.id);
+      return idx >= 0 ? [idx] : const [];
+    }
+
+    bool sameSeries(FinanceTransaction t) {
+      if (t.id == anchorTx.id) return true;
+      if (anchorTx.recurrenceGroupId != null &&
+          anchorTx.recurrenceGroupId!.isNotEmpty &&
+          t.recurrenceGroupId == anchorTx.recurrenceGroupId) {
+        return true;
+      }
+      if (anchorTx.installmentGroupId != null &&
+          anchorTx.installmentGroupId!.isNotEmpty &&
+          t.installmentGroupId == anchorTx.installmentGroupId) {
+        return true;
+      }
+      // Fallback seguro para séries antigas sem groupId
+      if ((anchorTx.recurrenceGroupId?.isEmpty ?? true) &&
+          (anchorTx.installmentGroupId?.isEmpty ?? true) &&
+          anchorTx.recurrence != FinanceRecurrence.none) {
+        return t.recurrence == anchorTx.recurrence &&
+            t.type == anchorTx.type &&
+            t.description.trim().toLowerCase() ==
+                anchorTx.description.trim().toLowerCase() &&
+            ledger.resolveCategoryMeta(t.category).name ==
+                ledger.resolveCategoryMeta(anchorTx.category).name;
+      }
+      return false;
+    }
+
+    final indices = <int>[];
+    for (var i = 0; i < ledger.transactions.length; i++) {
+      final t = ledger.transactions[i];
+      if (!sameSeries(t)) continue;
+      if (scope == FinanceSeriesScope.allInSeries) {
+        indices.add(i);
+      } else if (scope == FinanceSeriesScope.thisAndFuture) {
+        final cmp = t.dateIso.compareTo(anchorTx.dateIso);
+        if (cmp > 0 || t.id == anchorTx.id || (cmp == 0 && sameSeries(t))) {
+          indices.add(i);
+        }
+      } else if (scope == FinanceSeriesScope.thisAndPast) {
+        final cmp = t.dateIso.compareTo(anchorTx.dateIso);
+        if (cmp < 0 || t.id == anchorTx.id || (cmp == 0 && sameSeries(t))) {
+          indices.add(i);
+        }
+      }
+    }
+    return indices;
+  }
+
+  /// Atualiza um lançamento isolado ou recorrente/parcelado conforme escopo escolhido
+  /// (`onlyThis`, `thisAndFuture`, `thisAndPast`, `allInSeries`) preservando datas e saldos.
+  Future<FinanceLedger> updateSeriesTransactions({
+    required FinanceTransaction anchorOld,
+    required FinanceTransaction editedTemplate,
+    required FinanceSeriesScope scope,
+    bool updateDateForSingleOnly = true,
+    bool? applyStatusToSeries,
+  }) async {
+    if (scope == FinanceSeriesScope.onlyThis) {
+      return recordTransaction(editedTemplate);
+    }
+    final ledger = await loadLedger();
+    final targetIndices = _findSeriesTargetIndices(
+      ledger,
+      anchorOld,
+      scope,
+    ).toSet();
+    if (targetIndices.isEmpty) {
+      return recordTransaction(editedTemplate);
+    }
+
+    var accounts = ledger.accounts;
+    final txs = List<FinanceTransaction>.from(ledger.transactions);
+    final shouldApplyStatus =
+        applyStatusToSeries ?? (editedTemplate.status != anchorOld.status);
+
+    for (final idx in targetIndices) {
+      final old = txs[idx];
+      accounts = _applyTransactionEffect(accounts, old, reverse: true);
+
+      final isAnchor = old.id == anchorOld.id;
+      final targetStatus = shouldApplyStatus
+          ? editedTemplate.status
+          : old.status;
+
+      final next = old.copyWith(
+        type: editedTemplate.type,
+        amountCents: editedTemplate.amountCents,
+        description: editedTemplate.description,
+        category: editedTemplate.category,
+        counterparty: editedTemplate.counterparty,
+        accountId: editedTemplate.accountId,
+        destinationAccountId: editedTemplate.destinationAccountId,
+        creditCardId: editedTemplate.creditCardId,
+        dateIso: isAnchor && !updateDateForSingleOnly
+            ? editedTemplate.dateIso
+            : old.dateIso,
+        status: targetStatus,
+        recurrence: editedTemplate.recurrence,
+        tags: editedTemplate.tags,
+        notes: editedTemplate.notes,
+        paymentMethod: editedTemplate.paymentMethod,
+        autoExecuteOnDueDate: editedTemplate.autoExecuteOnDueDate,
+        receipts: isAnchor ? editedTemplate.receipts : old.receipts,
+      );
+      txs[idx] = next;
+      accounts = _applyTransactionEffect(accounts, next, reverse: false);
+    }
+
+    txs.sort((a, b) => b.dateIso.compareTo(a.dateIso));
+    return saveLedger(ledger.copyWith(accounts: accounts, transactions: txs));
+  }
+
+  /// Exclui um lançamento ou toda a série/parcelamento (para frente, para trás ou tudo),
+  /// estornando impactos em conta bancária e impedindo que meses apagados voltem como projeção.
+  Future<FinanceLedger> deleteSeriesTransactions({
+    required FinanceTransaction anchorTx,
+    required FinanceSeriesScope scope,
+  }) async {
+    final ledger = await loadLedger();
+    final targetIndices = _findSeriesTargetIndices(
+      ledger,
+      anchorTx,
+      scope,
+    ).toSet();
+    if (targetIndices.isEmpty) return ledger;
+
+    var accounts = ledger.accounts;
+    final remaining = <FinanceTransaction>[];
+    final targetYm = anchorTx.dateIso.length >= 7
+        ? anchorTx.dateIso.substring(0, 7)
+        : '';
+    final anchorDt = anchorTx.parsedDate;
+    String? dayBeforeIso;
+    if (anchorDt != null) {
+      final prev = anchorDt.subtract(const Duration(days: 1));
+      dayBeforeIso =
+          '${prev.year}-${prev.month.toString().padLeft(2, '0')}-${prev.day.toString().padLeft(2, '0')}';
+    }
+
+    for (var i = 0; i < ledger.transactions.length; i++) {
+      final t = ledger.transactions[i];
+      if (targetIndices.contains(i)) {
+        for (final rec in t.receipts) {
+          await FinanceAttachmentStore.deleteLocal(rec.localPath);
+        }
+        accounts = _applyTransactionEffect(accounts, t, reverse: true);
+      } else {
+        var kept = t;
+        final isSameGroup =
+            (anchorTx.recurrenceGroupId != null &&
+            anchorTx.recurrenceGroupId!.isNotEmpty &&
+            t.recurrenceGroupId == anchorTx.recurrenceGroupId);
+        if (isSameGroup) {
+          if (scope == FinanceSeriesScope.thisAndFuture &&
+              dayBeforeIso != null &&
+              t.dateIso.compareTo(anchorTx.dateIso) < 0) {
+            kept = kept.copyWith(recurrenceEndIso: dayBeforeIso);
+          } else if (scope == FinanceSeriesScope.onlyThis &&
+              targetYm.isNotEmpty &&
+              !t.skippedYearMonths.contains(targetYm)) {
+            kept = kept.copyWith(
+              skippedYearMonths: [...t.skippedYearMonths, targetYm],
+            );
+          }
+        }
+        remaining.add(kept);
+      }
+    }
+
+    return saveLedger(
+      ledger.copyWith(accounts: accounts, transactions: remaining),
+    );
+  }
+
+  /// Pula/encerra ou apaga uma ocorrência virtual ainda não materializada ([FinanceProjectedEntry]).
+  Future<FinanceLedger> deleteOrSkipProjectedEntry({
+    required FinanceProjectedEntry entry,
+    required FinanceSeriesScope scope,
+  }) async {
+    final anchor = entry.sourceTx;
+    if (scope == FinanceSeriesScope.allInSeries ||
+        scope == FinanceSeriesScope.thisAndPast) {
+      return deleteSeriesTransactions(anchorTx: anchor, scope: scope);
+    }
+
+    final ledger = await loadLedger();
+    final gid = anchor.recurrenceGroupId;
+    final targetYm = entry.effectiveDateIso.length >= 7
+        ? entry.effectiveDateIso.substring(0, 7)
+        : '';
+    final effDt = DateTime.tryParse(entry.effectiveDateIso);
+    final dayBefore = effDt?.subtract(const Duration(days: 1));
+    final dayBeforeIso = dayBefore == null
+        ? null
+        : '${dayBefore.year}-${dayBefore.month.toString().padLeft(2, '0')}-${dayBefore.day.toString().padLeft(2, '0')}';
+
+    final updated = <FinanceTransaction>[];
+    for (final t in ledger.transactions) {
+      final matches =
+          t.id == anchor.id ||
+          (gid != null && gid.isNotEmpty && t.recurrenceGroupId == gid);
+      if (matches) {
+        if (scope == FinanceSeriesScope.thisAndFuture && dayBeforeIso != null) {
+          updated.add(t.copyWith(recurrenceEndIso: dayBeforeIso));
+          continue;
+        } else if (scope == FinanceSeriesScope.onlyThis &&
+            targetYm.isNotEmpty &&
+            !t.skippedYearMonths.contains(targetYm)) {
+          updated.add(
+            t.copyWith(skippedYearMonths: [...t.skippedYearMonths, targetYm]),
+          );
+          continue;
+        }
+      }
+      updated.add(t);
+    }
+    return saveLedger(ledger.copyWith(transactions: updated));
+  }
+
+  Future<FinanceLedger> toggleTransactionPaidStatus(
+    FinanceTransaction tx, {
+    FinanceTransactionStatus? nextStatus,
+    FinanceSeriesScope scope = FinanceSeriesScope.onlyThis,
+  }) async {
+    final target =
+        nextStatus ??
+        (tx.status == FinanceTransactionStatus.paid
+            ? FinanceTransactionStatus.pending
+            : FinanceTransactionStatus.paid);
+    return updateSeriesTransactions(
+      anchorOld: tx,
+      editedTemplate: tx.copyWith(status: target),
+      scope: scope,
+      applyStatusToSeries: true,
+    );
+  }
+
   Future<FinanceLedger> markTransactionPaid(String txId) async {
     final ledger = await loadLedger();
     final idx = ledger.transactions.indexWhere((t) => t.id == txId);
@@ -340,19 +728,9 @@ class FinanceRepository {
     final ledger = await loadLedger();
     final idx = ledger.transactions.indexWhere((t) => t.id == txId);
     if (idx < 0) return ledger;
-    final old = ledger.transactions[idx];
-    for (final rec in old.receipts) {
-      await FinanceAttachmentStore.deleteLocal(rec.localPath);
-    }
-    final nextAccounts = _applyTransactionEffect(
-      ledger.accounts,
-      old,
-      reverse: true,
-    );
-    final nextTxs = List<FinanceTransaction>.from(ledger.transactions)
-      ..removeAt(idx);
-    return saveLedger(
-      ledger.copyWith(accounts: nextAccounts, transactions: nextTxs),
+    return deleteSeriesTransactions(
+      anchorTx: ledger.transactions[idx],
+      scope: FinanceSeriesScope.onlyThis,
     );
   }
 
@@ -510,8 +888,10 @@ class FinanceRepository {
     FinanceTransaction tx, {
     required bool reverse,
   }) {
-    // Transações pendentes ou no cartão de crédito não mexem no saldo bancário imediatamente
-    if (tx.status != FinanceTransactionStatus.paid || tx.creditCardId != null) {
+    // Transações pendentes ou compras no cartão não mexem no saldo bancário imediatamente,
+    // exceto pagamentos de fatura de cartão (isCreditCardPayment: true).
+    if (tx.status != FinanceTransactionStatus.paid ||
+        (tx.creditCardId != null && !tx.isCreditCardPayment)) {
       return accounts;
     }
     final factor = reverse ? -1 : 1;
@@ -672,17 +1052,29 @@ class FinanceRepository {
       if (dt != null) markCovered(t, dt);
     }
 
-    final templates = txs
-        .where(
-          (t) =>
-              t.autoExecuteOnDueDate &&
-              t.recurrence != FinanceRecurrence.none &&
-              t.type != FinanceTransactionType.transfer &&
-              ((t.creditCardId != null &&
-                      cardsById.containsKey(t.creditCardId)) ||
-                  (t.accountId != null && accountIds.contains(t.accountId))),
-        )
-        .toList();
+    final templates = <FinanceTransaction>[];
+    final seenTemplateGroup = <String>{};
+    final candidateTemplates =
+        txs
+            .where(
+              (t) =>
+                  t.autoExecuteOnDueDate &&
+                  t.recurrence != FinanceRecurrence.none &&
+                  t.type != FinanceTransactionType.transfer &&
+                  !t.isCreditCardPayment &&
+                  ((t.creditCardId != null &&
+                          cardsById.containsKey(t.creditCardId)) ||
+                      (t.accountId != null &&
+                          accountIds.contains(t.accountId))),
+            )
+            .toList()
+          ..sort((a, b) => b.dateIso.compareTo(a.dateIso));
+    for (final t in candidateTemplates) {
+      final gk = (t.recurrenceGroupId?.isNotEmpty ?? false)
+          ? t.recurrenceGroupId!
+          : t.id;
+      if (seenTemplateGroup.add(gk)) templates.add(t);
+    }
 
     for (final tpl in templates) {
       final origin = tpl.parsedDate;
@@ -691,6 +1083,10 @@ class FinanceRepository {
           ? tpl.recurrenceGroupId!
           : tpl.id;
       final sig = nameSigOf(tpl);
+      final endLimit =
+          (tpl.recurrenceEndIso != null && tpl.recurrenceEndIso!.isNotEmpty)
+          ? DateTime.tryParse(tpl.recurrenceEndIso!)
+          : null;
 
       void spawnOccurrence(DateTime effDate) {
         final isCard =
@@ -728,12 +1124,13 @@ class FinanceRepository {
             cursor.month,
             origin.day.clamp(1, maxDay),
           );
-          if (!eff.isAfter(today)) {
-            final ym = ymOf(eff);
-            if (!coveredGroupMonth.contains('$groupId|$ym') &&
-                !coveredNameMonth.contains('$sig|$ym')) {
-              spawnOccurrence(eff);
-            }
+          final ym = ymOf(eff);
+          if (!eff.isAfter(today) &&
+              (endLimit == null || !eff.isAfter(endLimit)) &&
+              !tpl.skippedYearMonths.contains(ym) &&
+              !coveredGroupMonth.contains('$groupId|$ym') &&
+              !coveredNameMonth.contains('$sig|$ym')) {
+            spawnOccurrence(eff);
           }
           cursor = DateTime(cursor.year, cursor.month + 1, 1);
         }
@@ -744,12 +1141,13 @@ class FinanceRepository {
         for (var y = startYear; y <= today.year; y++) {
           final maxDay = DateTime(y, origin.month + 1, 0).day;
           final eff = DateTime(y, origin.month, origin.day.clamp(1, maxDay));
-          if (!eff.isAfter(today)) {
-            final ym = ymOf(eff);
-            if (!coveredGroupMonth.contains('$groupId|$ym') &&
-                !coveredNameMonth.contains('$sig|$ym')) {
-              spawnOccurrence(eff);
-            }
+          final ym = ymOf(eff);
+          if (!eff.isAfter(today) &&
+              (endLimit == null || !eff.isAfter(endLimit)) &&
+              !tpl.skippedYearMonths.contains(ym) &&
+              !coveredGroupMonth.contains('$groupId|$ym') &&
+              !coveredNameMonth.contains('$sig|$ym')) {
+            spawnOccurrence(eff);
           }
         }
       } else if (tpl.recurrence == FinanceRecurrence.weekly) {
@@ -764,7 +1162,10 @@ class FinanceRepository {
         }
         while (!cursor.isAfter(today)) {
           final iso = isoOf(cursor);
-          if (!coveredGroupIso.contains('$groupId|$iso') &&
+          final ym = ymOf(cursor);
+          if ((endLimit == null || !cursor.isAfter(endLimit)) &&
+              !tpl.skippedYearMonths.contains(ym) &&
+              !coveredGroupIso.contains('$groupId|$iso') &&
               !coveredNameIso.contains('$sig|$iso')) {
             spawnOccurrence(cursor);
           }
@@ -781,46 +1182,67 @@ class FinanceRepository {
         continue;
       }
       final byDueIso = <String, List<int>>{};
+      final partialPaidByCycle = <(int, int), int>{};
       for (var i = 0; i < txs.length; i++) {
         final t = txs[i];
         if (t.creditCardId != card.id ||
-            t.type != FinanceTransactionType.expense ||
-            t.status != FinanceTransactionStatus.pending) {
+            t.type != FinanceTransactionType.expense) {
           continue;
         }
         final dt = t.parsedDate;
         if (dt == null) continue;
+        if (t.isCreditCardPayment &&
+            t.status == FinanceTransactionStatus.paid) {
+          final py = t.invoiceYear ?? dt.year;
+          final pm = t.invoiceMonth ?? dt.month;
+          partialPaidByCycle[(py, pm)] =
+              (partialPaidByCycle[(py, pm)] ?? 0) + t.amountCents;
+          continue;
+        }
+        if (t.status != FinanceTransactionStatus.pending) continue;
         final due = FinanceLedger.cardDueDateForPurchase(card, dt);
         if (!due.isAfter(today)) {
           (byDueIso[isoOf(due)] ??= <int>[]).add(i);
         }
       }
       for (final entry in byDueIso.entries) {
+        final dueDt = DateTime.tryParse(entry.key);
         var totalCycleCents = 0;
         for (final idx in entry.value) {
           totalCycleCents += txs[idx].amountCents;
           txs[idx] = txs[idx].copyWith(status: FinanceTransactionStatus.paid);
         }
-        if (totalCycleCents > 0) {
+        final alreadyPartial = dueDt == null
+            ? 0
+            : (partialPaidByCycle[(dueDt.year, dueDt.month)] ?? 0);
+        final remainingToDebit = (totalCycleCents - alreadyPartial).clamp(
+          0,
+          1 << 62,
+        );
+        if (remainingToDebit > 0) {
           txs.add(
             FinanceTransaction(
               id: _uuid.v4(),
               type: FinanceTransactionType.expense,
-              amountCents: totalCycleCents,
+              amountCents: remainingToDebit,
               description: 'Pagamento Automático Fatura ${card.name}',
               category: 'Cartão de Crédito',
               counterparty: card.issuer.isNotEmpty ? card.issuer : card.name,
               accountId: card.linkedAccountId,
+              creditCardId: card.id,
               dateIso: entry.key,
               status: FinanceTransactionStatus.paid,
               paymentMethod: 'auto',
               autoExecuteOnDueDate: true,
+              isCreditCardPayment: true,
+              invoiceYear: dueDt?.year,
+              invoiceMonth: dueDt?.month,
             ),
           );
           accounts = _applyBalanceDelta(
             accounts,
             accountId: card.linkedAccountId!,
-            deltaCents: -totalCycleCents,
+            deltaCents: -remainingToDebit,
           );
           paidCardCycles++;
         }

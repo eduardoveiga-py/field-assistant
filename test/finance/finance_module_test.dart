@@ -994,5 +994,326 @@ OFXHEADER:100
         await tester.pump(const Duration(milliseconds: 50));
       },
     );
+
+    test('Série recorrente aparece em janeiro + meses seguintes, suporta edição/exclusão por escopo (só este, para frente, para trás, todos) e bloqueia reaparição fantasma', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = FinanceRepository(db: db);
+      await repo.upsertAccount(
+        const FinanceAccount(
+          id: 'acc-ser',
+          name: 'Nubank',
+          balanceCents: 200000, // R$ 2.000,00
+        ),
+      );
+
+      // Cria recorrência mensal a partir de Janeiro/2027 por 6 meses (contínuo=true gera 6 ocorrências ou 13 se contínuo)
+      final baseTx = const FinanceTransaction(
+        id: 'base-jan',
+        type: FinanceTransactionType.expense,
+        amountCents: 15000, // R$ 150,00
+        description: 'Internet Fibra',
+        category: 'Internet & Telefonia',
+        accountId: 'acc-ser',
+        dateIso: '2027-01-10',
+        status: FinanceTransactionStatus.paid,
+        recurrence: FinanceRecurrence.monthly,
+        autoExecuteOnDueDate: true,
+      );
+      var ledger = await repo.recordRecurringSeries(
+        baseTx: baseTx,
+        occurrences: 13,
+        continuous: true,
+        referenceNow: DateTime(2026, 12, 10),
+      );
+
+      // Verifica presença concreta em Janeiro/2027 e nos demais meses
+      final janSheet = ledger.buildMonthBalanceSheet(
+        2027,
+        1,
+        anchorNow: DateTime(2026, 12, 10),
+      );
+      final marSheet = ledger.buildMonthBalanceSheet(
+        2027,
+        3,
+        anchorNow: DateTime(2026, 12, 10),
+      );
+      expect(
+        janSheet.monthTransactions
+            .where((t) => t.description == 'Internet Fibra')
+            .length,
+        1,
+      );
+      expect(
+        marSheet.monthTransactions
+            .where((t) => t.description == 'Internet Fibra')
+            .length,
+        1,
+      );
+      expect(janSheet.totalExpenseCents, 15000);
+      // Saldo de Dezembro hoje NÃO foi alterado por lançamentos futuros de Jan..Dez/2027
+      expect(ledger.accounts.single.balanceCents, 200000);
+
+      // Edição PARA FRENTE a partir de Março/2027 -> muda valor para R$ 180,00 de Março em diante sem mexer Jan/Fev
+      final marTx = ledger.transactions
+          .where((t) => t.dateIso.startsWith('2027-03'))
+          .single;
+      ledger = await repo.updateSeriesTransactions(
+        anchorOld: marTx,
+        editedTemplate: marTx.copyWith(amountCents: 18000),
+        scope: FinanceSeriesScope.thisAndFuture,
+      );
+      expect(
+        ledger.transactions
+            .where((t) => t.dateIso.startsWith('2027-01'))
+            .single
+            .amountCents,
+        15000,
+      );
+      expect(
+        ledger.transactions
+            .where((t) => t.dateIso.startsWith('2027-02'))
+            .single
+            .amountCents,
+        15000,
+      );
+      expect(
+        ledger.transactions
+            .where((t) => t.dateIso.startsWith('2027-03'))
+            .single
+            .amountCents,
+        18000,
+      );
+      expect(
+        ledger.transactions
+            .where((t) => t.dateIso.startsWith('2027-06'))
+            .single
+            .amountCents,
+        18000,
+      );
+
+      // Alterar situação PARA TRÁS a partir de Fev/2027 (Jan/Fev viram paid -> debita 300, não mexe Mar+)
+      final febTx = ledger.transactions
+          .where((t) => t.dateIso.startsWith('2027-02'))
+          .single;
+      ledger = await repo.toggleTransactionPaidStatus(
+        febTx,
+        nextStatus: FinanceTransactionStatus.paid,
+        scope: FinanceSeriesScope.thisAndPast,
+      );
+      expect(
+        ledger.transactions
+            .where((t) => t.dateIso.startsWith('2027-01'))
+            .single
+            .status,
+        FinanceTransactionStatus.paid,
+      );
+      expect(
+        ledger.transactions
+            .where((t) => t.dateIso.startsWith('2027-02'))
+            .single
+            .status,
+        FinanceTransactionStatus.paid,
+      );
+      expect(
+        ledger.transactions
+            .where((t) => t.dateIso.startsWith('2027-03'))
+            .single
+            .status,
+        FinanceTransactionStatus.pending,
+      );
+      expect(ledger.accounts.single.balanceCents, 170000); // 2000 - 150 - 150
+
+      // Exclusão APENAS DE UM MÊS (Maio/2027) não apaga outros meses e não reaparece como projeção virtual
+      final mayTx = ledger.transactions
+          .where((t) => t.dateIso.startsWith('2027-05'))
+          .single;
+      ledger = await repo.deleteSeriesTransactions(
+        anchorTx: mayTx,
+        scope: FinanceSeriesScope.onlyThis,
+      );
+      final maySheet = ledger.buildMonthBalanceSheet(
+        2027,
+        5,
+        anchorNow: DateTime(2026, 12, 10),
+      );
+      expect(maySheet.totalExpenseCents, 0);
+      expect(maySheet.projectedEntries, isEmpty);
+
+      // Exclusão PARA FRENTE a partir de Abril/2027 remove Abr..Jan/28 e impede projeções virtuais futuras, mantendo Jan/Fev
+      final aprTx = ledger.transactions
+          .where((t) => t.dateIso.startsWith('2027-04'))
+          .single;
+      ledger = await repo.deleteSeriesTransactions(
+        anchorTx: aprTx,
+        scope: FinanceSeriesScope.thisAndFuture,
+      );
+      expect(
+        ledger.transactions.where((t) => t.dateIso.compareTo('2027-04') >= 0),
+        isEmpty,
+      );
+      expect(
+        ledger
+            .buildMonthBalanceSheet(2027, 8, anchorNow: DateTime(2026, 12, 10))
+            .projectedEntries,
+        isEmpty,
+      );
+
+      // Exclusão TODA A SÉRIE remove também Jan/Fev/Mar e restaura 100% do saldo bancário original
+      final janRemaining = ledger.transactions.first;
+      ledger = await repo.deleteSeriesTransactions(
+        anchorTx: janRemaining,
+        scope: FinanceSeriesScope.allInSeries,
+      );
+      expect(ledger.transactions, isEmpty);
+      expect(ledger.accounts.single.balanceCents, 200000);
+    });
+
+    testWidgets(
+      'Cartão: parcelamento 15x ocupa limite total, pagamento parcial libera limite imediatamente e modal Ver Lançamentos funciona',
+      (tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = FinanceRepository(db: db);
+
+        await repo.upsertAccount(
+          const FinanceAccount(
+            id: 'acc-cc',
+            name: 'Itaú',
+            balanceCents: 500000, // R$ 5.000,00
+          ),
+        );
+        const card = FinanceCreditCard(
+          id: 'card-cc',
+          name: 'Itaú Click',
+          limitCents: 300000, // R$ 3.000,00
+          closingDay: 25,
+          dueDay: 30,
+          linkedAccountId: 'acc-cc',
+        );
+        await repo.upsertCreditCard(card);
+
+        // Compra em 15x de R$ 100,00 (= R$ 1.500,00 total ocupando limite)
+        final now = DateTime.now();
+        final purchaseIso =
+            '${now.year}-${now.month.toString().padLeft(2, '0')}-10';
+        var ledger = await repo.recordInstallments(
+          baseTx: FinanceTransaction(
+            id: 'cc-15x',
+            type: FinanceTransactionType.expense,
+            amountCents: 10000,
+            description: 'Geladeira Nova',
+            category: 'Aluguel / Moradia',
+            creditCardId: card.id,
+            dateIso: purchaseIso,
+          ),
+          totalInstallments: 15,
+          amountIsPerInstallment: true,
+        );
+
+        var st = ledger.cardStatement(card, now);
+        expect(st.currentCycleCents + st.futureCyclesCents, 150000);
+        expect(st.availableLimitCents, 150000); // 3000 - 1500
+
+        // Determina mês da 1ª parcela
+        final firstDue = FinanceLedger.cardDueDateForPurchase(
+          card,
+          DateTime.parse(purchaseIso),
+        );
+
+        // Pagar uma parte (R$ 40,00 da parcela de R$ 100,00) -> libera +R$ 40,00 de limite sem double-count
+        ledger = await repo.payCreditCardAmount(
+          cardId: card.id,
+          paymentAccountId: 'acc-cc',
+          referenceDate: now,
+          invoiceYear: firstDue.year,
+          invoiceMonth: firstDue.month,
+          partialAmountCents: 4000,
+        );
+
+        expect(ledger.accounts.single.balanceCents, 496000); // 5000 - 40
+        st = ledger.cardStatement(card, now);
+        expect(st.availableLimitCents, 154000); // 3000 - (1500 - 40) = 1540!
+
+        final dueSheet = ledger.buildMonthBalanceSheet(
+          firstDue.year,
+          firstDue.month,
+          anchorNow: now,
+        );
+        expect(dueSheet.cardBills.single.paidCents, 4000);
+        expect(dueSheet.cardBills.single.pendingCents, 6000);
+        // Soma realizada no banco (40) + fatura restante no cartão (60) = exatamente 100 (sem dupla contagem!)
+        expect(dueSheet.totalExpenseCents, 10000);
+
+        // Pagar o restante (R$ 60,00) quita a parcela do mês 1!
+        ledger = await repo.payCreditCardAmount(
+          cardId: card.id,
+          paymentAccountId: 'acc-cc',
+          referenceDate: now,
+          invoiceYear: firstDue.year,
+          invoiceMonth: firstDue.month,
+          partialAmountCents: 6000,
+        );
+        st = ledger.cardStatement(card, now);
+        expect(st.availableLimitCents, 160000); // 3000 - 1400 restantes!
+
+        // Abre UI -> Contas, PIX & Cartões -> clica Ver Lançamentos e Pagar / Abater
+        final fakeAuth = _FakeBiometricAuthService(
+          unlocked: true,
+          allowAuthenticate: true,
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              biometricAuthServiceProvider.overrideWithValue(fakeAuth),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: [Locale('pt', 'BR')],
+              home: FinanceScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final tabCards = find.text('Contas, PIX & Cartões');
+        await tester.ensureVisible(tabCards);
+        await tester.tap(tabCards);
+        await tester.pumpAndSettle();
+
+        final viewBtn = find.byKey(const Key('btn_view_card_txs_card-cc'));
+        await tester.scrollUntilVisible(
+          viewBtn,
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byKey(const Key('finance_accounts_cards_listview')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.ensureVisible(viewBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(viewBtn);
+        await tester.pumpAndSettle();
+
+        // Verifica que o modal "Ver Lançamentos" abre com parcelas e botão Pagar / Abater Fatura
+        expect(
+          find.byKey(const Key('btn_card_statement_pay_partial')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Disponível:'), findsWidgets);
+
+        await tester.tap(find.text('Fechar'));
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
   });
 }

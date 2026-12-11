@@ -10,6 +10,7 @@ import '../../../finance/finance_category_catalog.dart';
 import '../../../finance/finance_models.dart';
 import '../../../finance/finance_repository.dart';
 import '../managed_text_controllers.dart';
+import 'finance_card_management_dialogs.dart';
 import 'finance_visual_helpers.dart';
 
 /// Aba unificada de **Assinaturas & Contas Fixas**, **Categorias Visuais & Orçamentos**
@@ -42,11 +43,22 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final recurringTxs =
-        ledger.transactions
-            .where((t) => t.recurrence != FinanceRecurrence.none)
-            .toList()
-          ..sort((a, b) => a.description.compareTo(b.description));
+    final groupedRecurring = <String, List<FinanceTransaction>>{};
+    for (final t in ledger.transactions) {
+      if (t.recurrence == FinanceRecurrence.none) continue;
+      final gKey = (t.recurrenceGroupId?.isNotEmpty ?? false)
+          ? t.recurrenceGroupId!
+          : t.id;
+      (groupedRecurring[gKey] ??= <FinanceTransaction>[]).add(t);
+    }
+    final recurringTxs = <FinanceTransaction>[];
+    final recurringGroupCounts = <String, int>{};
+    for (final entry in groupedRecurring.entries) {
+      entry.value.sort((a, b) => a.dateIso.compareTo(b.dateIso));
+      recurringTxs.add(entry.value.first);
+      recurringGroupCounts[entry.key] = entry.value.length;
+    }
+    recurringTxs.sort((a, b) => a.description.compareTo(b.description));
 
     var monthlyRecurringExpenseCents = 0;
     for (final t in recurringTxs) {
@@ -190,6 +202,10 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
                 '${t.counterparty} ${t.description}',
               );
               final isInc = t.type == FinanceTransactionType.income;
+              final gKey = (t.recurrenceGroupId?.isNotEmpty ?? false)
+                  ? t.recurrenceGroupId!
+                  : t.id;
+              final seriesCount = recurringGroupCounts[gKey] ?? 1;
               return Card(
                 margin: const EdgeInsets.only(bottom: 6),
                 child: ListTile(
@@ -199,10 +215,12 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
                       : FinanceCategoryAvatar(category: catMeta, size: 38),
                   title: Text(
                     t.description,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   subtitle: Text(
-                    '${t.recurrence.label} · ${catMeta.name}${t.counterparty.isNotEmpty ? ' · ${t.counterparty}' : ''}${t.autoExecuteOnDueDate ? ' · ⚡ Automático' : ''}',
+                    '${t.recurrence.label}${seriesCount > 1 ? ' ($seriesCount lanç.)' : ''} · ${catMeta.name}${t.counterparty.isNotEmpty ? ' · ${t.counterparty}' : ''}${t.autoExecuteOnDueDate ? ' · ⚡ Automático' : ''}',
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 11.5),
                   ),
                   trailing: Row(
@@ -217,21 +235,67 @@ class FinanceCategoriesAndSubscriptionsTab extends StatelessWidget {
                               : const Color(0xFFBE123C),
                         ),
                       ),
-                      const SizedBox(width: 4),
+                      const SizedBox(width: 2),
                       Tooltip(
                         message: 'Debitar / creditar na conta automaticamente no vencimento',
                         child: Transform.scale(
-                          scale: 0.78,
+                          scale: 0.74,
                           child: Switch.adaptive(
                             value: t.autoExecuteOnDueDate,
-                            onChanged: (val) =>
-                                repo.toggleTransactionAutoExecute(t.id, val),
+                            onChanged: (val) async {
+                              await repo.updateSeriesTransactions(
+                                anchorOld: t,
+                                editedTemplate: t.copyWith(
+                                  autoExecuteOnDueDate: val,
+                                ),
+                                scope: FinanceSeriesScope.thisAndFuture,
+                              );
+                              if (val) {
+                                await repo.processDueAutomaticTransactions(
+                                  DateTime.now(),
+                                );
+                              }
+                            },
                           ),
                         ),
                       ),
                       IconButton(
+                        constraints: const BoxConstraints(
+                          minWidth: 30,
+                          minHeight: 30,
+                        ),
+                        padding: EdgeInsets.zero,
                         icon: const Icon(Icons.edit_outlined, size: 18),
                         onPressed: () => onEditTransaction(t),
+                      ),
+                      IconButton(
+                        constraints: const BoxConstraints(
+                          minWidth: 30,
+                          minHeight: 30,
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          size: 18,
+                          color: Colors.redAccent,
+                        ),
+                        tooltip: 'Excluir série recorrente',
+                        onPressed: () async {
+                          final scope = await showFinanceSeriesScopeDialog(
+                            context,
+                            title: 'Excluir recorrência',
+                            subtitle:
+                                'Escolha quais meses de "${t.description}" deseja excluir:',
+                            sample: t,
+                            isDelete: true,
+                          );
+                          if (scope != null) {
+                            await repo.deleteSeriesTransactions(
+                              anchorTx: t,
+                              scope: scope,
+                            );
+                          }
+                        },
                       ),
                     ],
                   ),

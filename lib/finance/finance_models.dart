@@ -500,6 +500,16 @@ enum FinanceRecurrence {
   }
 }
 
+enum FinanceSeriesScope {
+  onlyThis('Apenas este lançamento'),
+  thisAndFuture('Este e próximos meses (para frente)'),
+  thisAndPast('Este e meses anteriores (para trás)'),
+  allInSeries('Toda a série / parcelamento');
+
+  final String label;
+  const FinanceSeriesScope(this.label);
+}
+
 class FinanceReceiptRef {
   final String id;
   final String fileName;
@@ -569,6 +579,11 @@ class FinanceTransaction {
   final String? importSource;
   final String? recurrenceGroupId;
   final bool autoExecuteOnDueDate;
+  final bool isCreditCardPayment;
+  final int? invoiceYear;
+  final int? invoiceMonth;
+  final String? recurrenceEndIso;
+  final List<String> skippedYearMonths;
 
   const FinanceTransaction({
     required this.id,
@@ -595,7 +610,21 @@ class FinanceTransaction {
     this.importSource,
     this.recurrenceGroupId,
     this.autoExecuteOnDueDate = false,
+    this.isCreditCardPayment = false,
+    this.invoiceYear,
+    this.invoiceMonth,
+    this.recurrenceEndIso,
+    this.skippedYearMonths = const [],
   });
+
+  bool get isPartOfSeries =>
+      (recurrenceGroupId != null && recurrenceGroupId!.isNotEmpty) ||
+      (installmentGroupId != null && installmentGroupId!.isNotEmpty) ||
+      recurrence != FinanceRecurrence.none;
+
+  bool get isInstallment =>
+      (installmentTotal != null && installmentTotal! > 1) ||
+      (installmentGroupId != null && installmentGroupId!.isNotEmpty);
 
   DateTime? get parsedDate => DateTime.tryParse(dateIso);
 
@@ -650,6 +679,14 @@ class FinanceTransaction {
         importSource: json['importSource']?.toString(),
         recurrenceGroupId: json['recurrenceGroupId']?.toString(),
         autoExecuteOnDueDate: json['autoExecuteOnDueDate'] == true,
+        isCreditCardPayment: json['isCreditCardPayment'] == true,
+        invoiceYear: (json['invoiceYear'] as num?)?.toInt(),
+        invoiceMonth: (json['invoiceMonth'] as num?)?.toInt(),
+        recurrenceEndIso: json['recurrenceEndIso']?.toString(),
+        skippedYearMonths: ((json['skippedYearMonths'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .where((e) => e.trim().isNotEmpty)
+            .toList(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -680,6 +717,12 @@ class FinanceTransaction {
     if (recurrenceGroupId != null && recurrenceGroupId!.isNotEmpty)
       'recurrenceGroupId': recurrenceGroupId,
     if (autoExecuteOnDueDate) 'autoExecuteOnDueDate': autoExecuteOnDueDate,
+    if (isCreditCardPayment) 'isCreditCardPayment': isCreditCardPayment,
+    if (invoiceYear != null) 'invoiceYear': invoiceYear,
+    if (invoiceMonth != null) 'invoiceMonth': invoiceMonth,
+    if (recurrenceEndIso != null && recurrenceEndIso!.isNotEmpty)
+      'recurrenceEndIso': recurrenceEndIso,
+    if (skippedYearMonths.isNotEmpty) 'skippedYearMonths': skippedYearMonths,
   };
 
   FinanceTransaction copyWith({
@@ -707,6 +750,12 @@ class FinanceTransaction {
     String? importSource,
     String? recurrenceGroupId,
     bool? autoExecuteOnDueDate,
+    bool? isCreditCardPayment,
+    int? invoiceYear,
+    int? invoiceMonth,
+    String? recurrenceEndIso,
+    bool clearRecurrenceEndIso = false,
+    List<String>? skippedYearMonths,
   }) => FinanceTransaction(
     id: id ?? this.id,
     type: type ?? this.type,
@@ -732,6 +781,13 @@ class FinanceTransaction {
     importSource: importSource ?? this.importSource,
     recurrenceGroupId: recurrenceGroupId ?? this.recurrenceGroupId,
     autoExecuteOnDueDate: autoExecuteOnDueDate ?? this.autoExecuteOnDueDate,
+    isCreditCardPayment: isCreditCardPayment ?? this.isCreditCardPayment,
+    invoiceYear: invoiceYear ?? this.invoiceYear,
+    invoiceMonth: invoiceMonth ?? this.invoiceMonth,
+    recurrenceEndIso: clearRecurrenceEndIso
+        ? null
+        : (recurrenceEndIso ?? this.recurrenceEndIso),
+    skippedYearMonths: skippedYearMonths ?? this.skippedYearMonths,
   );
 }
 
@@ -767,6 +823,8 @@ class CreditCardStatementSummary {
     required this.nextDueDate,
     required this.daysUntilDue,
   });
+
+  int get totalOpenCents => currentCycleCents + futureCyclesCents;
 }
 
 class CashflowPoint {
@@ -1148,10 +1206,10 @@ class FinanceLedger {
       final maxD = DateTime(nm.year, nm.month + 1, 0).day;
       nextDue = DateTime(nm.year, nm.month, card.dueDay.clamp(1, maxD));
     }
-    var currentCycle = 0;
-    var futureCycles = 0;
+    final pendingByCycle = <(int, int), int>{};
     for (final t in transactions) {
       if (t.creditCardId != card.id ||
+          t.isCreditCardPayment ||
           t.type != FinanceTransactionType.expense ||
           t.status != FinanceTransactionStatus.pending) {
         continue;
@@ -1159,10 +1217,43 @@ class FinanceLedger {
       final dt = t.parsedDate;
       if (dt == null) continue;
       final due = cardDueDateForPurchase(card, dt);
-      if (!due.isAfter(nextDue)) {
-        currentCycle += t.amountCents;
+      final k = (due.year, due.month);
+      pendingByCycle[k] = (pendingByCycle[k] ?? 0) + t.amountCents;
+    }
+
+    // Abate pagamentos parciais já lançados na conta para faturas que ainda possuem itens pending
+    final partialCreditsByCycle = <(int, int), int>{};
+    for (final t in transactions) {
+      if (t.creditCardId != card.id ||
+          !t.isCreditCardPayment ||
+          t.status != FinanceTransactionStatus.paid) {
+        continue;
+      }
+      final dt = t.parsedDate;
+      final iy = t.invoiceYear ?? dt?.year;
+      final im = t.invoiceMonth ?? dt?.month;
+      if (iy == null || im == null) continue;
+      final k = (iy, im);
+      if ((pendingByCycle[k] ?? 0) > 0) {
+        partialCreditsByCycle[k] =
+            (partialCreditsByCycle[k] ?? 0) + t.amountCents;
+      }
+    }
+
+    var currentCycle = 0;
+    var futureCycles = 0;
+    for (final entry in pendingByCycle.entries) {
+      final cycleOpen = (entry.value - (partialCreditsByCycle[entry.key] ?? 0))
+          .clamp(0, 1 << 62);
+      final cycleDue = DateTime(
+        entry.key.$1,
+        entry.key.$2,
+        card.dueDay.clamp(1, DateTime(entry.key.$1, entry.key.$2 + 1, 0).day),
+      );
+      if (!cycleDue.isAfter(nextDue)) {
+        currentCycle += cycleOpen;
       } else {
-        futureCycles += t.amountCents;
+        futureCycles += cycleOpen;
       }
     }
 
@@ -1207,20 +1298,38 @@ class FinanceLedger {
       }
     }
 
+    final coveredGroupMonths = <String>{};
+    final coveredNameMonths = <String>{};
+    for (final t in transactions) {
+      if (t.creditCardId != null && !t.isCreditCardPayment) continue;
+      final dt = t.parsedDate;
+      if (dt == null) continue;
+      final ym = '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
+      final sig =
+          '${t.type.id}|${t.description.trim().toLowerCase()}|${resolveCategoryMeta(t.category).name.toLowerCase()}';
+      coveredNameMonths.add('$sig|$ym');
+      coveredGroupMonths.add('${t.id}|$ym');
+      if (t.recurrenceGroupId != null && t.recurrenceGroupId!.isNotEmpty) {
+        coveredGroupMonths.add('${t.recurrenceGroupId}|$ym');
+      }
+    }
+
     final points = <CashflowPoint>[];
     var minProj = running;
     DateTime? firstNegative;
 
     for (var offset = 0; offset <= days; offset++) {
       final day = start.add(Duration(days: offset));
+      final ym = '${day.year}-${day.month.toString().padLeft(2, '0')}';
       final iso =
           '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
 
       var inflow = 0;
       var outflow = cardDueByDate[iso] ?? 0;
+      final projectedGroupsThisDay = <String>{};
 
       for (final t in transactions) {
-        if (t.creditCardId != null) continue;
+        if (t.creditCardId != null && !t.isCreditCardPayment) continue;
         if (t.status == FinanceTransactionStatus.pending && t.dateIso == iso) {
           if (t.type == FinanceTransactionType.income) {
             inflow += t.amountCents;
@@ -1229,12 +1338,31 @@ class FinanceLedger {
           }
         } else if (t.recurrence == FinanceRecurrence.monthly && offset > 0) {
           final origin = t.parsedDate;
-          if (origin != null && origin.isBefore(day) && origin.day == day.day) {
-            if (t.type == FinanceTransactionType.income) {
-              inflow += t.amountCents;
-            } else if (t.type == FinanceTransactionType.expense) {
-              outflow += t.amountCents;
-            }
+          if (origin == null ||
+              !origin.isBefore(day) ||
+              origin.day != day.day) {
+            continue;
+          }
+          if (t.skippedYearMonths.contains(ym)) continue;
+          if (t.recurrenceEndIso != null && t.recurrenceEndIso!.isNotEmpty) {
+            final endDt = DateTime.tryParse(t.recurrenceEndIso!);
+            if (endDt != null && day.isAfter(endDt)) continue;
+          }
+          final gid = (t.recurrenceGroupId?.isNotEmpty ?? false)
+              ? t.recurrenceGroupId!
+              : t.id;
+          final sig =
+              '${t.type.id}|${t.description.trim().toLowerCase()}|${resolveCategoryMeta(t.category).name.toLowerCase()}';
+          if (coveredGroupMonths.contains('$gid|$ym') ||
+              coveredNameMonths.contains('$sig|$ym') ||
+              projectedGroupsThisDay.contains(gid)) {
+            continue;
+          }
+          projectedGroupsThisDay.add(gid);
+          if (t.type == FinanceTransactionType.income) {
+            inflow += t.amountCents;
+          } else if (t.type == FinanceTransactionType.expense) {
+            outflow += t.amountCents;
           }
         }
       }
@@ -1444,9 +1572,8 @@ class FinanceLedger {
                 (catPendingInc[resolvedCat] ?? 0) + t.amountCents;
           }
         } else if (t.type == FinanceTransactionType.expense) {
-          if (t.creditCardId != null) {
-            // Despesa no cartão é contabilizada via vencimento da fatura (abaixo), exceto já paga em dinheiro fora do payCreditCardCycle?
-            // Se marcada 'paid' sem transação de fatura separada no histórico, contabilizamos apenas em breakdown por categoria quando vencida no mês.
+          if (t.creditCardId != null && !t.isCreditCardPayment) {
+            // Compra no cartão é contabilizada pelo vencimento da fatura abaixo
             continue;
           }
           if (t.status == FinanceTransactionStatus.paid) {
@@ -1466,11 +1593,12 @@ class FinanceLedger {
     final realCardItems = <String, List<FinanceTransaction>>{};
     final realCardPending = <String, int>{};
     final realCardPaid = <String, int>{};
-    var cardPendingBillsTotal = 0;
+    final partialCardPayments = <String, int>{};
     for (final card in creditCards) {
       final items = <FinanceTransaction>[];
       var pending = 0;
       var paid = 0;
+      var partialPaidForCycle = 0;
       for (final t in transactions) {
         if (t.creditCardId != card.id ||
             t.type != FinanceTransactionType.expense) {
@@ -1478,6 +1606,16 @@ class FinanceLedger {
         }
         final dt = t.parsedDate;
         if (dt == null) continue;
+        if (t.isCreditCardPayment) {
+          final py = t.invoiceYear ?? dt.year;
+          final pm = t.invoiceMonth ?? dt.month;
+          if (py == year &&
+              pm == month &&
+              t.status == FinanceTransactionStatus.paid) {
+            partialPaidForCycle += t.amountCents;
+          }
+          continue;
+        }
         final due = cardDueDateForPurchase(card, dt);
         if (due.year == year && due.month == month) {
           items.add(t);
@@ -1497,42 +1635,53 @@ class FinanceLedger {
                 (catPendingExp[resolvedCat] ?? 0) + t.amountCents;
           } else {
             paid += t.amountCents;
-            // Se ainda não houve lançamento de "Pagamento Fatura" consolidado no mesmo mês, somamos apenas informativo no extrato do cartão
           }
         }
       }
       realCardItems[card.id] = items;
       realCardPending[card.id] = pending;
       realCardPaid[card.id] = paid;
-      cardPendingBillsTotal += pending;
+      partialCardPayments[card.id] = partialPaidForCycle;
     }
 
-    // Projeções recorrentes virtuais (para mês atual datas restantes ou meses futuros)
+    // Projeções recorrentes virtuais (apenas se não materializadas neste mês)
     final projectedEntries = <FinanceProjectedEntry>[];
     final projectedCardItems = <String, List<FinanceTransaction>>{};
     final projectedCardPending = <String, int>{};
     var projectedRecExpense = 0;
     var projectedRecIncome = 0;
+    final targetYmStr = '$year-${month.toString().padLeft(2, '0')}';
     if (!isPast) {
       final maxDayInMonth = DateTime(year, month + 1, 0).day;
       final addedIds = <String>{...coveredRecIds};
       final addedNames = <String>{...coveredRecNames};
 
-      for (final t in transactions) {
-        if (t.recurrence == FinanceRecurrence.none ||
-            t.type == FinanceTransactionType.transfer) {
-          continue;
-        }
+      // Ordena templates do mais recente para mais antigo por série para pegar a regra vigente
+      final templates =
+          transactions
+              .where(
+                (t) =>
+                    t.recurrence != FinanceRecurrence.none &&
+                    t.type != FinanceTransactionType.transfer &&
+                    !t.isCreditCardPayment,
+              )
+              .toList()
+            ..sort((a, b) => b.dateIso.compareTo(a.dateIso));
+
+      for (final t in templates) {
         final origin = t.parsedDate;
         if (origin == null) continue;
         final originYM = DateTime(origin.year, origin.month, 1);
         if (originYM.isAfter(targetYM)) continue;
         if (origin.year == year && origin.month == month) continue;
+        if (t.skippedYearMonths.contains(targetYmStr)) continue;
 
+        final groupKey = (t.recurrenceGroupId?.isNotEmpty ?? false)
+            ? t.recurrenceGroupId!
+            : t.id;
         final nameKey = recNameKey(t);
         if (addedIds.contains(t.id) ||
-            (t.recurrenceGroupId != null &&
-                addedIds.contains(t.recurrenceGroupId)) ||
+            addedIds.contains(groupKey) ||
             addedNames.contains(nameKey)) {
           continue;
         }
@@ -1551,6 +1700,12 @@ class FinanceLedger {
 
         final targetDay = origin.day.clamp(1, maxDayInMonth);
         final effDate = DateTime(year, month, targetDay);
+        if (t.recurrenceEndIso != null && t.recurrenceEndIso!.isNotEmpty) {
+          final endDt = DateTime.tryParse(t.recurrenceEndIso!);
+          if (endDt != null && effDate.isAfter(endDt)) {
+            continue;
+          }
+        }
         if (isCurrent &&
             effDate.isBefore(
               DateTime(anchorNow.year, anchorNow.month, anchorNow.day),
@@ -1558,9 +1713,7 @@ class FinanceLedger {
           continue;
         }
         addedIds.add(t.id);
-        if (t.recurrenceGroupId != null && t.recurrenceGroupId!.isNotEmpty) {
-          addedIds.add(t.recurrenceGroupId!);
-        }
+        addedIds.add(groupKey);
         addedNames.add(nameKey);
 
         final amt = t.amountCents * occurrencesInMonth;
@@ -1576,9 +1729,7 @@ class FinanceLedger {
           projectedRecIncome += amt;
           catPendingInc[resolvedCat] = (catPendingInc[resolvedCat] ?? 0) + amt;
         } else {
-          // Se for recorrente de cartão de crédito, soma no mês selecionado e exibe na fatura do cartão
           if (t.creditCardId != null && cardsById.containsKey(t.creditCardId)) {
-            cardPendingBillsTotal += amt;
             (projectedCardItems[t.creditCardId!] ??= <FinanceTransaction>[])
                 .add(effTx);
             projectedCardPending[t.creditCardId!] =
@@ -1592,22 +1743,33 @@ class FinanceLedger {
     }
 
     final cardBills = <FinanceCardMonthBill>[];
+    var cardPendingBillsTotal = 0;
     for (final card in creditCards) {
       final items = <FinanceTransaction>[
         ...(realCardItems[card.id] ?? const []),
         ...(projectedCardItems[card.id] ?? const []),
       ];
-      if (items.isEmpty) continue;
+      final partialPaid = partialCardPayments[card.id] ?? 0;
+      if (items.isEmpty && partialPaid <= 0) continue;
+      final rawPending =
+          (realCardPending[card.id] ?? 0) +
+          (projectedCardPending[card.id] ?? 0);
+      final rawPaid = realCardPaid[card.id] ?? 0;
+      final remainingPending = rawPending <= 0
+          ? 0
+          : (rawPending - partialPaid).clamp(0, rawPending);
+      final effectivePaid = rawPending <= 0
+          ? rawPaid
+          : rawPaid + (rawPending - remainingPending);
       final maxDay = DateTime(year, month + 1, 0).day;
       final dueDt = DateTime(year, month, card.dueDay.clamp(1, maxDay));
+      cardPendingBillsTotal += remainingPending;
       cardBills.add(
         FinanceCardMonthBill(
           card: card,
           dueDate: dueDt,
-          pendingCents:
-              (realCardPending[card.id] ?? 0) +
-              (projectedCardPending[card.id] ?? 0),
-          paidCents: realCardPaid[card.id] ?? 0,
+          pendingCents: remainingPending,
+          paidCents: effectivePaid,
           items: items,
         ),
       );

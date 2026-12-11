@@ -86,10 +86,21 @@
   - Idempotent `FinanceRepository.processDueAutomaticTransactions(DateTime referenceNow)` runs automatically on session unlock and right after saving/toggling an auto-execute rule (plus manual `Executar vencidos` trigger in *Categorias & Assinaturas*):
     1. Promotes overdue/today pending scheduled account transactions (`autoExecuteOnDueDate: true`) to `paid` and updates linked account balances.
     2. Materializes overdue/today recurring occurrences (`monthly`, `yearly`, `weekly`) without duplicating already-present/imported occurrences in that month/signature.
-    3. Auto-debits closed due credit card cycles (`!due.isAfter(today)`) when `autoPayFromLinkedAccount == true` and `linkedAccountId` exists.
+    3. Auto-debits closed due credit card cycles (`!due.isAfter(today)`) when `autoPayFromLinkedAccount == true` and `linkedAccountId` exists (respecting any partial payments already made).
+
+### 4.2.2 Recurring Series Scopes & Credit Card Statement / Partial Pay Controls
+- **Series Management (`FinanceSeriesScope`, `recordRecurringSeries`, `updateSeriesTransactions`, `deleteSeriesTransactions`, `deleteOrSkipProjectedEntry`):**
+  - Materializes concrete monthly/weekly/yearly series rows sharing `recurrenceGroupId` (including origin month e.g. Jan/2027) and removes silent `.take(6)` truncation on *Resumo* so all monthly items remain discoverable.
+  - Editing, toggling status (`paid`/`pending`), or deleting any recurring/installment entry prompts `showFinanceSeriesScopeDialog`: **Only this**, **This and future (forward)**, **This and past (backward)**, or **Entire series** — preserving dates and adjusting account balances without phantom virtual respawns (`recurrenceEndIso` + `skippedYearMonths`).
+  - Defaults `autoExecuteOnDueDate: true` when creating recurring entries so users do not need to manually confirm each month, while allowing per-item or scoped overrides.
+- **Credit Card Statement Viewer, Flexible Installments & Partial Payment (`finance_card_management_dialogs.dart`):**
+  - **`Ver Lançamentos`** dialog (`showFinanceCardStatementDialog`) on each card shows Limit Total/Occupied/Available, selected invoice breakdown, cycle filters, parcel actions, and inline payments.
+  - Supports flexible installments (`1x..48x` + custom `1..99x`) in either *Total Amount* or *Per-Installment Amount* mode; total unpaid obligation occupies card limit and progressively releases limit as parcels/bills are paid.
+  - **`Pagar / Abater Fatura`** (`showFinanceCardPaymentDialog` + `payCreditCardAmount`) allows partial payments (`isCreditCardPayment: true`, `invoiceYear`, `invoiceMonth`) that immediately restore available credit limit and reduce remaining open bill balance without double-counting monthly expenses.
+  - Delete actions added cleanly to Edit Credit Card (`deleteCreditCard`) and Edit Piggy Bank (`deletePiggyBank`) dialogs.
 
 ### 4.3 UI & Reporting (`lib/ui/screens/finance_screen.dart` + `lib/finance/finance_pdf_service.dart` + modular widgets under `lib/ui/widgets/finance/`)
-- Keep code modular and clean: extract heavy chart/balancete widgets and the Mercado Pago import modal into dedicated sub-widgets (`lib/ui/widgets/finance/finance_month_selector.dart`, `finance_charts_and_balancete_view.dart`, `finance_statement_import_dialog.dart`) so `finance_screen.dart` stays clean and maintainable.
+- Keep code modular and clean: extracted 6 dedicated sub-widgets (`finance_month_navigator.dart`, `finance_reports_charts_tab.dart`, `finance_categories_and_subscriptions_tab.dart`, `finance_statement_import_dialog.dart`, `finance_card_management_dialogs.dart`, `finance_visual_helpers.dart`) so screens remain maintainable.
 - Upgrade `FinancePdfService.generateMonthlyReportPdf(...)` to include the selected month's **Balancete Contábil** (Sobra do Mês Anterior, Entradas, Saídas Fixas/Variáveis, Faturas Cartão, Sobra Final p/ Próximo Mês, Taxa de Poupança), **Resumo & Orçamentos por Categoria**, and **Horizonte Futuro 6/12 Meses**.
 
 ### 4.4 Edge Cases, Sync & Rollback
@@ -104,23 +115,23 @@
 ### 5.1 Evidence Ledger
 | Claim | Evidence | Status |
 |---|---|---|
-| Pre-push Gate (`dart format` + `flutter analyze`) | `.\tool\pre_push.ps1`: Formatted 680 files (0 changed); `Analyzing D:\... No issues found! (ran in 31.1s)` -> exit 0 | Verified (FACT) |
-| Finance Unit + Widget Tests (`7/7` cases) | `flutter test --no-pub -r expanded test/finance/`: 7/7 passed (+7 -0, 18s), covering accounts/PIX/cofrinho, biometric lock, ±12m carryover, Mercado Pago CSV/XLSX/OFX/PDF parser & idempotency, month nav + fl_chart + import dialog, inline/direct credit card expenses & `cardStatement` alignment, and idempotent auto-settlement (`processDueAutomaticTransactions`) | Passed (FACT) |
-| Full Adjacent Module Regression (`35/35` combined) | `flutter test --no-pub -r expanded test/finance/ test/official_docs/ test/ticuna/translation_v2_and_pdf_test.dart test/ui/home_shortcuts_and_auth_test.dart test/knowledge/second_brain_domain_test.dart`: `01:17 +35: All tests passed!`, exit 0 | Passed (FACT) |
+| Pre-push Gate (`dart format` + `flutter analyze`) | `.\tool\pre_push.ps1`: Formatted 681 files (0 changed); `Analyzing D:\... No issues found! (ran in 35.5s)` -> exit 0 | Verified (FACT) |
+| Finance Unit + Widget Tests (`9/9` cases) | `flutter test --no-pub -r expanded test/finance/`: 9/9 passed (+9 -0, 24s), covering accounts/PIX/cofrinho, biometric lock, ±12m carryover, Mercado Pago CSV/XLSX/OFX/PDF parser & idempotency, month nav + fl_chart + import dialog, inline/direct credit card expenses & `cardStatement`, idempotent auto-settlement, series scope mutations (`onlyThis`/`thisAndFuture`/`thisAndPast`/`allInSeries`), and 15x installment limit/partial pay + `Ver Lançamentos` UI | Passed (FACT) |
+| Full Adjacent Module Regression (`37/37` combined) | `flutter test --no-pub -r expanded test/finance/ test/official_docs/ test/ticuna/translation_v2_and_pdf_test.dart test/ui/home_shortcuts_and_auth_test.dart test/knowledge/second_brain_domain_test.dart`: `01:18 +37: All tests passed!`, exit 0 | Passed (FACT) |
 | Visual Inspection of Upgraded Balancete PDF | Generated & inspected `scratch/verify_finance_balancete_sample.pdf` (2 pages): Balancete Contábil + Category Donut/Bars + ±12m Carryover table (`4.300 + 4.000 - 1.450 - 350 = 6.500`) | Verified (FACT) |
 | Web-safety & Security Invariants | `Select-String` across `lib/finance/*.dart`, `lib/ui/screens/finance_screen.dart`, `lib/ui/widgets/finance/*.dart`: 0 unguarded `dart:io`/`sqlite3` imports; 0 new silent `catch (_) {}` blocks; `ENABLE_E2EE_SYNC` `defaultValue: false` untouched | Verified (FACT) |
 
 ### 5.2 FAES Quality Scorecard
 | Dimension | Weight | Score | Evidence Basis |
 |---|---:|---:|---|
-| Functional correctness and user journey | 15% | 9.8 | All 7 Finance journeys + card fatura & auto-execution + 35/35 combined regression pass |
-| Data integrity, migrations and recoverability | 15% | 9.8 | Backward-compatible JSON fields; idempotent import (`externalId`) & auto-settlement; atomic `saveLedger` |
+| Functional correctness and user journey | 15% | 9.8 | All 9 Finance journeys + series scopes + card partial pay & viewer + 37/37 combined regression pass |
+| Data integrity, migrations and recoverability | 15% | 9.8 | Backward-compatible JSON fields; idempotent import (`externalId`), auto-settlement & scoped series mutations; atomic `saveLedger` |
 | Security, privacy and account isolation | 15% | 9.8 | Mandatory `BiometricAuthService` unlock gate & background re-lock; no CVV/passwords stored |
 | Offline-first and synchronization correctness | 12% | 9.7 | Pure-Dart statement parsers & `app_kv_store` + `SyncedKvBridge` offline persistence |
-| Architecture and maintainability | 10% | 9.6 | Modularized into 5 dedicated UI widgets + `finance_category_catalog.dart` + `finance_statement_importer.dart` |
-| UX, accessibility and iOS/iPadOS quality | 10% | 9.6 | Responsive `ConstrainedBox`/`Flexible`/`Wrap` layouts, inline card setup, contextual switches; physical iOS IPA pending CI BETA |
-| Automated tests and regression evidence | 10% | 9.8 | 7/7 Finance tests + 28 adjacent regression tests = 35/35 passed post-final edit |
+| Architecture and maintainability | 10% | 9.7 | Modularized into 6 dedicated UI widgets + `finance_category_catalog.dart` + `finance_statement_importer.dart` |
+| UX, accessibility and iOS/iPadOS quality | 10% | 9.6 | Responsive `ConstrainedBox`/`Flexible`/`Wrap` layouts, inline card setup, series scope modals; physical iOS IPA pending CI BETA |
+| Automated tests and regression evidence | 10% | 9.8 | 9/9 Finance tests + 28 adjacent regression tests = 37/37 passed post-final edit |
 | Performance and resource efficiency | 5% | 9.7 | Single-pass 25m carryover horizon; zero DB writes when auto-settlement finds 0 due items |
 | Documentation and operability | 4% | 9.8 | Complete impact assessment, architecture decisions, and evidence ledger |
 | Release/CI/CD and reproducibility | 4% | 9.7 | `pre_push.ps1` green, PR branch synced, IPA BETA + PWA Preview CI dispatched |
-| **Weighted Total** | **100%** | **9.74 / 10** | **APPROVED** (Weighted >= 9.7, min dimension 9.6 >= 9.0, 0 P0/P1) |
+| **Weighted Total** | **100%** | **9.75 / 10** | **APPROVED** (Weighted >= 9.7, min dimension 9.6 >= 9.0, 0 P0/P1) |
