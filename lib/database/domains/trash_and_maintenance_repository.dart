@@ -427,6 +427,8 @@ mixin _TrashAndMaintenanceRepository on _AppRepositoryBase {
       await db.delete(db.externalCalendarEvents).go();
       await db.delete(db.appLanguages).go();
       await db.delete(db.appKvStore).go();
+      await db.delete(db.emailRemoteActions).go();
+      await db.delete(db.syncedKvEntries).go();
       await db.delete(db.ticunaWords).go();
       await db.delete(db.ticunaPhrases).go();
       await db.delete(db.ticunaTags).go();
@@ -437,25 +439,31 @@ mixin _TrashAndMaintenanceRepository on _AppRepositoryBase {
   // MÓDULO: IDIOMAS (FASE 2 / REGRA 11)
   // --------------------------------------------------------------------------
   Future<List<AppLanguageEntry>> getAllLanguages() {
-    return (db.select(db.appLanguages)..orderBy([
-          (t) => OrderingTerm(expression: t.isDefault, mode: OrderingMode.desc),
-          (t) => OrderingTerm(expression: t.name, mode: OrderingMode.asc),
-        ]))
+    return (db.select(db.appLanguages)
+          ..where((tbl) => tbl.deletedAt.isNull())
+          ..orderBy([
+            (t) =>
+                OrderingTerm(expression: t.isDefault, mode: OrderingMode.desc),
+            (t) => OrderingTerm(expression: t.name, mode: OrderingMode.asc),
+          ]))
         .get();
   }
 
   Stream<List<AppLanguageEntry>> watchAllLanguages() {
-    return (db.select(db.appLanguages)..orderBy([
-          (t) => OrderingTerm(expression: t.isDefault, mode: OrderingMode.desc),
-          (t) => OrderingTerm(expression: t.name, mode: OrderingMode.asc),
-        ]))
+    return (db.select(db.appLanguages)
+          ..where((tbl) => tbl.deletedAt.isNull())
+          ..orderBy([
+            (t) =>
+                OrderingTerm(expression: t.isDefault, mode: OrderingMode.desc),
+            (t) => OrderingTerm(expression: t.name, mode: OrderingMode.asc),
+          ]))
         .watch();
   }
 
   Future<AppLanguageEntry?> getLanguageById(String id) {
-    return (db.select(
-      db.appLanguages,
-    )..where((tbl) => tbl.id.equals(id))).getSingleOrNull();
+    return (db.select(db.appLanguages)
+          ..where((tbl) => tbl.id.equals(id) & tbl.deletedAt.isNull()))
+        .getSingleOrNull();
   }
 
   Future<void> createLanguage({
@@ -465,31 +473,71 @@ mixin _TrashAndMaintenanceRepository on _AppRepositoryBase {
     required String symbol,
     String? diacritics,
     bool isDefault = false,
-  }) {
+  }) async {
     final now = DateTime.now();
-    return db
-        .into(db.appLanguages)
-        .insert(
-          AppLanguagesCompanion.insert(
-            id: id,
-            name: name,
-            code: code,
-            symbol: symbol,
-            diacritics: diacritics != null
-                ? Value(diacritics)
-                : const Value.absent(),
-            isDefault: Value(isDefault),
-            createdAt: now,
-            updatedAt: now,
-          ),
-        );
+    final entry = AppLanguageEntry(
+      id: id,
+      name: name,
+      code: code,
+      symbol: symbol,
+      diacritics: diacritics ?? '[]',
+      isDefault: isDefault,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+      revision: 1,
+    );
+    await db.transaction(() async {
+      await db.into(db.appLanguages).insertOnConflictUpdate(entry);
+      await _recordSyncOperation(
+        entityType: 'app_languages',
+        entityId: id,
+        operation: 'INSERT',
+        payload: entry.toJson(),
+      );
+    });
   }
 
-  Future<void> createLanguageCompanion(AppLanguagesCompanion companion) {
-    return db.into(db.appLanguages).insert(companion);
+  Future<void> createLanguageCompanion(AppLanguagesCompanion companion) async {
+    await db.transaction(() async {
+      await db.into(db.appLanguages).insertOnConflictUpdate(companion);
+      final id = companion.id.present ? companion.id.value : '';
+      if (id.isNotEmpty) {
+        final inserted = await (db.select(
+          db.appLanguages,
+        )..where((t) => t.id.equals(id))).getSingleOrNull();
+        if (inserted != null) {
+          await _recordSyncOperation(
+            entityType: 'app_languages',
+            entityId: id,
+            operation: 'INSERT',
+            payload: inserted.toJson(),
+          );
+        }
+      }
+    });
   }
 
   Future<void> deleteLanguage(String id) async {
-    await (db.delete(db.appLanguages)..where((tbl) => tbl.id.equals(id))).go();
+    final existing = await (db.select(
+      db.appLanguages,
+    )..where((tbl) => tbl.id.equals(id))).getSingleOrNull();
+    if (existing == null) return;
+    final now = DateTime.now();
+    final updated = existing.copyWith(
+      deletedAt: Value(now),
+      updatedAt: now,
+      revision: existing.revision + 1,
+    );
+    await db.transaction(() async {
+      await db.update(db.appLanguages).replace(updated);
+      await _recordSyncOperation(
+        entityType: 'app_languages',
+        entityId: id,
+        operation: 'DELETE',
+        payload: updated.toJson(),
+        baseData: existing.toJson(),
+      );
+    });
   }
 }

@@ -12,15 +12,29 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
         firstDayOfMonth.weekday % 7; // 0 = Domingo, 1 = Segunda...
 
     final Map<int, List<AppointmentEntry>> apptsByDay = {};
-    for (final a in allAppts) {
-      if (a.deletedAt == null &&
-          a.startTime.year == year &&
-          a.startTime.month == month) {
-        apptsByDay.putIfAbsent(a.startTime.day, () => []).add(a);
+    for (int day = 1; day <= daysInMonth; day++) {
+      final cellDate = DateTime(year, month, day);
+      final matches =
+          allAppts
+              .where(
+                (a) =>
+                    a.deletedAt == null &&
+                    MinistrySchedulePolicy.spansDay(a, cellDate),
+              )
+              .toList()
+            ..sort((a, b) => a.startTime.compareTo(b.startTime));
+      if (matches.isNotEmpty) {
+        apptsByDay[day] = matches;
       }
     }
 
     final selectedDayAppts = apptsByDay[_selectedDate.day] ?? [];
+    final selectedOfficialBanners = selectedDayAppts
+        .where(MinistrySchedulePolicy.isOfficialBanner)
+        .toList();
+    final selectedRegularAppts = selectedDayAppts
+        .where((a) => !MinistrySchedulePolicy.isOfficialBanner(a))
+        .toList();
     final holidaysOnSelectedDay = BrazilHolidays.onDay(_selectedDate);
     final holidaysByDay = {
       for (final h in BrazilHolidays.inRange(
@@ -200,6 +214,12 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                       cellDate.month == DateTime.now().month &&
                       cellDate.year == DateTime.now().year;
                   final dayAppts = apptsByDay[dayNumber] ?? [];
+                  final dayOfficialBanners = dayAppts
+                      .where(MinistrySchedulePolicy.isOfficialBanner)
+                      .toList();
+                  final dayRegularAppts = dayAppts
+                      .where((a) => !MinistrySchedulePolicy.isOfficialBanner(a))
+                      .toList();
                   final isHoliday = holidaysByDay.contains(dayNumber);
 
                   return InkWell(
@@ -291,11 +311,20 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                                         size: 12,
                                         color: Color(0xFFB45309),
                                       ),
-                                    ] else if (maxVisibleAppts == 0 &&
-                                        dayAppts.isNotEmpty) ...[
+                                    ] else if (dayOfficialBanners
+                                        .isNotEmpty) ...[
+                                      const SizedBox(width: 4),
+                                      const Icon(
+                                        Icons.campaign_rounded,
+                                        size: 11,
+                                        color: Color(0xFF7C3AED),
+                                      ),
+                                    ],
+                                    if (maxVisibleAppts == 0 &&
+                                        dayRegularAppts.isNotEmpty) ...[
                                       const SizedBox(width: 4),
                                       Text(
-                                        '+${dayAppts.length}',
+                                        '+${dayRegularAppts.length}',
                                         style: TextStyle(
                                           fontSize: 8.5,
                                           fontWeight: FontWeight.bold,
@@ -304,11 +333,11 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                                               : const Color(0xFF64748B),
                                         ),
                                       ),
-                                    ] else if (dayAppts.length >
+                                    ] else if (dayRegularAppts.length >
                                         maxVisibleAppts) ...[
                                       const SizedBox(width: 4),
                                       Text(
-                                        '+${dayAppts.length - maxVisibleAppts}',
+                                        '+${dayRegularAppts.length - maxVisibleAppts}',
                                         style: TextStyle(
                                           fontSize: 8.5,
                                           fontWeight: FontWeight.bold,
@@ -321,10 +350,40 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                                   ],
                                 ),
                               ),
+                              if (dayOfficialBanners.isNotEmpty)
+                                Container(
+                                  margin: const EdgeInsets.only(top: 1.5),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 3,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(
+                                      0xFF7C3AED,
+                                    ).withValues(alpha: isDark ? 0.55 : 0.85),
+                                    borderRadius: BorderRadius.circular(3),
+                                  ),
+                                  child: Text(
+                                    dayOfficialBanners.first.title.replaceFirst(
+                                      RegExp(
+                                        r'^\[Evento Teocr[aá]tico\]\s*',
+                                        caseSensitive: false,
+                                      ),
+                                      '',
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 7.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
                               const SizedBox(height: 1),
                               Expanded(
                                 child: ClipRect(
-                                  child: dayAppts.isEmpty
+                                  child: dayRegularAppts.isEmpty
                                       ? const SizedBox.shrink()
                                       : maxVisibleAppts == 0
                                       ? Align(
@@ -337,9 +396,8 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                                               spacing: 2.5,
                                               runSpacing: 2,
                                               children: [
-                                                for (final a in dayAppts.take(
-                                                  4,
-                                                ))
+                                                for (final a
+                                                    in dayRegularAppts.take(4))
                                                   Container(
                                                     width: 5.5,
                                                     height: 5.5,
@@ -351,9 +409,9 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                                                       shape: BoxShape.circle,
                                                     ),
                                                   ),
-                                                if (dayAppts.length > 4)
+                                                if (dayRegularAppts.length > 4)
                                                   Text(
-                                                    '+${dayAppts.length - 4}',
+                                                    '+${dayRegularAppts.length - 4}',
                                                     style: TextStyle(
                                                       fontSize: 7.5,
                                                       fontWeight:
@@ -379,9 +437,10 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                                                 CrossAxisAlignment.stretch,
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              for (final a in dayAppts.take(
-                                                maxVisibleAppts,
-                                              ))
+                                              for (final a
+                                                  in dayRegularAppts.take(
+                                                    maxVisibleAppts,
+                                                  ))
                                                 Builder(
                                                   builder: (context) {
                                                     final color =
@@ -565,7 +624,79 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                         ),
                       ),
                     ],
-                    if (selectedDayAppts.isEmpty)
+                    if (selectedOfficialBanners.isNotEmpty) ...[
+                      ...selectedOfficialBanners.map(
+                        (banner) => InkWell(
+                          onTap: () => _showAppointmentActions(context, banner),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF5B21B6)
+                                        .withValues(alpha: 0.35)
+                                  : const Color(0xFFF3E8FF),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: isDark
+                                    ? const Color(0xFFA78BFA)
+                                    : const Color(0xFF7C3AED),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.campaign_rounded,
+                                  size: 18,
+                                  color: Color(0xFF7C3AED),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        banner.title.replaceFirst(
+                                          RegExp(
+                                            r'^\[Evento Teocr[aá]tico\]\s*',
+                                            caseSensitive: false,
+                                          ),
+                                          '',
+                                        ),
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: isDark
+                                              ? const Color(0xFFDDD6FE)
+                                              : const Color(0xFF5B21B6),
+                                        ),
+                                      ),
+                                      Text(
+                                        'Evento oficial (${AppDateUtils.formatDate(banner.startTime)} – ${AppDateUtils.formatDate(banner.endTime)}) • Permite outros agendamentos no dia',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: isDark
+                                              ? const Color(0xFFC4B5FD)
+                                              : const Color(0xFF6D28D9),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Icon(Icons.more_vert, size: 18),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (selectedRegularAppts.isEmpty)
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
@@ -590,12 +721,28 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                         ),
                       )
                     else
-                      ...selectedDayAppts.map((appt) {
+                      ...selectedRegularAppts.map((appt) {
                         final isDone = appt.status == 'realizado';
                         final color =
                             _AppointmentsScreenState._getAppointmentActivityColor(
                               appt,
                             );
+                        final isBlock =
+                            MinistrySchedulePolicy.canHoldFittedActivities(
+                              appt,
+                            );
+                        final cap = isBlock
+                            ? MinistrySchedulePolicy.blockCapacity(
+                                appt,
+                                allAppts,
+                              )
+                            : null;
+                        final fittedCount = isBlock
+                            ? MinistrySchedulePolicy.childrenOfBlock(
+                                appt,
+                                allAppts,
+                              ).length
+                            : 0;
 
                         return Card(
                           elevation: 1,
@@ -660,7 +807,10 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                               ),
                             ),
                             subtitle: Text(
-                              appt.locationNotes ?? 'Status: ${appt.status}',
+                              cap != null
+                                  ? 'Bloco: ${cap.totalMinutes ~/ 60}h${cap.totalMinutes % 60 > 0 ? "${cap.totalMinutes % 60}m" : ""} • $fittedCount encaixado(s) • ${cap.remainingMinutes}m livres'
+                                  : (appt.locationNotes ??
+                                        'Status: ${appt.status}'),
                               style: TextStyle(
                                 fontSize: 12,
                                 color: isDark
@@ -668,10 +818,26 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                                     : AppTheme.textMuted,
                               ),
                             ),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.more_vert, size: 20),
-                              onPressed: () =>
-                                  _showAppointmentActions(context, appt),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (isBlock)
+                                  IconButton(
+                                    icon: const Icon(
+                                      Icons.playlist_add,
+                                      size: 20,
+                                      color: AppTheme.primaryBlue,
+                                    ),
+                                    tooltip: 'Encaixar Revisitas / Atividades',
+                                    onPressed: () =>
+                                        _showBlockFittingModal(context, appt),
+                                  ),
+                                IconButton(
+                                  icon: const Icon(Icons.more_vert, size: 20),
+                                  onPressed: () =>
+                                      _showAppointmentActions(context, appt),
+                                ),
+                              ],
                             ),
                           ),
                         );
@@ -708,12 +874,16 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                 .where(
                   (a) =>
                       a.deletedAt == null &&
-                      a.startTime.year == day.year &&
-                      a.startTime.month == day.month &&
-                      a.startTime.day == day.day,
+                      MinistrySchedulePolicy.spansDay(a, day),
                 )
                 .toList()
               ..sort((a, b) => a.startTime.compareTo(b.startTime));
+        final dayBanners = dayAppts
+            .where(MinistrySchedulePolicy.isOfficialBanner)
+            .toList();
+        final dayRegular = dayAppts
+            .where((a) => !MinistrySchedulePolicy.isOfficialBanner(a))
+            .toList();
 
         const weekdayNames = [
           'Segunda',
@@ -790,7 +960,65 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                   ],
                 ),
               ),
-              if (dayAppts.isEmpty)
+              if (dayBanners.isNotEmpty)
+                ...dayBanners.map(
+                  (b) => InkWell(
+                    onTap: () => _showAppointmentActions(context, b),
+                    child: Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF5B21B6).withValues(alpha: 0.35)
+                            : const Color(0xFFF3E8FF),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: const Color(0xFF7C3AED).withValues(alpha: 0.6),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.campaign_rounded,
+                            size: 16,
+                            color: Color(0xFF7C3AED),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              b.title.replaceFirst(
+                                RegExp(
+                                  r'^\[Evento Teocr[aá]tico\]\s*',
+                                  caseSensitive: false,
+                                ),
+                                '',
+                              ),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? const Color(0xFFDDD6FE)
+                                    : const Color(0xFF5B21B6),
+                              ),
+                            ),
+                          ),
+                          const Text(
+                            'Faixa oficial',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: Color(0xFF7C3AED),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              if (dayRegular.isEmpty)
                 const Padding(
                   padding: EdgeInsets.all(12),
                   child: Text(
@@ -799,7 +1027,7 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                   ),
                 )
               else
-                ...dayAppts.map((appt) {
+                ...dayRegular.map((appt) {
                   final color =
                       _AppointmentsScreenState._getAppointmentActivityColor(
                         appt,
@@ -857,10 +1085,14 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
         .where(
           (a) =>
               a.deletedAt == null &&
-              a.startTime.year == _selectedDate.year &&
-              a.startTime.month == _selectedDate.month &&
-              a.startTime.day == _selectedDate.day,
+              MinistrySchedulePolicy.spansDay(a, _selectedDate),
         )
+        .toList();
+    final dayBanners = dayAppts
+        .where(MinistrySchedulePolicy.isOfficialBanner)
+        .toList();
+    final timedDayAppts = dayAppts
+        .where((a) => !MinistrySchedulePolicy.isOfficialBanner(a))
         .toList();
 
     return SingleChildScrollView(
@@ -870,118 +1102,167 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 860),
           child: Column(
-            children: List.generate(16, (i) {
-              final hour = 7 + i; // 07:00 às 22:00
-              final hourStart = DateTime(
-                _selectedDate.year,
-                _selectedDate.month,
-                _selectedDate.day,
-                hour,
-                0,
-              );
-              final hourEnd = hourStart.add(const Duration(hours: 1));
-
-              final inThisHour = dayAppts
-                  .where(
-                    (a) =>
-                        a.startTime.isBefore(hourEnd) &&
-                        a.endTime.isAfter(hourStart),
-                  )
-                  .toList();
-
-              return Container(
-                height: 60,
-                decoration: BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(
-                      color: isDark
-                          ? const Color(0xFF334155)
-                          : const Color(0xFFE2E8F0),
-                    ),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 50,
-                      child: Text(
-                        '${hour.toString().padLeft(2, '0')}:00',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: isDark
-                              ? const Color(0xFF94A3B8)
-                              : AppTheme.textMuted,
-                        ),
+            children: [
+              if (dayBanners.isNotEmpty) ...[
+                for (final b in dayBanners)
+                  InkWell(
+                    onTap: () => _showAppointmentActions(context, b),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF5B21B6).withValues(alpha: 0.35)
+                            : const Color(0xFFF3E8FF),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFF7C3AED)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.campaign_rounded,
+                            size: 18,
+                            color: Color(0xFF7C3AED),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${b.title.replaceFirst(RegExp(r'^\[Evento Teocr[aá]tico\]\s*', caseSensitive: false), '')} (${AppDateUtils.formatDate(b.startTime)} – ${AppDateUtils.formatDate(b.endTime)})',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? const Color(0xFFDDD6FE)
+                                    : const Color(0xFF5B21B6),
+                              ),
+                            ),
+                          ),
+                          const Icon(Icons.more_vert, size: 16),
+                        ],
                       ),
                     ),
-                    const VerticalDivider(width: 1),
-                    Expanded(
-                      child: inThisHour.isEmpty
-                          ? InkWell(
-                              onTap: () {
-                                _showNewAppointmentModal(
-                                  context,
-                                  initialDateTime: DateTime(
-                                    _selectedDate.year,
-                                    _selectedDate.month,
-                                    _selectedDate.day,
-                                    hour,
-                                    0,
-                                  ),
-                                );
-                              },
-                              child: const SizedBox.expand(),
-                            )
-                          : ListView.builder(
-                              scrollDirection: Axis.horizontal,
-                              itemCount: inThisHour.length,
-                              itemBuilder: (ctx, idx) {
-                                final appt = inThisHour[idx];
-                                final color =
-                                    _AppointmentsScreenState._getAppointmentActivityColor(
-                                      appt,
-                                    );
-                                return InkWell(
-                                  onTap: () =>
-                                      _showAppointmentActions(context, appt),
-                                  child: Container(
-                                    margin: const EdgeInsets.symmetric(
-                                      horizontal: 4,
-                                      vertical: 4,
+                  ),
+              ],
+              ...List.generate(16, (i) {
+                final hour = 7 + i; // 07:00 às 22:00
+                final hourStart = DateTime(
+                  _selectedDate.year,
+                  _selectedDate.month,
+                  _selectedDate.day,
+                  hour,
+                  0,
+                );
+                final hourEnd = hourStart.add(const Duration(hours: 1));
+
+                final inThisHour = timedDayAppts
+                    .where(
+                      (a) =>
+                          a.startTime.isBefore(hourEnd) &&
+                          a.endTime.isAfter(hourStart),
+                    )
+                    .toList();
+
+                return Container(
+                  height: 60,
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: isDark
+                            ? const Color(0xFF334155)
+                            : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 50,
+                        child: Text(
+                          '${hour.toString().padLeft(2, '0')}:00',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: isDark
+                                ? const Color(0xFF94A3B8)
+                                : AppTheme.textMuted,
+                          ),
+                        ),
+                      ),
+                      const VerticalDivider(width: 1),
+                      Expanded(
+                        child: inThisHour.isEmpty
+                            ? InkWell(
+                                onTap: () {
+                                  _showNewAppointmentModal(
+                                    context,
+                                    initialDateTime: DateTime(
+                                      _selectedDate.year,
+                                      _selectedDate.month,
+                                      _selectedDate.day,
+                                      hour,
+                                      0,
                                     ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: color.withValues(
-                                        alpha: isDark ? 0.35 : 0.15,
+                                  );
+                                },
+                                child: const SizedBox.expand(),
+                              )
+                            : ListView.builder(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: inThisHour.length,
+                                itemBuilder: (ctx, idx) {
+                                  final appt = inThisHour[idx];
+                                  final color =
+                                      _AppointmentsScreenState._getAppointmentActivityColor(
+                                        appt,
+                                      );
+                                  return InkWell(
+                                    onTap: () =>
+                                        _showAppointmentActions(context, appt),
+                                    child: Container(
+                                      margin: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 4,
                                       ),
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(
-                                        color: color.withValues(alpha: 0.6),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
                                       ),
-                                    ),
-                                    child: Center(
-                                      child: Text(
-                                        '${AppDateUtils.formatTime(appt.startTime)} ${appt.title}',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: isDark ? Colors.white : color,
+                                      decoration: BoxDecoration(
+                                        color: color.withValues(
+                                          alpha: isDark ? 0.35 : 0.15,
+                                        ),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: color.withValues(alpha: 0.6),
+                                        ),
+                                      ),
+                                      child: Center(
+                                        child: Text(
+                                          '${AppDateUtils.formatTime(appt.startTime)} ${appt.title}',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.bold,
+                                            color: isDark
+                                                ? Colors.white
+                                                : color,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                );
-                              },
-                            ),
-                    ),
-                  ],
-                ),
-              );
-            }),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+            ],
           ),
         ),
       ),
@@ -1275,6 +1556,30 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
               ? AppointmentDetailPane(
                   appt: selectedAppt,
                   person: selectedPerson,
+                  onEdit: () =>
+                      _showEditAppointmentModal(context, selectedAppt),
+                  onFitActivities:
+                      MinistrySchedulePolicy.canHoldFittedActivities(
+                        selectedAppt,
+                      )
+                      ? () => _showBlockFittingModal(context, selectedAppt)
+                      : null,
+                  blockCapacitySummary:
+                      MinistrySchedulePolicy.canHoldFittedActivities(
+                        selectedAppt,
+                      )
+                      ? () {
+                          final c = MinistrySchedulePolicy.blockCapacity(
+                            selectedAppt,
+                            activeAppts,
+                          );
+                          final cnt = MinistrySchedulePolicy.childrenOfBlock(
+                            selectedAppt,
+                            activeAppts,
+                          ).length;
+                          return '${c.usedMinutes}m encaixados ($cnt atividade(s)) • ${c.remainingMinutes}m livres de ${c.totalMinutes}m';
+                        }()
+                      : null,
                   onReschedule: () =>
                       _showRescheduleModal(context, selectedAppt),
                   onMarkDone: () async {
@@ -1299,7 +1604,8 @@ extension _AppointmentsCalendarViews on _AppointmentsScreenState {
                       : null,
                   onAddToGoogleCalendar: () =>
                       _exportToGoogleCalendar(selectedAppt),
-                  onDelete: () => _deleteAppointment(selectedAppt),
+                  onDelete: () =>
+                      _confirmAndDeleteAppointment(context, selectedAppt),
                 )
               : AppointmentPlaceholderPane(isDark: isDark),
         ),

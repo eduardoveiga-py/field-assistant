@@ -10,6 +10,8 @@ import '../core/app_logger.dart';
 import '../core/biometric_auth_service.dart';
 import '../core/sync_timestamp.dart';
 import '../database/app_database.dart';
+import '../sync/supabase_sync_service.dart';
+import 'delegated_email_relay_service.dart';
 import 'email_account_model.dart';
 import 'email_contacts_manager.dart';
 import 'email_html_sanitizer.dart';
@@ -36,6 +38,7 @@ class EmailMutationResult {
   final int localUpdated;
   final int remoteSynced;
   final int queuedOffline;
+  final int delegatedRelay;
   final List<String> warnings;
   final bool hasReadOnlyAccountNotice;
 
@@ -43,6 +46,7 @@ class EmailMutationResult {
     required this.localUpdated,
     this.remoteSynced = 0,
     this.queuedOffline = 0,
+    this.delegatedRelay = 0,
     this.warnings = const [],
     this.hasReadOnlyAccountNotice = false,
   });
@@ -50,7 +54,7 @@ class EmailMutationResult {
 
 /// Coordena a sincronização bidirecional multi-protocolo de e-mails
 /// (Gmail REST API, Microsoft Graph API, Exchange ActiveSync e IMAP/JW.org)
-/// preservando integridade offline, histórico completo de pastas e resposta no servidor.
+/// preservando integridade offline, histórico completo de pastas e relay E2EE.
 class EmailSyncCoordinator {
   static const String _rawBytesScrubKey = 'email_rawbytes_scrubbed_v1';
   static const String _pendingRemoteActionsKey =
@@ -61,6 +65,7 @@ class EmailSyncCoordinator {
   final ExchangeReadService? exchangeService;
   final GmailOAuthService? gmailService;
   final MicrosoftOAuthService? microsoftService;
+  final DelegatedEmailRelayService? relayService;
 
   EmailSyncCoordinator(
     this.db, {
@@ -68,7 +73,17 @@ class EmailSyncCoordinator {
     this.exchangeService,
     this.gmailService,
     this.microsoftService,
+    this.relayService,
   });
+
+  DelegatedEmailRelayService get _relay =>
+      relayService ??
+      DelegatedEmailRelayService(
+        db,
+        gmailService: gmailService,
+        microsoftService: microsoftService,
+        jwEmailService: jwEmailService,
+      );
 
   /// Remove `rawBytes` serializados por versões anteriores no SQLite/IndexedDB e SyncQueue,
   /// recuperando PWAs congelados por blobs JSON gigantes sem perder mensagens ou `base64`.
@@ -219,7 +234,14 @@ class EmailSyncCoordinator {
 
   /// Formata exceções de sincronização em mensagens amigáveis e orientativas
   static String friendlyErrorMessage(Object e, [EmailAccount? acc]) {
-    final msg = e.toString().toLowerCase();
+    if (e is GmailScopeAuthorizationRequiredException) {
+      return e.message;
+    }
+    final raw = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    final msg = raw.toLowerCase();
+    if (msg.contains('403') || msg.contains('gmail api')) {
+      return raw;
+    }
     final isAuthError =
         e is JwEmailAuthException ||
         msg.contains('401') ||
@@ -288,10 +310,24 @@ class EmailSyncCoordinator {
 
   Future<Set<String>> _loadPendingRemoteMessageIds() async {
     final pending = await _loadPendingRemoteActions();
-    return pending
+    final ids = pending
         .map((a) => (a['entryId'] as String?) ?? '')
         .where((id) => id.isNotEmpty)
         .toSet();
+    final relayRows =
+        await (db.select(db.emailRemoteActions)..where(
+              (t) =>
+                  t.deletedAt.isNull() &
+                  (t.status.equals('pending') | t.status.equals('claimed')),
+            ))
+            .get();
+    for (final row in relayRows) {
+      final tid = row.targetEntryId?.trim() ?? '';
+      if (tid.isNotEmpty) {
+        ids.add(tid);
+      }
+    }
+    return ids;
   }
 
   /// Persiste mensagens sincronizadas no banco local em lotes transacionais,
@@ -375,6 +411,7 @@ class EmailSyncCoordinator {
                       jsonDecode(existing.metadata) as Map,
                     )
                   : <String, dynamic>{};
+              if (existingMeta['pendingRelay'] == true) continue;
               final rawExistingEmail = existingMeta['email'];
               if (rawExistingEmail is! Map) continue;
               final existingEmailMap = Map<String, dynamic>.from(
@@ -691,7 +728,13 @@ class EmailSyncCoordinator {
             db,
           );
           if (pass == null || pass.trim().isEmpty) {
-            failed.add('${acc.name}: senha não configurada');
+            if (SupabaseSyncService.isInitialized) {
+              AppLogger.info(
+                '${acc.name}: sem credenciais locais — leituras e alterações sincronizadas via E2EE.',
+              );
+            } else {
+              failed.add('${acc.name}: senha não configurada');
+            }
             continue;
           }
 
@@ -975,8 +1018,8 @@ class EmailSyncCoordinator {
 
     var remoteSynced = 0;
     var queuedOffline = 0;
+    var delegatedRelay = 0;
     final warnings = <String>[];
-    var readOnlyNotice = false;
 
     if (toTrashMsgs.isNotEmpty) {
       final res = await _pushMutationsToServers(
@@ -989,8 +1032,8 @@ class EmailSyncCoordinator {
       );
       remoteSynced += res.remoteSynced;
       queuedOffline += res.queuedOffline;
+      delegatedRelay += res.delegatedRelay;
       warnings.addAll(res.warnings);
-      readOnlyNotice = readOnlyNotice || res.hasReadOnlyAccountNotice;
     }
 
     if (permMsgs.isNotEmpty) {
@@ -1004,17 +1047,44 @@ class EmailSyncCoordinator {
       );
       remoteSynced += res.remoteSynced;
       queuedOffline += res.queuedOffline;
+      delegatedRelay += res.delegatedRelay;
       warnings.addAll(res.warnings);
-      readOnlyNotice = readOnlyNotice || res.hasReadOnlyAccountNotice;
     }
 
     return EmailMutationResult(
       localUpdated: localCount,
       remoteSynced: remoteSynced,
       queuedOffline: queuedOffline,
+      delegatedRelay: delegatedRelay,
       warnings: warnings,
-      hasReadOnlyAccountNotice: readOnlyNotice,
     );
+  }
+
+  Future<bool> _hasLocalWriteCredentials(EmailAccount acc) async {
+    if (acc.incomingProtocol == 'gmail_api' && gmailService != null) {
+      return true;
+    }
+    if (acc.incomingProtocol == 'microsoft_graph' && microsoftService != null) {
+      return true;
+    }
+    final stubAction = EmailRemoteActionEntry(
+      id: 'probe',
+      accountId: acc.id,
+      actionType: 'email_read',
+      targetEntryId: null,
+      payloadJson: jsonEncode({'accountEmail': acc.email}),
+      clientRequestId: 'probe',
+      status: 'pending',
+      claimedByDeviceId: null,
+      claimedAt: null,
+      executedAt: null,
+      errorMessage: null,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+      deletedAt: null,
+      revision: 1,
+    );
+    return _relay.canExecuteActionLocally(stubAction, [acc]);
   }
 
   Future<EmailMutationResult> _pushMutationsToServers({
@@ -1029,26 +1099,12 @@ class EmailSyncCoordinator {
   }) async {
     var remoteSynced = 0;
     var queuedOffline = 0;
-    var readOnlyNotice = false;
+    var delegatedRelay = 0;
     final warnings = <String>[];
 
     for (final msg in messages) {
       final acc = _resolveAccountForMessage(msg, accounts);
       if (acc == null) continue;
-
-      if (acc.incomingProtocol == 'exchange') {
-        readOnlyNotice = true;
-        continue;
-      }
-
-      if (kIsWeb &&
-          acc.incomingProtocol != 'gmail_api' &&
-          acc.incomingProtocol != 'microsoft_graph') {
-        warnings.add(
-          '${acc.name}: alteração aplicada localmente (IMAP direto indisponível na Web).',
-        );
-        continue;
-      }
 
       var remoteId = await _resolveEffectiveRemoteId(msg);
       final isOAuthProtocol =
@@ -1065,11 +1121,27 @@ class EmailSyncCoordinator {
           sentDateUtc: msg.date,
         );
         if (resolved == null || isLocalSyntheticMessageId(resolved)) {
-          // Registro puramente local (ex.: rascunho/enviada sem ItemId no servidor):
-          // não envia UUID sintético para o Graph/Gmail para evitar HTTP 400 ErrorInvalidIdMalformed.
+          // Registro puramente local sem ItemId ainda: delega apenas se acabou
+          // de ser enfileirado via E2EE ou ignora se rascunho puramente local.
           continue;
         }
         remoteId = resolved;
+      }
+
+      final canExecuteDirect = await _hasLocalWriteCredentials(acc);
+      if (!canExecuteDirect) {
+        await _relay.enqueueEmailMutation(
+          msg: msg,
+          acc: acc,
+          actionType: actionType,
+          isRead: isRead,
+          targetFolderName: targetFolderName,
+          permanent: permanent,
+          remoteIdOverride: remoteId,
+        );
+        queuedOffline++;
+        delegatedRelay++;
+        continue;
       }
 
       final actionMap = <String, dynamic>{
@@ -1102,15 +1174,26 @@ class EmailSyncCoordinator {
           continue;
         }
         AppLogger.warning(
-          'Falha ao enviar alteração "$actionType" para ${acc.name}; enfileirando para retry offline',
+          'Falha ao enviar alteração "$actionType" para ${acc.name}; delegando na fila E2EE',
           e,
           st,
         );
-        await _enqueuePendingRemoteAction(actionMap);
-        queuedOffline++;
-        warnings.add(
-          '${acc.name}: alterado localmente; sincronização com o servidor ficou pendente (${friendlyErrorMessage(e, acc)}).',
+        await _relay.enqueueEmailMutation(
+          msg: msg,
+          acc: acc,
+          actionType: actionType,
+          isRead: isRead,
+          targetFolderName: targetFolderName,
+          permanent: permanent,
+          remoteIdOverride: remoteId,
         );
+        queuedOffline++;
+        delegatedRelay++;
+        if (!SupabaseSyncService.isInitialized) {
+          warnings.add(
+            '${acc.name}: alterado localmente; sincronização com o servidor ficou pendente (${friendlyErrorMessage(e, acc)}).',
+          );
+        }
       }
     }
 
@@ -1118,8 +1201,8 @@ class EmailSyncCoordinator {
       localUpdated: localCount,
       remoteSynced: remoteSynced,
       queuedOffline: queuedOffline,
+      delegatedRelay: delegatedRelay,
       warnings: warnings,
-      hasReadOnlyAccountNotice: readOnlyNotice,
     );
   }
 
@@ -1262,7 +1345,114 @@ class EmailSyncCoordinator {
           );
           break;
       }
+    } else if (!kIsWeb && acc.incomingProtocol == 'exchange') {
+      final pass = await EmailAccountsManager.getAccountPassword(acc.id, db);
+      final legPass = (pass == null || pass.trim().isEmpty)
+          ? await const FlutterSecureStorage().read(key: 'eas_password')
+          : pass;
+      if (legPass == null || legPass.trim().isEmpty) {
+        throw const ExchangeException('Senha Exchange não configurada.');
+      }
+      final easDeviceId =
+          (await const FlutterSecureStorage().read(key: 'jw_eas_device_id')) ??
+          await _relay.resolveDeviceId();
+      final session = ExchangeProtocolSession(
+        host: acc.incomingHost,
+        username: acc.username,
+        password: legPass,
+        deviceId: easDeviceId,
+      );
+      try {
+        final folders = await session.mailFolders();
+        final entryId =
+            action['entryId'] as String? ??
+            DelegatedEmailRelayService.normalizeEntryId(messageId);
+        final entryRow = await (db.select(
+          db.inboxEntries,
+        )..where((t) => t.id.equals(entryId))).getSingleOrNull();
+        String folderId = action['mailboxPath'] as String? ?? '';
+        String serverId = messageId;
+        if (entryRow != null && entryRow.metadata.isNotEmpty) {
+          try {
+            final meta = jsonDecode(entryRow.metadata) as Map<String, dynamic>;
+            folderId = meta['easCollectionId']?.toString() ?? folderId;
+            serverId = meta['easServerId']?.toString() ?? serverId;
+          } catch (e, st) {
+            AppLogger.debug(
+              'Metadados Exchange inválidos ao executar mutação em $entryId: $e',
+              st,
+            );
+          }
+        }
+        if (folderId.isEmpty ||
+            folderId == 'INBOX' ||
+            folderId == 'Caixa de Entrada') {
+          folderId = await session.inboxId();
+        }
+        switch (type) {
+          case 'read':
+            await session.markEmailRead(
+              folderId: folderId,
+              serverId: serverId,
+              isRead: isRead,
+            );
+            break;
+          case 'move':
+            final dst = _matchExchangeFolder(folders, targetFolder);
+            if (dst == null) {
+              throw StateError(
+                'Pasta Exchange "$targetFolder" não encontrada.',
+              );
+            }
+            await session.moveEmail(
+              serverId: serverId,
+              srcFolderId: folderId,
+              dstFolderId: dst.serverId,
+            );
+            break;
+          case 'delete':
+            await session.deleteEmail(
+              serverId: serverId,
+              folderId: folderId,
+              permanent: permanent,
+            );
+            break;
+        }
+      } finally {
+        session.close();
+      }
     }
+  }
+
+  static dynamic _matchExchangeFolder(List<dynamic> folders, String target) {
+    final lower = target.trim().toLowerCase();
+    for (final f in folders) {
+      final typeName = f.type.toString().toLowerCase();
+      if ((lower == 'lixeira' || lower == 'trash') &&
+          typeName.contains('deleted')) {
+        return f;
+      }
+      if ((lower == 'enviadas' || lower == 'enviados' || lower == 'sent') &&
+          typeName.contains('sent')) {
+        return f;
+      }
+      if ((lower == 'rascunhos' || lower == 'drafts') &&
+          typeName.contains('draft')) {
+        return f;
+      }
+      if ((lower == 'caixa de entrada' || lower == 'inbox') &&
+          typeName.contains('inbox')) {
+        return f;
+      }
+      if ((lower == 'spam' || lower == 'junk') && typeName.contains('junk')) {
+        return f;
+      }
+      if ((f.displayName?.toString().trim().toLowerCase() ?? '') == lower ||
+          f.serverId == target) {
+        return f;
+      }
+    }
+    return null;
   }
 
   Future<List<Map<String, dynamic>>> _loadPendingRemoteActions() async {
@@ -1292,112 +1482,129 @@ class EmailSyncCoordinator {
         );
   }
 
-  Future<void> _enqueuePendingRemoteAction(Map<String, dynamic> action) async {
-    final queue = await _loadPendingRemoteActions();
-    final keyEntry = action['entryId'] as String? ?? '';
-    final actionType = action['action'] as String? ?? '';
-    // Substitui mutação idempotente do mesmo tipo e mensagem para evitar redundância
-    queue.removeWhere(
-      (item) => item['entryId'] == keyEntry && item['action'] == actionType,
-    );
-    queue.add(action);
-    await _savePendingRemoteActions(queue);
-  }
-
-  /// Tenta enviar mutações remotas enfileiradas durante uso offline.
+  /// Tenta enviar mutações remotas enfileiradas durante uso offline e reivindicar
+  /// ações delegadas entre dispositivos via E2EE (`email_remote_actions`).
   Future<List<String>> flushPendingRemoteActions(
     List<EmailAccount> accounts, {
     bool interactive = false,
   }) async {
-    final queue = await _loadPendingRemoteActions();
-    if (queue.isEmpty) return const [];
-
-    final remaining = <Map<String, dynamic>>[];
     final warnings = <String>[];
-    for (final action in queue) {
-      final accId = action['accountId'] as String?;
-      final accEmail = (action['accountEmail'] as String? ?? '').toLowerCase();
-      final acc = accounts
-          .where(
-            (a) =>
-                (accId != null && a.id == accId) ||
-                a.email.toLowerCase() == accEmail,
-          )
-          .firstOrNull;
-      if (acc == null) continue;
-      if (kIsWeb &&
-          acc.incomingProtocol != 'gmail_api' &&
-          acc.incomingProtocol != 'microsoft_graph') {
-        remaining.add(action);
-        continue;
-      }
-
-      // Saneamento automático de ações legadas com ID sintético local (ex.: UUIDv4 enfileirado anteriormente)
-      final queuedRemoteId =
-          (action['remoteId'] as String?) ??
-          (action['messageId'] as String? ?? '');
-      if ((acc.incomingProtocol == 'microsoft_graph' ||
-              acc.incomingProtocol == 'gmail_api') &&
-          isLocalSyntheticMessageId(queuedRemoteId)) {
-        final entryId = action['entryId'] as String? ?? '';
-        String subject = '';
-        DateTime? sentAt;
-        if (entryId.isNotEmpty) {
-          final row = await (db.select(
-            db.inboxEntries,
-          )..where((t) => t.id.equals(entryId))).getSingleOrNull();
-          if (row != null && row.metadata.isNotEmpty) {
-            try {
-              final meta = jsonDecode(row.metadata) as Map<String, dynamic>;
-              final emailRaw = meta['email'];
-              if (emailRaw is Map) {
-                subject = emailRaw['subject']?.toString() ?? '';
-                sentAt = DateTime.tryParse(emailRaw['date']?.toString() ?? '');
-              }
-            } catch (_) {}
-          }
-        }
-        final resolved = subject.isNotEmpty
-            ? await _tryResolveSyntheticRemoteId(
-                acc: acc,
-                entryId: entryId,
-                subject: subject,
-                sentDateUtc: sentAt,
-              )
-            : null;
-        if (resolved == null || isLocalSyntheticMessageId(resolved)) {
-          // Descarta ação impossível de enviar (evita loop infinito de HTTP 400 ErrorInvalidIdMalformed).
-          continue;
-        }
-        action['remoteId'] = resolved;
-      }
-
-      try {
-        await _executeSingleRemoteAction(
-          action,
-          acc: acc,
-          interactive: interactive,
-        );
-      } catch (e, st) {
-        if (_isPermanentInvalidIdOrMissingError(e)) {
-          AppLogger.info(
-            'Ação pendente descartada por ID inválido ou inexistente no servidor (${action['action']} / ${acc.name}): $e',
+    final queue = await _loadPendingRemoteActions();
+    if (queue.isNotEmpty) {
+      final remaining = <Map<String, dynamic>>[];
+      for (final action in queue) {
+        final accId = action['accountId'] as String?;
+        final accEmail = (action['accountEmail'] as String? ?? '')
+            .toLowerCase();
+        final acc = accounts
+            .where(
+              (a) =>
+                  (accId != null && a.id == accId) ||
+                  a.email.toLowerCase() == accEmail,
+            )
+            .firstOrNull;
+        if (acc == null) continue;
+        if (!await _hasLocalWriteCredentials(acc)) {
+          await _relay.enqueueEmailMutation(
+            msg: JwEmailMessage(
+              id: action['messageId'] as String? ?? '',
+              subject: '',
+              from: acc.email,
+              to: '',
+              date: DateTime.now(),
+              bodyText: '',
+              accountEmail: acc.email,
+              remoteUid: action['remoteUid'] as int?,
+              folderId: action['mailboxPath'] as String?,
+              isRead: action['isRead'] as bool? ?? true,
+            ),
+            acc: acc,
+            actionType: action['action'] as String? ?? 'read',
+            isRead: action['isRead'] as bool?,
+            targetFolderName: action['targetFolderName'] as String?,
+            permanent: action['permanent'] as bool? ?? false,
+            remoteIdOverride: action['remoteId'] as String?,
           );
           continue;
         }
-        AppLogger.warning(
-          'Falha ao reenviar ação pendente de e-mail (${action['action']}) para ${acc.name}',
-          e,
-          st,
-        );
-        remaining.add(action);
-        warnings.add(
-          '${acc.name}: ação pendente aguardando conexão (${friendlyErrorMessage(e, acc)}).',
-        );
+
+        // Saneamento automático de ações legadas com ID sintético local (ex.: UUIDv4 enfileirado anteriormente)
+        final queuedRemoteId =
+            (action['remoteId'] as String?) ??
+            (action['messageId'] as String? ?? '');
+        if ((acc.incomingProtocol == 'microsoft_graph' ||
+                acc.incomingProtocol == 'gmail_api') &&
+            isLocalSyntheticMessageId(queuedRemoteId)) {
+          final entryId = action['entryId'] as String? ?? '';
+          String subject = '';
+          DateTime? sentAt;
+          if (entryId.isNotEmpty) {
+            final row = await (db.select(
+              db.inboxEntries,
+            )..where((t) => t.id.equals(entryId))).getSingleOrNull();
+            if (row != null && row.metadata.isNotEmpty) {
+              try {
+                final meta = jsonDecode(row.metadata) as Map<String, dynamic>;
+                final emailRaw = meta['email'];
+                if (emailRaw is Map) {
+                  subject = emailRaw['subject']?.toString() ?? '';
+                  sentAt = DateTime.tryParse(
+                    emailRaw['date']?.toString() ?? '',
+                  );
+                }
+              } catch (e, st) {
+                AppLogger.debug(
+                  'Metadados indisponíveis para resolver subject/date de $entryId: $e',
+                  st,
+                );
+              }
+            }
+          }
+          final resolved = subject.isNotEmpty
+              ? await _tryResolveSyntheticRemoteId(
+                  acc: acc,
+                  entryId: entryId,
+                  subject: subject,
+                  sentDateUtc: sentAt,
+                )
+              : null;
+          if (resolved == null || isLocalSyntheticMessageId(resolved)) {
+            continue;
+          }
+          action['remoteId'] = resolved;
+        }
+
+        try {
+          await _executeSingleRemoteAction(
+            action,
+            acc: acc,
+            interactive: interactive,
+          );
+        } catch (e, st) {
+          if (_isPermanentInvalidIdOrMissingError(e)) {
+            AppLogger.info(
+              'Ação pendente descartada por ID inválido ou inexistente no servidor (${action['action']} / ${acc.name}): $e',
+            );
+            continue;
+          }
+          AppLogger.warning(
+            'Falha ao reenviar ação pendente de e-mail (${action['action']}) para ${acc.name}',
+            e,
+            st,
+          );
+          remaining.add(action);
+          warnings.add(
+            '${acc.name}: ação pendente aguardando conexão (${friendlyErrorMessage(e, acc)}).',
+          );
+        }
       }
+      await _savePendingRemoteActions(remaining);
     }
 
-    await _savePendingRemoteActions(remaining);
+    final relayRes = await _relay.processPendingRelayActions(
+      interactive: interactive,
+    );
+    warnings.addAll(relayRes.warnings);
     return warnings;
   }
 }

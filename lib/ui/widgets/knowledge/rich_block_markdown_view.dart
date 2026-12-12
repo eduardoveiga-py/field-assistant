@@ -1,10 +1,11 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../../../knowledge/inline_image_config.dart';
 import '../app_inline_image_view.dart';
-import '../app_reference_viewer.dart';
 import '../highlight_text_helper.dart';
 import '../markdown_preview_text.dart';
+import '../wrapped_image_text_block.dart';
 
 /// Blocos estruturados suportados no Segundo Cérebro estilo Notion:
 /// - `<details><summary>...</summary>...</details>` ou `:::toggle ... :::`
@@ -81,6 +82,11 @@ class SecondBrainBlockParser {
     final norm = raw.replaceAll('\r\n', '\n');
     if (norm.contains('<details>') ||
         norm.contains(':::toggle') ||
+        norm.contains('"imgcfg:') ||
+        RegExp(
+          r'<(?:p|span)\b[^>]*style\s*=',
+          caseSensitive: false,
+        ).hasMatch(norm) ||
         RegExp(
           r'^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING)\]',
           multiLine: true,
@@ -139,6 +145,9 @@ class SecondBrainBlockParser {
       RegExp(r'!\[([^\]]*)\]\([^\)]+\)'),
       (m) => (m.group(1) ?? '').trim(),
     );
+    out = out
+        .replaceAll(RegExp(r'</?p\b[^>]*>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'</?span\b[^>]*>', caseSensitive: false), '');
     out = out.replaceAllMapped(
       RegExp(r'\[\[([^\[\]\n|]+)(?:\|([^\[\]\n]+))?\]\]'),
       (m) => (m.group(2) ?? m.group(1) ?? '').trim(),
@@ -751,6 +760,122 @@ class _RichTextWithImagesSegmentState
     super.dispose();
   }
 
+  static TextAlign _parseAlignAttr(String attrs) {
+    final m = RegExp(
+      r'text-align\s*:\s*(left|center|right|justify)',
+      caseSensitive: false,
+    ).firstMatch(attrs);
+    switch ((m?.group(1) ?? '').toLowerCase()) {
+      case 'center':
+        return TextAlign.center;
+      case 'right':
+        return TextAlign.right;
+      case 'justify':
+        return TextAlign.justify;
+      default:
+        return TextAlign.start;
+    }
+  }
+
+  static double _parseMarginLeftAttr(String attrs) {
+    final m = RegExp(
+      r'margin-left\s*:\s*(\d+)px',
+      caseSensitive: false,
+    ).firstMatch(attrs);
+    final px = int.tryParse(m?.group(1) ?? '') ?? 0;
+    return (px.clamp(0, 120)).toDouble();
+  }
+
+  Widget _buildAlignedTextSegment(
+    String rawSegment, {
+    required int rawStart,
+    required int rawEnd,
+  }) {
+    final pTagRegex = RegExp(
+      r'^<p\b([^>]*)>([\s\S]*)</p>\s*$',
+      caseSensitive: false,
+    );
+    final lines = rawSegment.split('\n');
+    final hasAnyParagraphStyle = lines.any((l) => pTagRegex.hasMatch(l));
+    if (!hasAnyParagraphStyle) {
+      return MarkdownPreviewText(
+        text: rawSegment,
+        overflow: TextOverflow.clip,
+        selectable: true,
+        allowHighlights: widget.allowHighlights,
+        onContentUpdated: widget.onChunkUpdated == null
+            ? null
+            : (updatedSlice) async {
+                final full = widget.markdown.replaceRange(
+                  rawStart,
+                  rawEnd,
+                  updatedSlice,
+                );
+                await widget.onChunkUpdated?.call(full);
+              },
+        onLinkTap: widget.onLinkTap,
+        style: widget.style,
+      );
+    }
+
+    final lineWidgets = <Widget>[];
+    var lineCursor = rawStart;
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final lineStart = lineCursor;
+      final lineEnd = (lineStart + line.length).clamp(
+        0,
+        widget.markdown.length,
+      );
+      lineCursor += line.length + 1;
+
+      final pM = pTagRegex.firstMatch(line);
+      final align = pM != null
+          ? _parseAlignAttr(pM.group(1) ?? '')
+          : TextAlign.start;
+      final indentPx = pM != null
+          ? _parseMarginLeftAttr(pM.group(1) ?? '')
+          : 0.0;
+      final body = pM != null ? (pM.group(2) ?? '') : line;
+      if (body.isEmpty) {
+        lineWidgets.add(const SizedBox(height: 8));
+        continue;
+      }
+      lineWidgets.add(
+        Padding(
+          padding: EdgeInsets.only(left: indentPx, bottom: 2),
+          child: MarkdownPreviewText(
+            text: body,
+            textAlign: align,
+            overflow: TextOverflow.clip,
+            selectable: true,
+            allowHighlights: widget.allowHighlights,
+            onContentUpdated: widget.onChunkUpdated == null
+                ? null
+                : (updatedLine) async {
+                    final rebuilt = pM != null
+                        ? '<p style="${pM.group(1)!.replaceFirst(RegExp(r'^\s*style\s*=\s*"|"$'), '')}">$updatedLine</p>'
+                        : updatedLine;
+                    final full = widget.markdown.replaceRange(
+                      lineStart,
+                      lineEnd,
+                      rebuilt,
+                    );
+                    await widget.onChunkUpdated?.call(full);
+                  },
+            onLinkTap: widget.onLinkTap,
+            style: widget.style,
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: lineWidgets,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     for (final r in _recognizers) {
@@ -758,111 +883,116 @@ class _RichTextWithImagesSegmentState
     }
     _recognizers.clear();
 
-    final mediaRegex = RegExp(
-      r'!\[([^\]]*)\]\(([^\)]+)\)|(?:<u\b[^>]*>)?\[([^\]]*)\]\((app://ref/picture/[^)\s]+)\)(?:</u>)?',
-      multiLine: true,
-      caseSensitive: false,
-    );
-    final matches = mediaRegex.allMatches(widget.markdown).toList();
+    final matches = InlineImageConfig.imageRegex
+        .allMatches(widget.markdown)
+        .toList();
     if (matches.isEmpty) {
-      return MarkdownPreviewText(
-        text: widget.markdown,
-        overflow: TextOverflow.clip,
-        selectable: true,
-        allowHighlights: widget.allowHighlights,
-        onContentUpdated: widget.onChunkUpdated,
-        onLinkTap: widget.onLinkTap,
-        style: widget.style,
+      return _buildAlignedTextSegment(
+        widget.markdown,
+        rawStart: 0,
+        rawEnd: widget.markdown.length,
       );
     }
 
     final children = <Widget>[];
     var cursor = 0;
-    for (final m in matches) {
+    for (var i = 0; i < matches.length; i++) {
+      final m = matches[i];
+      if (m.start < cursor) continue;
+
       if (m.start > cursor) {
         final slice = widget.markdown.substring(cursor, m.start).trim();
         if (slice.isNotEmpty) {
           children.add(
-            MarkdownPreviewText(
-              text: slice,
-              overflow: TextOverflow.clip,
-              selectable: true,
-              allowHighlights: widget.allowHighlights,
-              onContentUpdated: (updatedSlice) async {
-                final full = widget.markdown.replaceRange(
-                  cursor,
-                  m.start,
-                  updatedSlice,
-                );
-                await widget.onChunkUpdated?.call(full);
-              },
-              onLinkTap: widget.onLinkTap,
-              style: widget.style,
-            ),
+            _buildAlignedTextSegment(slice, rawStart: cursor, rawEnd: m.start),
           );
+          children.add(const SizedBox(height: 6));
         }
       }
+
       final alt = HighlightTextHelper.stripHighlightTags(
         m.group(1) ?? m.group(3) ?? '',
-      ).trim();
-      final src = (m.group(2) ?? m.group(4) ?? '').trim();
+      ).replaceFirst(RegExp(r'^🖼️\s*'), '').trim();
+      final target = m.group(1) != null
+          ? InlineImageConfig.parseMarkdownTarget(m.group(2) ?? '')
+          : (src: (m.group(4) ?? '').trim(), config: const InlineImageConfig());
+      final src = target.src;
+      final cfg = target.config;
+      final safeAlt = alt.isEmpty ? 'Imagem' : alt;
+
+      var nextCursor = m.end;
+      while (nextCursor < widget.markdown.length &&
+          (widget.markdown[nextCursor] == '\n' ||
+              widget.markdown[nextCursor] == '\r')) {
+        nextCursor++;
+      }
+
+      if (src.isNotEmpty &&
+          (cfg.wrapMode == InlineImageWrapMode.left ||
+              cfg.wrapMode == InlineImageWrapMode.right)) {
+        final nextImgStart = (i + 1 < matches.length)
+            ? matches[i + 1].start
+            : widget.markdown.length;
+        final adjacentSlice = widget.markdown
+            .substring(nextCursor, nextImgStart)
+            .trim();
+        if (adjacentSlice.isNotEmpty) {
+          children.add(
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: WrappedImageTextBlock(
+                src: src,
+                alt: safeAlt,
+                config: cfg,
+                adjacentMarkdown: adjacentSlice,
+                style: widget.style,
+                allowHighlights: widget.allowHighlights,
+                onLinkTap: widget.onLinkTap,
+                onContentUpdated: widget.onChunkUpdated == null
+                    ? null
+                    : (updatedAdjacent) async {
+                        final full = widget.markdown.replaceRange(
+                          nextCursor,
+                          nextImgStart,
+                          updatedAdjacent,
+                        );
+                        await widget.onChunkUpdated?.call(full);
+                      },
+              ),
+            ),
+          );
+          cursor = nextImgStart;
+          continue;
+        }
+      }
+
       if (src.isNotEmpty) {
+        final imageCard = AppInlineImageView(
+          src: src,
+          alt: safeAlt,
+          config: cfg,
+          maxHeight: 260,
+        );
         children.add(
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
-            child: InkWell(
-              onTap: src.startsWith('app://ref/')
-                  ? () => AppReferenceViewer.openUrl(context, src)
-                  : null,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: AppInlineImageView(
-                      src: src,
-                      alt: alt.isEmpty ? 'Imagem' : alt,
-                    ),
-                  ),
-                  if (alt.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        alt,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
+            child: cfg.wrapMode == InlineImageWrapMode.center
+                ? Center(child: imageCard)
+                : Align(alignment: Alignment.centerLeft, child: imageCard),
           ),
         );
       }
-      cursor = m.end;
+      cursor = nextCursor;
     }
 
     if (cursor < widget.markdown.length) {
       final tail = widget.markdown.substring(cursor).trim();
       if (tail.isNotEmpty) {
         children.add(
-          MarkdownPreviewText(
-            text: tail,
-            overflow: TextOverflow.clip,
-            selectable: true,
-            allowHighlights: widget.allowHighlights,
-            onContentUpdated: (updatedTail) async {
-              final full = widget.markdown.replaceRange(
-                cursor,
-                widget.markdown.length,
-                updatedTail,
-              );
-              await widget.onChunkUpdated?.call(full);
-            },
-            onLinkTap: widget.onLinkTap,
-            style: widget.style,
+          _buildAlignedTextSegment(
+            tail,
+            rawStart: cursor,
+            rawEnd: widget.markdown.length,
           ),
         );
       }

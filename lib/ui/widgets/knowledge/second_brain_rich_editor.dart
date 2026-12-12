@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/app_theme.dart';
+import '../../../core/spellcheck/pt_br_spellcheck_service.dart';
 import '../../../database/app_database.dart';
 import '../../../references/app_reference.dart';
 import '../../providers.dart';
@@ -36,10 +38,18 @@ class _SlashCommandItem {
 ///   `/callout`, `/dica`, `/aviso`, `/toggle`, `/tabela`, `/citacao`, `/biblia`, `/link`)
 class SecondBrainRichEditor extends ConsumerStatefulWidget {
   final TextEditingController controller;
+  final FocusNode? focusNode;
+  final List<TextInputFormatter>? inputFormatters;
+  final TextStyle? textStyle;
   final String labelText;
   final String? hintText;
   final int minLines;
   final int maxLines;
+  final bool showToolbar;
+  final bool isDense;
+  final bool filled;
+  final Color? fillColor;
+  final EdgeInsetsGeometry? contentPadding;
   final bool enableHighlightPalette;
   final bool enableCrossReferences;
   final bool enableImagePicker;
@@ -51,11 +61,19 @@ class SecondBrainRichEditor extends ConsumerStatefulWidget {
   const SecondBrainRichEditor({
     super.key,
     required this.controller,
+    this.focusNode,
+    this.inputFormatters,
+    this.textStyle,
     this.labelText = 'Conteúdo da Nota',
     this.hintText =
         'Digite / para blocos e comandos ou [[ para vincular referências...',
     this.minLines = 5,
     this.maxLines = 10,
+    this.showToolbar = true,
+    this.isDense = false,
+    this.filled = false,
+    this.fillColor,
+    this.contentPadding,
     this.enableHighlightPalette = true,
     this.enableCrossReferences = true,
     this.enableImagePicker = true,
@@ -495,28 +513,85 @@ class _SecondBrainRichEditorState extends ConsumerState<SecondBrainRichEditor> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        RichMarkdownToolbar(
-          controller: widget.controller,
-          enableHighlightPalette: widget.enableHighlightPalette,
-          enableCrossReferences: widget.enableCrossReferences,
-          enableImagePicker: widget.enableImagePicker,
-          initialReferenceCategory: widget.initialReferenceCategory,
-          onChanged: widget.onChanged,
-        ),
-        SizedBox(height: keyboardOpen ? 4 : 6),
-        TextField(
-          controller: widget.controller,
-          minLines: effectiveMinLines,
-          maxLines: widget.maxLines,
-          scrollPadding: const EdgeInsets.only(bottom: 148),
-          onChanged: (_) => widget.onChanged?.call(),
-          decoration: InputDecoration(
-            labelText: widget.labelText,
-            hintText: widget.hintText,
-            alignLabelWithHint: true,
-            border: const OutlineInputBorder(),
-            isDense: keyboardOpen,
+        if (widget.showToolbar) ...[
+          RichMarkdownToolbar(
+            controller: widget.controller,
+            enableHighlightPalette: widget.enableHighlightPalette,
+            enableCrossReferences: widget.enableCrossReferences,
+            enableImagePicker: widget.enableImagePicker,
+            initialReferenceCategory: widget.initialReferenceCategory,
+            onChanged: widget.onChanged,
           ),
+          SizedBox(height: keyboardOpen ? 4 : 6),
+        ],
+        AnimatedBuilder(
+          animation: widget.controller,
+          builder: (ctx, _) {
+            final rich = widget.controller is RichFormattedEditingController
+                ? widget.controller as RichFormattedEditingController
+                : null;
+            final align = rich?.dominantTextAlign ?? TextAlign.start;
+            final indent = rich?.currentLineIndent ?? 0;
+            return TextField(
+              controller: widget.controller,
+              focusNode: widget.focusNode,
+              inputFormatters: widget.inputFormatters,
+              style: widget.textStyle,
+              textAlign: align,
+              minLines: effectiveMinLines,
+              maxLines: widget.maxLines,
+              scrollPadding: const EdgeInsets.only(bottom: 148),
+              onChanged: (_) => widget.onChanged?.call(),
+              contextMenuBuilder: (menuCtx, editableTextState) {
+                final issue = rich?.issueAtCursor;
+                final items = <ContextMenuButtonItem>[
+                  if (issue != null && rich != null) ...[
+                    for (final sug in issue.suggestions)
+                      ContextMenuButtonItem(
+                        label: 'Corrigir: $sug',
+                        onPressed: () {
+                          ContextMenuController.removeAny();
+                          rich.replaceSpellcheckIssue(issue, sug);
+                          widget.onChanged?.call();
+                        },
+                      ),
+                    ContextMenuButtonItem(
+                      label: '+ Adicionar "${issue.word}" ao dicionário',
+                      onPressed: () {
+                        ContextMenuController.removeAny();
+                        PtBrSpellcheckService.instance.addCustomWord(
+                          issue.word,
+                          db: _tryReadDb(),
+                        );
+                        rich.setSpellCheckEnabled(false);
+                        rich.setSpellCheckEnabled(true);
+                      },
+                    ),
+                  ],
+                  ...editableTextState.contextMenuButtonItems,
+                ];
+                return AdaptiveTextSelectionToolbar.buttonItems(
+                  anchors: editableTextState.contextMenuAnchors,
+                  buttonItems: items,
+                );
+              },
+              decoration: InputDecoration(
+                labelText: widget.labelText.trim().isEmpty
+                    ? null
+                    : widget.labelText,
+                hintText: widget.hintText,
+                helperText: indent > 0 ? 'Margem/recuo nível $indent' : null,
+                alignLabelWithHint: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                isDense: widget.isDense || keyboardOpen,
+                filled: widget.filled,
+                fillColor: widget.fillColor,
+                contentPadding: widget.contentPadding,
+              ),
+            );
+          },
         ),
         if (_activeTriggerType == 'wikilink')
           _buildWikiPopup(isDark)

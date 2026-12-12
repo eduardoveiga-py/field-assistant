@@ -10,6 +10,7 @@ import '../../../database/app_database.dart';
 import '../../../publications/imported_publications_service.dart';
 import '../bible_verse_popup_dialog.dart';
 import '../publication_reader_dialog.dart';
+import '../searchable_select.dart';
 import 'library_file_picker.dart';
 
 /// Abre a janela de gerenciamento da Biblioteca Offline (Bíblias e Publicações) em Configurações.
@@ -431,7 +432,8 @@ class _OfflineLibraryDialogState extends State<OfflineLibraryDialog>
                   '${b.languageDisplay} • ${b.bookCount} livro(s) • ${b.verseCount} versículos',
                   style: const TextStyle(fontSize: 12),
                 ),
-                trailing: PopupMenuButton<String>(
+                trailing: SearchablePopupMenuButton<String>(
+                  menuTitle: 'Ações do item',
                   onSelected: (action) async {
                     if (action == 'primary') {
                       await NwtBibleService.setPrimaryTranslation(

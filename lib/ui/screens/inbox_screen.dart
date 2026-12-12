@@ -18,7 +18,10 @@ import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart
 
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
+import '../../core/google_master_account_service.dart';
+import '../../core/sync_timestamp.dart';
 import '../../database/app_database.dart';
+import '../../inbox/delegated_email_relay_service.dart';
 import '../../inbox/email_account_model.dart';
 import '../../inbox/email_contacts_manager.dart';
 import '../../inbox/email_html_sanitizer.dart';
@@ -42,6 +45,7 @@ import 'settings_screen.dart';
 import '../widgets/adaptive_ministry_sheet.dart';
 import '../widgets/app_inline_image_view.dart';
 import '../widgets/app_reference_viewer.dart';
+import '../widgets/emoji_picker_sheet.dart';
 import '../widgets/email_html_frame.dart';
 import '../widgets/knowledge_item_reader_dialog.dart';
 import '../widgets/managed_text_controllers.dart';
@@ -51,6 +55,7 @@ import '../widgets/notion/notion_collection_views.dart';
 import '../widgets/quick_capture_sheet.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
 import '../widgets/universal_attachment_viewer.dart';
 
 part 'inbox/inbox_sync_and_accounts.dart';
@@ -92,6 +97,9 @@ class InboxScreen extends ConsumerStatefulWidget {
     String? initialBody,
     String? initialAccountEmail,
     List<Map<String, dynamic>>? initialAttachments,
+    String composeActionType = 'email_send',
+    String? replyToEntryId,
+    String? forwardFromEntryId,
   }) async {
     final db = ref.read(repositoryProvider).db;
     final accounts = await EmailAccountsManager.loadAccounts(db);
@@ -136,6 +144,9 @@ class InboxScreen extends ConsumerStatefulWidget {
       initBody: initBody,
       initTags: initTags,
       initialAttachments: initialAttachments,
+      composeActionType: composeActionType,
+      replyToEntryId: replyToEntryId,
+      forwardFromEntryId: forwardFromEntryId,
     );
   }
 

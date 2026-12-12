@@ -520,8 +520,9 @@ extension _InboxJwMailTab on _InboxScreenState {
                             children: [
                               // Seletor de Conta (Todas as Caixas ou Conta Específica)
                               if (accounts.isNotEmpty) ...[
-                                PopupMenuButton<String>(
+                                SearchablePopupMenuButton<String>(
                                   tooltip: 'Selecionar Caixa de E-mail',
+                                  menuTitle: 'Selecionar Caixa de E-mail',
                                   initialValue: _selectedEmailAccount ?? '',
                                   child: Container(
                                     height: 32,
@@ -667,8 +668,9 @@ extension _InboxJwMailTab on _InboxScreenState {
                               ),
                               const SizedBox(width: 6),
                               // Botão / Menu compacto de Tags
-                              PopupMenuButton<String>(
+                              SearchablePopupMenuButton<String>(
                                 tooltip: 'Filtrar por Tag',
+                                menuTitle: 'Filtrar por Tag',
                                 child: Container(
                                   height: 32,
                                   padding: const EdgeInsets.symmetric(

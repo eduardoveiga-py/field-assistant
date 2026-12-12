@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 import '../../../core/app_theme.dart';
 import '../../../database/app_database.dart';
 import '../../../knowledge/note_cover_config.dart';
+import '../../../knowledge/reading_bookmark_service.dart';
 import '../markdown_preview_text.dart';
+import '../searchable_select.dart';
 import 'knowledge_ui_components.dart';
 import 'note_cover_picker_dialog.dart';
 import 'rich_block_markdown_view.dart';
@@ -218,7 +220,7 @@ class NotesTableView extends StatelessWidget {
         DataCell(
           tags.isEmpty
               ? const Text('—', style: TextStyle(color: Colors.grey))
-              : Text(tags.take(3).map((t) => '#$t').join(' ')),
+              : Text('#${tags.first}'),
         ),
         DataCell(Text(formatDate(note.updatedAt))),
       ],
@@ -230,6 +232,7 @@ class NotesTableView extends StatelessWidget {
 class NotesKanbanView extends StatelessWidget {
   final List<KnowledgeNoteEntry> notes;
   final Map<String, KnowledgeAreaEntry> areasById;
+  final Map<String, ReadingBookmarkEntry> bookmarksById;
   final bool isDark;
   final void Function(KnowledgeNoteEntry note) onOpenNote;
   final Future<void> Function(KnowledgeNoteEntry note, String newStatus)
@@ -247,6 +250,7 @@ class NotesKanbanView extends StatelessWidget {
     super.key,
     required this.notes,
     required this.areasById,
+    this.bookmarksById = const {},
     required this.isDark,
     required this.onOpenNote,
     required this.onChangeStatus,
@@ -425,12 +429,100 @@ class NotesKanbanView extends StatelessWidget {
                                   ? areasById[n.areaId!]
                                   : null;
                               final tags = _decodeNoteTags(n.tags);
+                              final cover =
+                                  NoteCoverConfig.resolveEffectiveCover(
+                                    note: n,
+                                    areas: areasById.values,
+                                    decodedTags: tags,
+                                  );
+                              final hasCover =
+                                  cover != null && cover.hasCustomCover;
+                              final bookmark =
+                                  bookmarksById['note:${n.id}'] ??
+                                  ReadingBookmarkService.fromNotePropertiesJson(
+                                    n.propertiesJson,
+                                    noteId: n.id,
+                                    title: n.title,
+                                  );
                               final previewMarkup =
                                   SecondBrainBlockParser.toInlinePreviewMarkup(
                                     n.content,
                                   );
 
                               Widget buildCard({bool isFeedback = false}) {
+                                final titleRowOverlay = Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 6),
+                                      child: MouseRegion(
+                                        cursor: SystemMouseCursors.grab,
+                                        child: Icon(
+                                          Icons.drag_indicator_rounded,
+                                          size: 16,
+                                          color: hasCover
+                                              ? Colors.white.withValues(
+                                                  alpha: 0.85,
+                                                )
+                                              : (isDark
+                                                    ? const Color(0xFF64748B)
+                                                    : const Color(0xFF94A3B8)),
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Text(
+                                        n.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 13.5,
+                                          color: hasCover ? Colors.white : null,
+                                          shadows: hasCover
+                                              ? const [
+                                                  Shadow(
+                                                    color: Colors.black54,
+                                                    blurRadius: 4,
+                                                  ),
+                                                ]
+                                              : null,
+                                        ),
+                                      ),
+                                    ),
+                                    if (!isFeedback)
+                                      IconTheme(
+                                        data: IconThemeData(
+                                          color: hasCover ? Colors.white : null,
+                                        ),
+                                        child: SearchablePopupMenuButton<String>(
+                                          tooltip: 'Mover coluna',
+                                          menuTitle: 'Mover para coluna',
+                                          icon: Icon(
+                                            Icons.swap_horiz_rounded,
+                                            size: 18,
+                                            color: hasCover
+                                                ? Colors.white
+                                                : null,
+                                          ),
+                                          padding: EdgeInsets.zero,
+                                          onSelected: (target) =>
+                                              onChangeStatus(n, target),
+                                          itemBuilder: (_) => [
+                                            for (final s in columnsOrder)
+                                              if (s != colStatus)
+                                                PopupMenuItem(
+                                                  value: s,
+                                                  child: Text(
+                                                    'Mover para ${NotePropertyMeta.statusLabel(s)}',
+                                                  ),
+                                                ),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                );
+
                                 return Material(
                                   color: cardBg,
                                   elevation: isFeedback ? 8 : 0,
@@ -442,7 +534,6 @@ class NotesKanbanView extends StatelessWidget {
                                         ? null
                                         : () => onOpenNote(n),
                                     child: Container(
-                                      padding: const EdgeInsets.all(12),
                                       decoration: BoxDecoration(
                                         borderRadius: BorderRadius.circular(12),
                                         border: Border.all(
@@ -456,112 +547,128 @@ class NotesKanbanView extends StatelessWidget {
                                           width: isFeedback ? 1.5 : 1,
                                         ),
                                       ),
+                                      clipBehavior: Clip.antiAlias,
                                       child: Column(
                                         mainAxisSize: MainAxisSize.min,
                                         crossAxisAlignment:
-                                            CrossAxisAlignment.start,
+                                            CrossAxisAlignment.stretch,
                                         children: [
-                                          Row(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Padding(
-                                                padding: const EdgeInsets.only(
-                                                  top: 2,
-                                                  right: 6,
-                                                ),
-                                                child: MouseRegion(
-                                                  cursor:
-                                                      SystemMouseCursors.grab,
-                                                  child: Icon(
-                                                    Icons
-                                                        .drag_indicator_rounded,
-                                                    size: 16,
-                                                    color: isDark
-                                                        ? const Color(
-                                                            0xFF64748B,
-                                                          )
-                                                        : const Color(
-                                                            0xFF94A3B8,
-                                                          ),
-                                                  ),
-                                                ),
-                                              ),
-                                              Expanded(
-                                                child: Text(
-                                                  n.title,
-                                                  maxLines: 2,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                    fontWeight: FontWeight.w700,
-                                                    fontSize: 13.5,
-                                                  ),
-                                                ),
-                                              ),
-                                              if (!isFeedback)
-                                                PopupMenuButton<String>(
-                                                  tooltip: 'Mover coluna',
-                                                  icon: const Icon(
-                                                    Icons.swap_horiz_rounded,
-                                                    size: 18,
-                                                  ),
-                                                  padding: EdgeInsets.zero,
-                                                  onSelected: (target) =>
-                                                      onChangeStatus(n, target),
-                                                  itemBuilder: (_) => [
-                                                    for (final s
-                                                        in columnsOrder)
-                                                      if (s != colStatus)
-                                                        PopupMenuItem(
-                                                          value: s,
-                                                          child: Text(
-                                                            'Mover para ${NotePropertyMeta.statusLabel(s)}',
-                                                          ),
-                                                        ),
-                                                  ],
-                                                ),
-                                            ],
-                                          ),
-                                          if (previewMarkup.isNotEmpty) ...[
-                                            const SizedBox(height: 6),
-                                            MarkdownPreviewText(
-                                              text: previewMarkup,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                height: 1.35,
-                                                color: isDark
-                                                    ? const Color(0xFF94A3B8)
-                                                    : const Color(0xFF64748B),
-                                              ),
-                                            ),
-                                          ],
-                                          if (area != null ||
-                                              tags.isNotEmpty) ...[
-                                            const SizedBox(height: 8),
-                                            Wrap(
-                                              spacing: 6,
-                                              runSpacing: 4,
+                                          if (hasCover)
+                                            Stack(
                                               children: [
-                                                if (area != null)
-                                                  KnowledgePillBadge(
-                                                    label: area.name,
-                                                    color: _parseAreaColor(
-                                                      area.colorHex,
+                                                Positioned.fill(
+                                                  child:
+                                                      NoteCoverHeaderBackground(
+                                                        cover: cover,
+                                                        height: 54,
+                                                      ),
+                                                ),
+                                                Positioned.fill(
+                                                  child: DecoratedBox(
+                                                    decoration: BoxDecoration(
+                                                      gradient: LinearGradient(
+                                                        begin:
+                                                            Alignment.topCenter,
+                                                        end: Alignment
+                                                            .bottomCenter,
+                                                        colors: [
+                                                          Colors.black
+                                                              .withValues(
+                                                                alpha: 0.22,
+                                                              ),
+                                                          Colors.black
+                                                              .withValues(
+                                                                alpha: 0.62,
+                                                              ),
+                                                        ],
+                                                      ),
                                                     ),
-                                                    isDark: isDark,
                                                   ),
-                                                for (final t in tags.take(2))
-                                                  KnowledgePillBadge(
-                                                    label: '#$t',
-                                                    color: AppTheme.primaryBlue,
-                                                    isDark: isDark,
-                                                  ),
+                                                ),
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.fromLTRB(
+                                                        10,
+                                                        8,
+                                                        6,
+                                                        8,
+                                                      ),
+                                                  child: titleRowOverlay,
+                                                ),
                                               ],
                                             ),
-                                          ],
+                                          Padding(
+                                            padding: const EdgeInsets.all(11),
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                if (!hasCover) titleRowOverlay,
+                                                if (previewMarkup
+                                                    .isNotEmpty) ...[
+                                                  if (!hasCover)
+                                                    const SizedBox(height: 6),
+                                                  MarkdownPreviewText(
+                                                    text: previewMarkup,
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      height: 1.35,
+                                                      color: isDark
+                                                          ? const Color(
+                                                              0xFF94A3B8,
+                                                            )
+                                                          : const Color(
+                                                              0xFF64748B,
+                                                            ),
+                                                    ),
+                                                  ),
+                                                ],
+                                                if (area != null ||
+                                                    bookmark != null ||
+                                                    tags.isNotEmpty) ...[
+                                                  const SizedBox(height: 7),
+                                                  Wrap(
+                                                    spacing: 6,
+                                                    runSpacing: 4,
+                                                    children: [
+                                                      if (area != null)
+                                                        KnowledgePillBadge(
+                                                          label: area.name,
+                                                          color:
+                                                              _parseAreaColor(
+                                                                area.colorHex,
+                                                              ),
+                                                          isDark: isDark,
+                                                        ),
+                                                      if (bookmark != null)
+                                                        KnowledgePillBadge(
+                                                          icon: Icons
+                                                              .bookmark_rounded,
+                                                          label:
+                                                              '${bookmark.percent}%',
+                                                          color: const Color(
+                                                            0xFFD97706,
+                                                          ),
+                                                          isDark: isDark,
+                                                        ),
+                                                      if (tags.isNotEmpty)
+                                                        KnowledgePillBadge(
+                                                          label:
+                                                              '#${tags.first}',
+                                                          color: AppTheme
+                                                              .primaryBlue,
+                                                          isDark: isDark,
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
                                         ],
                                       ),
                                     ),
@@ -602,10 +709,12 @@ class NotesKanbanView extends StatelessWidget {
   }
 }
 
-/// Galeria visual estilo Notion Gallery com capa colorida por Área/Categoria.
+/// Galeria visual estilo Notion Gallery com capa herdada por Área, título sobre a capa
+/// e exibição enxuta apenas da primeira tag.
 class NotesGalleryView extends StatelessWidget {
   final List<KnowledgeNoteEntry> notes;
   final Map<String, KnowledgeAreaEntry> areasById;
+  final Map<String, ReadingBookmarkEntry> bookmarksById;
   final bool isDark;
   final String Function(DateTime) formatDate;
   final void Function(KnowledgeNoteEntry note) onOpenNote;
@@ -614,6 +723,7 @@ class NotesGalleryView extends StatelessWidget {
     super.key,
     required this.notes,
     required this.areasById,
+    this.bookmarksById = const {},
     required this.isDark,
     required this.formatDate,
     required this.onOpenNote,
@@ -632,7 +742,7 @@ class NotesGalleryView extends StatelessWidget {
         maxCrossAxisExtent: 310,
         mainAxisSpacing: 12,
         crossAxisSpacing: 12,
-        childAspectRatio: 1.15,
+        childAspectRatio: 1.22,
       ),
       itemCount: notes.length,
       itemBuilder: (context, index) {
@@ -643,8 +753,20 @@ class NotesGalleryView extends StatelessWidget {
             ? _parseAreaColor(area.colorHex)
             : style.accent;
         final meta = NotePropertyMeta.fromJson(note.propertiesJson);
-        final cover = NoteCoverConfig.fromPropertiesJson(note.propertiesJson);
         final tags = _decodeNoteTags(note.tags);
+        final cover = NoteCoverConfig.resolveEffectiveCover(
+          note: note,
+          areas: areasById.values,
+          decodedTags: tags,
+        );
+        final hasCover = cover != null && cover.hasCustomCover;
+        final bookmark =
+            bookmarksById['note:${note.id}'] ??
+            ReadingBookmarkService.fromNotePropertiesJson(
+              note.propertiesJson,
+              noteId: note.id,
+              title: note.title,
+            );
         final previewMarkup = SecondBrainBlockParser.toInlinePreviewMarkup(
           note.content,
         );
@@ -663,36 +785,89 @@ class NotesGalleryView extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (cover != null && cover.hasCustomCover)
+                  if (hasCover)
                     SizedBox(
-                      height: 52,
+                      height: 76,
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          NoteCoverHeaderBackground(cover: cover, height: 52),
+                          NoteCoverHeaderBackground(cover: cover, height: 76),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.black.withValues(alpha: 0.22),
+                                  Colors.black.withValues(alpha: 0.72),
+                                ],
+                              ),
+                            ),
+                          ),
                           Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: Row(
+                            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Icon(style.icon, size: 16, color: Colors.white),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    area?.name ?? style.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white,
+                                Row(
+                                  children: [
+                                    Icon(
+                                      style.icon,
+                                      size: 13,
+                                      color: Colors.white.withValues(
+                                        alpha: 0.9,
+                                      ),
                                     ),
-                                  ),
+                                    const SizedBox(width: 5),
+                                    Expanded(
+                                      child: Text(
+                                        area?.name ?? style.label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: Colors.white.withValues(
+                                            alpha: 0.9,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (bookmark != null) ...[
+                                      const Icon(
+                                        Icons.bookmark_rounded,
+                                        size: 13,
+                                        color: Color(0xFFFDE68A),
+                                      ),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    Text(
+                                      formatDate(note.updatedAt),
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: Colors.white.withValues(
+                                          alpha: 0.85,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                                 Text(
-                                  formatDate(note.updatedAt),
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    color: Colors.white.withValues(alpha: 0.85),
+                                  note.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13.5,
+                                    height: 1.18,
+                                    color: Colors.white,
+                                    shadows: [
+                                      Shadow(
+                                        color: Colors.black54,
+                                        blurRadius: 4,
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ],
@@ -703,7 +878,7 @@ class NotesGalleryView extends StatelessWidget {
                     )
                   else
                     Container(
-                      height: 36,
+                      height: 32,
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
@@ -715,7 +890,7 @@ class NotesGalleryView extends StatelessWidget {
                       ),
                       child: Row(
                         children: [
-                          Icon(style.icon, size: 16, color: accent),
+                          Icon(style.icon, size: 15, color: accent),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
@@ -723,16 +898,24 @@ class NotesGalleryView extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 11,
                                 fontWeight: FontWeight.w700,
                                 color: accent,
                               ),
                             ),
                           ),
+                          if (bookmark != null) ...[
+                            const Icon(
+                              Icons.bookmark_rounded,
+                              size: 13,
+                              color: Color(0xFFD97706),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
                           Text(
                             formatDate(note.updatedAt),
                             style: TextStyle(
-                              fontSize: 10.5,
+                              fontSize: 10,
                               color: isDark
                                   ? const Color(0xFF94A3B8)
                                   : AppTheme.textMuted,
@@ -743,29 +926,36 @@ class NotesGalleryView extends StatelessWidget {
                     ),
                   Expanded(
                     child: Padding(
-                      padding: const EdgeInsets.all(12),
+                      padding: EdgeInsets.fromLTRB(
+                        12,
+                        hasCover ? 8 : 10,
+                        12,
+                        10,
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            note.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 14.5,
+                          if (!hasCover) ...[
+                            Text(
+                              note.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 14,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 6),
+                            const SizedBox(height: 5),
+                          ],
                           Expanded(
                             child: previewMarkup.isEmpty
                                 ? Text(
                                     'Sem conteúdo',
-                                    maxLines: 3,
+                                    maxLines: hasCover ? 4 : 3,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: 12,
-                                      height: 1.4,
+                                      height: 1.38,
                                       color: isDark
                                           ? const Color(0xFF94A3B8)
                                           : const Color(0xFF64748B),
@@ -773,11 +963,11 @@ class NotesGalleryView extends StatelessWidget {
                                   )
                                 : MarkdownPreviewText(
                                     text: previewMarkup,
-                                    maxLines: 3,
+                                    maxLines: hasCover ? 4 : 3,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: 12,
-                                      height: 1.4,
+                                      height: 1.38,
                                       color: isDark
                                           ? const Color(0xFF94A3B8)
                                           : const Color(0xFF64748B),
@@ -797,9 +987,16 @@ class NotesGalleryView extends StatelessWidget {
                                 ),
                                 isDark: isDark,
                               ),
-                              for (final t in tags.take(2))
+                              if (bookmark != null)
                                 KnowledgePillBadge(
-                                  label: '#$t',
+                                  icon: Icons.bookmark_rounded,
+                                  label: '${bookmark.percent}%',
+                                  color: const Color(0xFFD97706),
+                                  isDark: isDark,
+                                ),
+                              if (tags.isNotEmpty)
+                                KnowledgePillBadge(
+                                  label: '#${tags.first}',
                                   color: AppTheme.primaryBlue,
                                   isDark: isDark,
                                 ),

@@ -8,12 +8,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/app_theme.dart';
+import '../../core/tag_normalizer.dart';
 import '../../picture_bank/picture_entry_model.dart';
 import '../../references/app_reference.dart';
 import '../providers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
+import '../widgets/tag_input_with_suggestions.dart';
 
 part 'picture_bank/picture_detail_viewer_screen.dart';
 part 'picture_bank/picture_editor_sheet.dart';
@@ -368,81 +371,85 @@ class _PictureBankScreenState extends ConsumerState<PictureBankScreen> {
                                         ),
                                         shape: const CircleBorder(),
                                         clipBehavior: Clip.antiAlias,
-                                        child: PopupMenuButton<String>(
-                                          key: Key(
-                                            'btn_picture_menu_${pic.id}',
-                                          ),
-                                          tooltip: 'Opções da gravura',
-                                          padding: EdgeInsets.zero,
-                                          onSelected: (action) {
-                                            if (action == 'view') {
-                                              _openPictureViewer(pic);
-                                            } else if (action == 'edit') {
-                                              _showPictureEditorModal(
-                                                existing: pic,
-                                              );
-                                            } else if (action == 'delete') {
-                                              _confirmDeletePicture(pic);
-                                            }
-                                          },
-                                          itemBuilder: (ctx) => const [
-                                            PopupMenuItem<String>(
-                                              value: 'view',
-                                              child: Row(
-                                                children: [
-                                                  Icon(
-                                                    Icons.fullscreen,
-                                                    size: 18,
+                                        child:
+                                            SearchablePopupMenuButton<String>(
+                                              key: Key(
+                                                'btn_picture_menu_${pic.id}',
+                                              ),
+                                              tooltip: 'Opções da gravura',
+                                              menuTitle: 'Opções da gravura',
+                                              padding: EdgeInsets.zero,
+                                              onSelected: (action) {
+                                                if (action == 'view') {
+                                                  _openPictureViewer(pic);
+                                                } else if (action == 'edit') {
+                                                  _showPictureEditorModal(
+                                                    existing: pic,
+                                                  );
+                                                } else if (action == 'delete') {
+                                                  _confirmDeletePicture(pic);
+                                                }
+                                              },
+                                              itemBuilder: (ctx) => const [
+                                                PopupMenuItem<String>(
+                                                  value: 'view',
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(
+                                                        Icons.fullscreen,
+                                                        size: 18,
+                                                      ),
+                                                      SizedBox(width: 8),
+                                                      Text('Visualizar'),
+                                                    ],
                                                   ),
-                                                  SizedBox(width: 8),
-                                                  Text('Visualizar'),
-                                                ],
+                                                ),
+                                                PopupMenuItem<String>(
+                                                  value: 'edit',
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(
+                                                        Icons.edit_outlined,
+                                                        size: 18,
+                                                        color:
+                                                            AppTheme.accentTeal,
+                                                      ),
+                                                      SizedBox(width: 8),
+                                                      Text('Editar'),
+                                                    ],
+                                                  ),
+                                                ),
+                                                PopupMenuItem<String>(
+                                                  value: 'delete',
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(
+                                                        Icons.delete_outline,
+                                                        size: 18,
+                                                        color: Colors.redAccent,
+                                                      ),
+                                                      SizedBox(width: 8),
+                                                      Text(
+                                                        'Excluir',
+                                                        style: TextStyle(
+                                                          color:
+                                                              Colors.redAccent,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ],
+                                              child: const SizedBox(
+                                                width: 32,
+                                                height: 32,
+                                                child: Icon(
+                                                  Icons.more_vert,
+                                                  color: Colors.white,
+                                                  size: 18,
+                                                ),
                                               ),
                                             ),
-                                            PopupMenuItem<String>(
-                                              value: 'edit',
-                                              child: Row(
-                                                children: [
-                                                  Icon(
-                                                    Icons.edit_outlined,
-                                                    size: 18,
-                                                    color: AppTheme.accentTeal,
-                                                  ),
-                                                  SizedBox(width: 8),
-                                                  Text('Editar'),
-                                                ],
-                                              ),
-                                            ),
-                                            PopupMenuItem<String>(
-                                              value: 'delete',
-                                              child: Row(
-                                                children: [
-                                                  Icon(
-                                                    Icons.delete_outline,
-                                                    size: 18,
-                                                    color: Colors.redAccent,
-                                                  ),
-                                                  SizedBox(width: 8),
-                                                  Text(
-                                                    'Excluir',
-                                                    style: TextStyle(
-                                                      color: Colors.redAccent,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                          ],
-                                          child: const SizedBox(
-                                            width: 32,
-                                            height: 32,
-                                            child: Icon(
-                                              Icons.more_vert,
-                                              color: Colors.white,
-                                              size: 18,
-                                            ),
-                                          ),
-                                        ),
                                       ),
                                     ),
                                   ],

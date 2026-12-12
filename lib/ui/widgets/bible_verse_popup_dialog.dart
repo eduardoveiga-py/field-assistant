@@ -432,34 +432,39 @@ class _BibleVersePopupDialogState extends State<BibleVersePopupDialog> {
     required String keyPrefix,
   }) {
     final slices = _buildVerseSlices(passage.lookup.verses, isDark);
+    final verseSpans = TextSpan(
+      children: [
+        for (final slice in slices) ...[
+          TextSpan(
+            text: '${slice.number} ',
+            style: TextStyle(
+              fontSize: _fontSize * 0.8,
+              fontWeight: FontWeight.bold,
+              color: const Color(0xFF4338CA),
+            ),
+          ),
+          ...slice.mapped.spans,
+          const TextSpan(text: ' '),
+        ],
+      ],
+    );
+    final plainVerseText = verseSpans.toPlainText();
     return Listener(
       key: _anchorKeyFor(passage.translationId),
       onPointerDown: (e) => _hlFloating.recordPointerDown(e.position),
       onPointerUp: (e) => _hlFloating.recordPointerUp(e.position),
       child: SelectableText.rich(
-        TextSpan(
-          children: [
-            for (final slice in slices) ...[
-              TextSpan(
-                text: '${slice.number} ',
-                style: TextStyle(
-                  fontSize: _fontSize * 0.8,
-                  fontWeight: FontWeight.bold,
-                  color: const Color(0xFF4338CA),
-                ),
-              ),
-              ...slice.mapped.spans,
-              const TextSpan(text: ' '),
-            ],
-          ],
-        ),
+        verseSpans,
         onSelectionChanged: (sel, _) {
           if (!mounted) return;
           if (sel.isValid && !sel.isCollapsed && sel.end > sel.start) {
+            final safeStart = sel.start.clamp(0, plainVerseText.length);
+            final safeEnd = sel.end.clamp(safeStart, plainVerseText.length);
             _hlFloating.show(
               context: context,
               keyPrefix: keyPrefix,
               anchorKey: _anchorKeyFor(passage.translationId),
+              selectedText: plainVerseText.substring(safeStart, safeEnd),
               onPickColor: (hex) => _applyHighlightToSelection(
                 passage.translationId,
                 slices,

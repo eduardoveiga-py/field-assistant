@@ -9,6 +9,7 @@ import '../database/app_database.dart';
 import '../database/repository.dart';
 import '../ui/providers.dart';
 import '../core/app_logger.dart';
+import '../core/tag_normalizer.dart';
 
 class PhoneContactItem {
   final String id;
@@ -193,6 +194,8 @@ class PhoneContactsManager {
     final now = DateTime.now();
     final id = _uuid.v4();
 
+    final normalizedTags = TagNormalizer.normalizeList(tags);
+
     await db
         .into(db.phoneContacts)
         .insert(
@@ -207,7 +210,7 @@ class PhoneContactsManager {
             socialPlatform: Value(socialPlatform?.trim()),
             socialHandle: Value(socialHandle?.trim()),
             notes: Value(notes?.trim()),
-            tags: Value(jsonEncode(tags)),
+            tags: Value(jsonEncode(normalizedTags)),
             origin: Value(origin),
             convertedPersonId: const Value.absent(),
             createdAt: now,
@@ -226,7 +229,7 @@ class PhoneContactsManager {
       socialPlatform: socialPlatform?.trim(),
       socialHandle: socialHandle?.trim(),
       notes: notes?.trim(),
-      tags: tags,
+      tags: normalizedTags,
       origin: origin,
       convertedPersonId: null,
       createdAt: now,
@@ -270,7 +273,7 @@ class PhoneContactsManager {
         socialPlatform: Value(contact.socialPlatform?.trim()),
         socialHandle: Value(contact.socialHandle?.trim()),
         notes: Value(contact.notes?.trim()),
-        tags: Value(jsonEncode(contact.tags)),
+        tags: Value(jsonEncode(TagNormalizer.normalizeList(contact.tags))),
         origin: Value(contact.origin),
         convertedPersonId: Value(contact.convertedPersonId),
         updatedAt: Value(now),

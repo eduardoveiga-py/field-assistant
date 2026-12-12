@@ -19,10 +19,12 @@ import '../../reports/binary_file_saver.dart';
 import '../../reports/knowledge_and_email_pdf_service.dart';
 import '../providers.dart';
 import 'inbox_screen.dart';
+import 'official_docs/field_schedule_workspace.dart';
 import '../widgets/official_docs/official_doc_preview_widget.dart';
 import '../widgets/official_docs/official_doc_profiles_dialog.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 
 /// Tela e workspace completo de Documentos Oficiais:
@@ -71,6 +73,7 @@ class OfficialDocumentsScreen extends ConsumerStatefulWidget {
 
 class _OfficialDocumentsScreenState
     extends ConsumerState<OfficialDocumentsScreen> {
+  int _workspaceMode = 0; // 0 = Cartas/Pautas/Atas, 1 = Programação de Campo
   final TextEditingController _searchCtrl = TextEditingController();
   OfficialDocType? _filterType;
   String? _selectedDocId;
@@ -620,7 +623,7 @@ class _OfficialDocumentsScreenState
     final width = MediaQuery.of(context).size.width;
     final isWide = width >= 940;
 
-    final body = Column(
+    final docsWorkspaceBody = Column(
       children: [
         _buildTopActionBar(isDark),
         const Divider(height: 1),
@@ -669,13 +672,54 @@ class _OfficialDocumentsScreenState
       ],
     );
 
+    final body = Column(
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SegmentedButton<int>(
+              key: const Key('official_docs_mode_switcher'),
+              segments: const [
+                ButtonSegment(
+                  value: 0,
+                  icon: Icon(Icons.description_outlined, size: 17),
+                  label: Text('Cartas, Pautas & Atas'),
+                ),
+                ButtonSegment(
+                  value: 1,
+                  icon: Icon(Icons.calendar_view_month_outlined, size: 17),
+                  label: Text('Programação de Campo'),
+                ),
+              ],
+              selected: {_workspaceMode},
+              onSelectionChanged: (sel) =>
+                  setState(() => _workspaceMode = sel.first),
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _workspaceMode == 0
+              ? docsWorkspaceBody
+              : const FieldScheduleWorkspace(),
+        ),
+      ],
+    );
+
     if (widget.embedded) {
       return Material(color: Colors.transparent, child: body);
     }
 
     return Scaffold(
       appBar: AppBar(
-        title: const AdaptiveAppBarTitle('Cartas, Pautas & Atas'),
+        title: AdaptiveAppBarTitle(
+          _workspaceMode == 0
+              ? 'Cartas, Pautas & Atas'
+              : 'Programação Mensal de Campo',
+        ),
         actions: [
           IconButton(
             tooltip: 'Perfis, Timbres, Assinaturas e Drive JSON',
@@ -685,7 +729,8 @@ class _OfficialDocumentsScreenState
         ],
       ),
       body: body,
-      floatingActionButton: (!isWide && _editingDoc == null)
+      floatingActionButton:
+          (_workspaceMode == 0 && !isWide && _editingDoc == null)
           ? FloatingActionButton.extended(
               onPressed: _createNewDocument,
               backgroundColor: AppTheme.primaryBlue,
@@ -995,8 +1040,9 @@ class _OfficialDocumentsScreenState
                           visualDensity: VisualDensity.compact,
                           onPressed: () => _openFullScreen(d, bundle, isDark),
                         ),
-                        PopupMenuButton<String>(
+                        SearchablePopupMenuButton<String>(
                           iconSize: 18,
+                          menuTitle: 'Ações do Documento',
                           onSelected: (action) async {
                             if (action == 'pin') {
                               await _manager.togglePinDocument(d.id);
@@ -1111,7 +1157,7 @@ class _OfficialDocumentsScreenState
               icon: const Icon(Icons.mail_outline, size: 17),
               label: const Text('Enviar por E-mail'),
             ),
-            PopupMenuButton<String>(
+            SearchablePopupMenuButton<String>(
               key: const Key('btn_official_doc_export_menu'),
               tooltip: 'Exportar / Baixar / Arquivar',
               onSelected: (fmt) {
@@ -1197,7 +1243,7 @@ class _OfficialDocumentsScreenState
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
+              child: SearchableDropdownFormField<String>(
                 key: const Key('dropdown_official_style'),
                 isExpanded: true,
                 initialValue: style.id,
@@ -1251,7 +1297,7 @@ class _OfficialDocumentsScreenState
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
+              child: SearchableDropdownFormField<String>(
                 key: const Key('dropdown_official_header'),
                 isExpanded: true,
                 initialValue:
@@ -1450,7 +1496,7 @@ class _OfficialDocumentsScreenState
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
+              child: SearchableDropdownFormField<String>(
                 key: const Key('dropdown_official_signature'),
                 isExpanded: true,
                 initialValue:
@@ -1624,7 +1670,7 @@ class _OfficialDocumentsScreenState
     );
     return SizedBox(
       width: 230,
-      child: DropdownButtonFormField<String>(
+      child: SearchableDropdownFormField<String>(
         isExpanded: true,
         initialValue: options.any((o) => o.id == norm)
             ? norm

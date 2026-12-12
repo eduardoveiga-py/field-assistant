@@ -8,6 +8,9 @@ import '../../../database/app_database.dart';
 class AppointmentDetailPane extends StatelessWidget {
   final AppointmentEntry appt;
   final PersonEntry? person;
+  final VoidCallback? onEdit;
+  final VoidCallback? onFitActivities;
+  final String? blockCapacitySummary;
   final VoidCallback onReschedule;
   final VoidCallback onMarkDone;
   final VoidCallback onCancelPlanB;
@@ -19,6 +22,9 @@ class AppointmentDetailPane extends StatelessWidget {
     super.key,
     required this.appt,
     this.person,
+    this.onEdit,
+    this.onFitActivities,
+    this.blockCapacitySummary,
     required this.onReschedule,
     required this.onMarkDone,
     required this.onCancelPlanB,
@@ -150,6 +156,15 @@ class AppointmentDetailPane extends StatelessWidget {
                     value: AppDateUtils.formatDate(appt.startTime),
                     isDark: isDark,
                   ),
+                  if (blockCapacitySummary != null) ...[
+                    const SizedBox(height: 10),
+                    _buildDetailRow(
+                      icon: Icons.view_timeline_outlined,
+                      label: 'Capacidade do Bloco',
+                      value: blockCapacitySummary!,
+                      isDark: isDark,
+                    ),
+                  ],
                   if (appt.locationNotes != null &&
                       appt.locationNotes!.trim().isNotEmpty) ...[
                     const SizedBox(height: 10),
@@ -268,7 +283,35 @@ class AppointmentDetailPane extends StatelessWidget {
             spacing: 10,
             runSpacing: 10,
             children: [
-              if (!isDone)
+              if (onFitActivities != null)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.primaryBlue,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(160, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                  ),
+                  onPressed: onFitActivities,
+                  icon: const Icon(Icons.playlist_add, size: 20),
+                  label: const Text('Encaixar Revisitas / Atividades'),
+                ),
+              if (onEdit != null && !appt.id.startsWith('external-calendar:'))
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(120, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                  ),
+                  onPressed: onEdit,
+                  icon: const Icon(Icons.edit_outlined, size: 20),
+                  label: const Text('Editar'),
+                ),
+              if (!isDone && !appt.id.startsWith('external-calendar:'))
                 Semantics(
                   container: true,
                   excludeSemantics: true,

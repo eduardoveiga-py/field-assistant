@@ -41,8 +41,8 @@ void main() {
         expect(phrases.any((p) => p.phrase.contains('Tupana')), isTrue);
 
         final tags = await repo.getAllTags();
-        expect(tags.any((t) => t.name == 'Ministério'), isTrue);
-        expect(tags.any((t) => t.name == 'Saudações'), isTrue);
+        expect(tags.any((t) => t.name == 'ministerio'), isTrue);
+        expect(tags.any((t) => t.name == 'saudacoes'), isTrue);
       },
     );
 
@@ -145,8 +145,8 @@ void main() {
       final favs = await repo.getAllWords(onlyFavorites: true);
       expect(favs.every((w) => w.isFavorite), isTrue);
 
-      final minist = await repo.getAllWords(tag: 'Ministério');
-      expect(minist.every((w) => w.tags.contains('Ministério')), isTrue);
+      final minist = await repo.getAllWords(tag: 'ministerio');
+      expect(minist.every((w) => w.tags.contains('ministerio')), isTrue);
 
       final substantivos = await repo.getAllWords(
         grammaticalClass: 'Substantivo',
@@ -245,7 +245,7 @@ void main() {
         final imported = await repo.getAllWords(searchQuery: 'Kuwee');
         expect(imported.length, equals(1));
         expect(imported.first.translation, equals('Obrigado amigo'));
-        expect(imported.first.tags, contains('Saudações'));
+        expect(imported.first.tags, contains('saudacoes'));
       },
     );
 
@@ -263,8 +263,8 @@ void main() {
         expect(res.wordsCount, equals(1));
         final word = (await repo.getAllWords(searchQuery: 'Tupana Meã')).first;
         expect(word.notes, contains('Nota linha 1\nNota linha 2 com "aspas"'));
-        expect(word.tags, contains('Bíblia'));
-        expect(word.tags, contains('Ministério'));
+        expect(word.tags, contains('biblia'));
+        expect(word.tags, contains('ministerio'));
       },
     );
 

@@ -131,9 +131,25 @@ enum AppFeature {
   officialDocuments(
     id: 'official_documents',
     title: 'Cartas & Atas',
-    description: 'Cartas congregacionais, pautas e atas com timbres, fontes, assinatura e exportação PDF/PNG/DOCX',
+    description: 'Cartas congregacionais, pautas, atas e programação mensal de campo com PDF em 6 estilos',
     icon: Icons.description_outlined,
     category: FeatureCategory.tools,
+    isEssential: false,
+  ),
+  hourglass(
+    id: 'hourglass',
+    title: 'Hourglass & S-13',
+    description: 'Painel gerencial, assistência, pioneiros, territórios S-13, mapas GeoJSON e ponte JSON Hourglass',
+    icon: Icons.hourglass_bottom_outlined,
+    category: FeatureCategory.tracking,
+    isEssential: false,
+  ),
+  finance(
+    id: 'finance',
+    title: 'Finanças',
+    description: 'Contas bancárias, PIX, cartões de crédito, cofrinhos, lançamentos futuros, recibos e previsão de caixa',
+    icon: Icons.account_balance_wallet_outlined,
+    category: FeatureCategory.organization,
     isEssential: false,
   );
 

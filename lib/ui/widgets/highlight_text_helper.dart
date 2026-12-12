@@ -102,7 +102,8 @@ class HighlightTextHelper {
     r'|(?<!\w)_([^_ \n\t]+(?:\s+[^_ \n\t]+)*)_(?!\w)'
     r'|(?:`([^`]+?)`)'
     r'|(?:~~([^~]+?)~~)'
-    r'|(?:\[([^\]]+)\]\(([^\)]+)\))',
+    r'|(?:\[([^\]]+)\]\(([^\)]+)\))'
+    r'|(?:<span\b[^>]*style\s*=\s*"([^"]*)"[^>]*>([\s\S]*?)</span>)',
     caseSensitive: false,
   );
 
@@ -389,6 +390,52 @@ class HighlightTextHelper {
             sliceOffset + m.end,
             recognizer: recognizer,
           );
+        } else if (m.group(15) != null && m.group(16) != null) {
+          final css = m.group(15)!;
+          final inner = m.group(16)!;
+          final innerIdx = slice.indexOf(inner, m.start);
+          final innerStart = sliceOffset + (innerIdx >= 0 ? innerIdx : m.start);
+          var styled = currentStyle;
+          final fontM = RegExp(
+            r'font-family\s*:\s*([^;"]+)',
+            caseSensitive: false,
+          ).firstMatch(css);
+          if (fontM != null) {
+            final fam = fontM
+                .group(1)!
+                .split(',')
+                .first
+                .replaceAll("'", '')
+                .replaceAll('"', '')
+                .trim();
+            if (fam.isNotEmpty) {
+              styled = styled.copyWith(fontFamily: fam);
+            }
+          }
+          final colorM = RegExp(
+            r'(?:^|;)\s*color\s*:\s*(#[a-fA-F0-9]{6})',
+            caseSensitive: false,
+          ).firstMatch(css);
+          if (colorM != null) {
+            styled = styled.copyWith(color: parseHexColor(colorM.group(1)));
+          }
+          final sizeM = RegExp(
+            r'font-size\s*:\s*(\d+(?:\.\d+)?)px',
+            caseSensitive: false,
+          ).firstMatch(css);
+          if (sizeM != null) {
+            final sz = double.tryParse(sizeM.group(1)!);
+            if (sz != null && sz > 6) {
+              styled = styled.copyWith(fontSize: sz);
+            }
+          }
+          parseInline(
+            inner,
+            styled,
+            innerStart,
+            inheritedRecognizer: inheritedRecognizer,
+            hasActiveHighlight: hasActiveHighlight,
+          );
         }
 
         lastEnd = m.end;
@@ -417,16 +464,27 @@ class HighlightTextHelper {
         emitSpan('\n', baseStyle, lineStartRaw - 1);
       }
 
+      var workLine = line;
+      var workStartInLine = 0;
+      final pWrap = RegExp(
+        r'^<p\b[^>]*>([\s\S]*)</p>\s*$',
+        caseSensitive: false,
+      ).firstMatch(workLine);
+      if (stripBlockPrefixes && pWrap != null) {
+        workStartInLine = workLine.indexOf(pWrap.group(1)!);
+        workLine = pWrap.group(1)!;
+      }
+
       var contentStartInLine = 0;
       var lineStyle = baseStyle;
       String? syntheticPrefix;
 
       if (stripBlockPrefixes) {
-        final headingMatch = RegExp(r'^(#{1,6}\s+)').firstMatch(line);
-        final quoteMatch = RegExp(r'^(>\s+)').firstMatch(line);
-        final checkTodo = RegExp(r'^(-\s+\[\s*\]\s+)').firstMatch(line);
-        final checkDone = RegExp(r'^(-\s+\[[xX]\]\s+)').firstMatch(line);
-        final bulletMatch = RegExp(r'^([-*]\s+)').firstMatch(line);
+        final headingMatch = RegExp(r'^(#{1,6}\s+)').firstMatch(workLine);
+        final quoteMatch = RegExp(r'^(>\s+)').firstMatch(workLine);
+        final checkTodo = RegExp(r'^(-\s+\[\s*\]\s+)').firstMatch(workLine);
+        final checkDone = RegExp(r'^(-\s+\[[xX]\]\s+)').firstMatch(workLine);
+        final bulletMatch = RegExp(r'^([-*]\s+)').firstMatch(workLine);
 
         if (headingMatch != null) {
           contentStartInLine = headingMatch.end;
@@ -457,13 +515,13 @@ class HighlightTextHelper {
         emitTransformedSpan(
           syntheticPrefix,
           lineStyle,
-          lineStartRaw,
-          lineStartRaw + contentStartInLine,
+          lineStartRaw + workStartInLine,
+          lineStartRaw + workStartInLine + contentStartInLine,
         );
       }
 
-      final visibleLine = line.substring(contentStartInLine);
-      final baseOffset = lineStartRaw + contentStartInLine;
+      final visibleLine = workLine.substring(contentStartInLine);
+      final baseOffset = lineStartRaw + workStartInLine + contentStartInLine;
       parseInline(visibleLine, lineStyle, baseOffset);
     }
 

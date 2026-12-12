@@ -25,6 +25,24 @@ class GmailAuthResult {
   });
 }
 
+/// Indica que a conta Google autenticada precisa conceder/reautorizar escopos do Gmail (HTTP 403 / escopo ausente).
+class GmailScopeAuthorizationRequiredException implements Exception {
+  final String message;
+  final String? accountId;
+  final String? accountEmail;
+  final List<String> missingScopes;
+
+  const GmailScopeAuthorizationRequiredException(
+    this.message, {
+    this.accountId,
+    this.accountEmail,
+    this.missingScopes = const [],
+  });
+
+  @override
+  String toString() => message;
+}
+
 /// Serviço de integração com o Gmail via OAuth 2.0 e Gmail REST API v1
 class GmailOAuthService {
   final http.Client _httpClient;
@@ -109,11 +127,27 @@ class GmailOAuthService {
 
   /// Autentica o usuário no Google com os escopos do Gmail (ou [scopes] unificados
   /// incluindo Google Drive e Google Calendar para a Conta Google Padrão).
-  Future<GmailAuthResult?> authenticateUser({List<String>? scopes}) async {
+  Future<GmailAuthResult?> authenticateUser({
+    List<String>? scopes,
+    String? clearCachedAccessToken,
+  }) async {
     final targetScopes = (scopes != null && scopes.isNotEmpty)
         ? scopes
         : defaultScopes;
     await _ensureInitialized();
+    if (clearCachedAccessToken != null &&
+        clearCachedAccessToken.trim().isNotEmpty) {
+      try {
+        await _googleSignIn.authorizationClient.clearAuthorizationToken(
+          accessToken: clearCachedAccessToken.trim(),
+        );
+      } catch (e, st) {
+        AppLogger.debug(
+          'Aviso ao limpar cache de token OAuth anterior: $e',
+          st,
+        );
+      }
+    }
     try {
       if (kIsWeb) {
         Map<String, String>? headers;
@@ -390,6 +424,7 @@ class GmailOAuthService {
     final coversRequired =
         requiredScopes == null ||
         requiredScopes.isEmpty ||
+        (bundle != null && bundle.scopes.isEmpty) ||
         GoogleMasterAccountService.bundleCoversScopes(bundle, requiredScopes);
 
     if (bundle != null &&
@@ -541,12 +576,146 @@ class GmailOAuthService {
     return 'Caixa de Entrada';
   }
 
-  static Never _throwDescriptiveGmailError(String error) {
-    if (error.contains('403') ||
-        error.contains('PERMISSION_DENIED') ||
-        error.contains('has not been used')) {
+  /// Garante um token com escopos obrigatórios do Gmail antes de chamar a Gmail API.
+  Future<String> _requireGmailToken(
+    String accountId, {
+    bool allowInteractiveRefresh = false,
+    String? accountEmail,
+    List<String> requiredScopes = defaultScopes,
+  }) async {
+    final token = await getValidAccessToken(
+      accountId,
+      requiredScopes: requiredScopes,
+      allowInteractiveRefresh: allowInteractiveRefresh,
+    );
+    if (token != null && token.isNotEmpty) {
+      return token;
+    }
+
+    final bundle = await _tokenStore.readTokenBundle(accountId);
+    if (bundle != null &&
+        bundle.scopes.isNotEmpty &&
+        !GoogleMasterAccountService.bundleCoversScopes(
+          bundle,
+          requiredScopes,
+        )) {
+      throw GmailScopeAuthorizationRequiredException(
+        'A conta Google conectada ainda não concedeu todas as permissões do Gmail (403 — escopo insuficiente). Toque em "Reautorizar" e aceite o acesso ao Gmail.',
+        accountId: accountId,
+        accountEmail: accountEmail,
+        missingScopes: requiredScopes,
+      );
+    }
+    throw Exception(
+      'Conta Gmail não autenticada ou token expirado. Reconecte nas Configurações.',
+    );
+  }
+
+  /// Força reautorização interativa dos escopos do Gmail limpando cache obsoleto.
+  Future<OAuthTokenBundle?> reauthorizeAccountScopes({
+    required String accountId,
+    List<String>? scopes,
+  }) async {
+    final targetScopes = (scopes != null && scopes.isNotEmpty)
+        ? scopes
+        : defaultScopes;
+    final previous = await _tokenStore.readTokenBundle(accountId);
+    final res = await authenticateUser(
+      scopes: targetScopes,
+      clearCachedAccessToken: previous?.accessToken,
+    );
+    if (res == null) return null;
+    await _tokenStore.saveTokenBundle(accountId, res.tokenBundle);
+    return res.tokenBundle;
+  }
+
+  static ({String reason, String message, String status}) _parseGoogleApiError(
+    String raw,
+  ) {
+    final jsonStart = raw.indexOf('{');
+    if (jsonStart >= 0) {
+      try {
+        final decoded = jsonDecode(raw.substring(jsonStart));
+        if (decoded is Map) {
+          final errObj = decoded['error'];
+          if (errObj is Map) {
+            final status = errObj['status']?.toString() ?? '';
+            final message = errObj['message']?.toString() ?? '';
+            var reason = '';
+            final errors = errObj['errors'];
+            if (errors is List && errors.isNotEmpty && errors.first is Map) {
+              reason = (errors.first as Map)['reason']?.toString() ?? '';
+            }
+            if (reason.isEmpty) {
+              final details = errObj['details'];
+              if (details is List) {
+                for (final d in details) {
+                  if (d is Map && d['reason'] != null) {
+                    reason = d['reason'].toString();
+                    break;
+                  }
+                }
+              }
+            }
+            return (reason: reason, message: message, status: status);
+          }
+        }
+      } catch (e, st) {
+        AppLogger.debug('Falha ao extrair JSON de erro da Gmail API: $e', st);
+      }
+    }
+    return (reason: '', message: '', status: '');
+  }
+
+  static Never _throwDescriptiveGmailError(
+    String error, {
+    String? accountId,
+    String? accountEmail,
+  }) {
+    final parsed = _parseGoogleApiError(error);
+    final lower = error.toLowerCase();
+    final combinedLower =
+        '$lower ${parsed.reason.toLowerCase()} ${parsed.status.toLowerCase()} ${parsed.message.toLowerCase()}';
+
+    if (combinedLower.contains('access_token_scope_insufficient') ||
+        combinedLower.contains('insufficientpermissions') ||
+        combinedLower.contains('insufficient authentication scopes')) {
+      throw GmailScopeAuthorizationRequiredException(
+        'Acesso à Gmail API negado (403 — Escopo insuficiente): a conta Google não possui permissão ativa do Gmail. Toque em "Reautorizar" para conceder acesso ao Gmail.',
+        accountId: accountId,
+        accountEmail: accountEmail,
+        missingScopes: defaultScopes,
+      );
+    }
+
+    if (combinedLower.contains('ratelimitexceeded') ||
+        combinedLower.contains('userratelimitexceeded') ||
+        combinedLower.contains('dailylimitexceeded') ||
+        combinedLower.contains('quotaexceeded')) {
+      final detail = parsed.message.isNotEmpty ? parsed.message : parsed.reason;
       throw Exception(
-        'Acesso à Gmail API negado (403). Certifique-se de ativar a "Gmail API" no Google Cloud Console e de que o usuário está cadastrado em Usuários de Teste.',
+        'Limite temporário da Gmail API atingido (403${detail.isNotEmpty ? ' — $detail' : ''}). Aguarde alguns minutos e sincronize novamente.',
+      );
+    }
+
+    if (combinedLower.contains('service_disabled') ||
+        combinedLower.contains('accessnotconfigured') ||
+        combinedLower.contains('has not been used in project') ||
+        combinedLower.contains('it is disabled')) {
+      final detail = parsed.message.isNotEmpty
+          ? parsed.message
+          : 'Gmail API desativada no projeto Cloud Console.';
+      throw Exception(
+        'Acesso à Gmail API negado (403): $detail Certifique-se de ativar a "Gmail API" no Google Cloud Console.',
+      );
+    }
+
+    if (error.contains('403') || error.contains('PERMISSION_DENIED')) {
+      final detail = parsed.message.isNotEmpty
+          ? parsed.message
+          : (parsed.reason.isNotEmpty ? parsed.reason : error);
+      throw Exception(
+        'Acesso à Gmail API negado (403): $detail. Certifique-se de ativar a "Gmail API" no Google Cloud Console, declarar os escopos do Gmail e cadastrar o usuário em Usuários de Teste.',
       );
     }
     if (error.contains('401') || error.contains('UNAUTHENTICATED')) {
@@ -570,13 +739,11 @@ class GmailOAuthService {
     Set<String> knownMessageIds = const {},
     List<String>? folderWarnings,
   }) async {
-    final token = await getValidAccessToken(
+    final token = await _requireGmailToken(
       accountId,
       allowInteractiveRefresh: allowInteractiveRefresh,
+      accountEmail: accountEmail,
     );
-    if (token == null || token.isEmpty) {
-      throw Exception('Conta Gmail não autenticada ou token expirado.');
-    }
 
     final authHeaders = {
       'Authorization': 'Bearer $token',
@@ -630,7 +797,15 @@ class GmailOAuthService {
               'Falha ao listar mensagens da label $labelId: $lastError',
             );
             if (labelId == 'INBOX' && allMessageRefs.isEmpty) {
-              _throwDescriptiveGmailError(lastError);
+              if (listResp.statusCode == 403 &&
+                  lastError.toLowerCase().contains('scope')) {
+                await _tokenStore.deleteTokenBundle(accountId);
+              }
+              _throwDescriptiveGmailError(
+                lastError,
+                accountId: accountId,
+                accountEmail: accountEmail,
+              );
             }
             folderWarnings?.add('Gmail ($labelId): $lastError');
             break;
@@ -735,7 +910,11 @@ class GmailOAuthService {
           AppLogger.error(
             'Todas as mensagens listadas para a label $labelId falharam ao baixar: $currentMsgError',
           );
-          _throwDescriptiveGmailError(currentMsgError);
+          _throwDescriptiveGmailError(
+            currentMsgError,
+            accountId: accountId,
+            accountEmail: accountEmail,
+          );
         }
       } catch (e, st) {
         if (labelId == 'INBOX') rethrow;
@@ -750,7 +929,11 @@ class GmailOAuthService {
     }
 
     if (successCalls == 0 && lastError != null) {
-      _throwDescriptiveGmailError(lastError);
+      _throwDescriptiveGmailError(
+        lastError,
+        accountId: accountId,
+        accountEmail: accountEmail,
+      );
     }
 
     return messages;
@@ -1027,13 +1210,10 @@ class GmailOAuthService {
     required bool isRead,
     bool allowInteractiveRefresh = false,
   }) async {
-    final token = await getValidAccessToken(
+    final token = await _requireGmailToken(
       accountId,
       allowInteractiveRefresh: allowInteractiveRefresh,
     );
-    if (token == null || token.isEmpty) {
-      throw Exception('Conta Gmail não autenticada ou token expirado.');
-    }
     final rawId = Uri.encodeComponent(_stripEmailPrefix(messageId));
     final uri = Uri.parse(
       'https://gmail.googleapis.com/gmail/v1/users/me/messages/$rawId/modify',
@@ -1055,8 +1235,9 @@ class GmailOAuthService {
       ),
     );
     if (resp.statusCode == 200) return true;
-    throw Exception(
-      'Gmail recusou atualização de leitura (HTTP ${resp.statusCode}): ${resp.body}',
+    _throwDescriptiveGmailError(
+      'HTTP ${resp.statusCode}: ${resp.body}',
+      accountId: accountId,
     );
   }
 
@@ -1067,13 +1248,10 @@ class GmailOAuthService {
     required String targetFolderName,
     bool allowInteractiveRefresh = false,
   }) async {
-    final token = await getValidAccessToken(
+    final token = await _requireGmailToken(
       accountId,
       allowInteractiveRefresh: allowInteractiveRefresh,
     );
-    if (token == null || token.isEmpty) {
-      throw Exception('Conta Gmail não autenticada ou token expirado.');
-    }
     final rawId = Uri.encodeComponent(_stripEmailPrefix(messageId));
     final headers = {
       'Authorization': 'Bearer $token',
@@ -1088,8 +1266,9 @@ class GmailOAuthService {
         headers: headers,
       );
       if (resp.statusCode == 200) return true;
-      throw Exception(
-        'Gmail recusou mover para Lixeira (HTTP ${resp.statusCode}): ${resp.body}',
+      _throwDescriptiveGmailError(
+        'HTTP ${resp.statusCode}: ${resp.body}',
+        accountId: accountId,
       );
     }
 
@@ -1103,8 +1282,9 @@ class GmailOAuthService {
     if (untrashResp.statusCode != 200 &&
         untrashResp.statusCode != 400 &&
         untrashResp.statusCode != 404) {
-      throw Exception(
-        'Gmail recusou restaurar mensagem da Lixeira (HTTP ${untrashResp.statusCode}): ${untrashResp.body}',
+      _throwDescriptiveGmailError(
+        'HTTP ${untrashResp.statusCode}: ${untrashResp.body}',
+        accountId: accountId,
       );
     }
 
@@ -1138,8 +1318,9 @@ class GmailOAuthService {
       }),
     );
     if (resp.statusCode == 200) return true;
-    throw Exception(
-      'Gmail recusou mover para $targetFolderName (HTTP ${resp.statusCode}): ${resp.body}',
+    _throwDescriptiveGmailError(
+      'HTTP ${resp.statusCode}: ${resp.body}',
+      accountId: accountId,
     );
   }
 
@@ -1158,13 +1339,10 @@ class GmailOAuthService {
         allowInteractiveRefresh: allowInteractiveRefresh,
       );
     }
-    final token = await getValidAccessToken(
+    final token = await _requireGmailToken(
       accountId,
       allowInteractiveRefresh: allowInteractiveRefresh,
     );
-    if (token == null || token.isEmpty) {
-      throw Exception('Conta Gmail não autenticada ou token expirado.');
-    }
     final rawId = Uri.encodeComponent(_stripEmailPrefix(messageId));
     final resp = await _httpClient.delete(
       Uri.parse(
@@ -1177,8 +1355,9 @@ class GmailOAuthService {
         resp.statusCode == 404) {
       return true;
     }
-    throw Exception(
-      'Gmail recusou exclusão definitiva (HTTP ${resp.statusCode}): ${resp.body}',
+    _throwDescriptiveGmailError(
+      'HTTP ${resp.statusCode}: ${resp.body}',
+      accountId: accountId,
     );
   }
 
@@ -1209,10 +1388,7 @@ class GmailOAuthService {
     required String messageId,
     required String attachmentId,
   }) async {
-    final token = await getValidAccessToken(accountId);
-    if (token == null || token.isEmpty) {
-      throw Exception('Conta Gmail não autenticada.');
-    }
+    final token = await _requireGmailToken(accountId);
 
     final uri = Uri.parse(
       'https://gmail.googleapis.com/gmail/v1/users/me/messages/$messageId/attachments/$attachmentId',
@@ -1223,8 +1399,9 @@ class GmailOAuthService {
     );
 
     if (resp.statusCode != 200) {
-      throw Exception(
-        'Falha ao baixar anexo do Gmail (HTTP ${resp.statusCode}): ${resp.body}',
+      _throwDescriptiveGmailError(
+        'HTTP ${resp.statusCode}: ${resp.body}',
+        accountId: accountId,
       );
     }
 
@@ -1245,13 +1422,11 @@ class GmailOAuthService {
     String? bodyHtml,
     List<Map<String, dynamic>>? attachments,
   }) async {
-    final token = await getValidAccessToken(
+    final token = await _requireGmailToken(
       accountId,
       allowInteractiveRefresh: true,
+      accountEmail: from,
     );
-    if (token == null || token.isEmpty) {
-      throw Exception('Conta Gmail não autenticada ou sessão expirada.');
-    }
 
     final rfc2822 = buildRfc2822(
       from: from,
@@ -1280,8 +1455,10 @@ class GmailOAuthService {
     );
 
     if (resp.statusCode != 200 && resp.statusCode != 201) {
-      throw Exception(
-        'Erro ao enviar e-mail via Gmail REST API (HTTP ${resp.statusCode}): ${resp.body}',
+      _throwDescriptiveGmailError(
+        'HTTP ${resp.statusCode}: ${resp.body}',
+        accountId: accountId,
+        accountEmail: from,
       );
     }
 

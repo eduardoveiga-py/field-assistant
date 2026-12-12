@@ -29,7 +29,7 @@ class DemoDataGenerator {
       status: 'estudo',
       preferredSchedule: 'Terças-feiras às 15h',
       generalNotes: 'Muito interessada na esperança da ressurreição. Família receptiva.\n[Alvo: Assistir à reunião presencial]\n[Tarefa: Ler a lição 06]',
-      tags: ['estudo', 'família', 'pontual'],
+      tags: ['estudo', 'familia', 'pontual'],
       firstContactAt: now.subtract(const Duration(days: 45)),
       lastContactAt: now.subtract(const Duration(days: 3)),
       nextActionAt: now.add(const Duration(days: 4)),

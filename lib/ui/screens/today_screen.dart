@@ -5,7 +5,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
+import '../../appointments/ministry_schedule_policy.dart';
 import '../../contacts/person_hand_off_helper.dart';
+import '../../sync/crypto/e2ee_service.dart';
 import '../../sync/supabase_sync_service.dart';
 import '../../sync/sync_privacy_policy.dart';
 import '../widgets/e2ee_setup_dialog.dart';
@@ -86,6 +88,8 @@ class TodayScreen extends ConsumerWidget {
       case AppFeature.knowledge:
       case AppFeature.pictureBank:
       case AppFeature.officialDocuments:
+      case AppFeature.hourglass:
+      case AppFeature.finance:
         return 0;
     }
   }
@@ -96,12 +100,17 @@ class TodayScreen extends ConsumerWidget {
     final currentUser = _getCurrentSupabaseUser();
     final e2ee = ref.read(e2eeServiceProvider);
     final ownerId = currentUser?.id ?? 'local_user';
-    final isE2eeReady = currentUser != null
-        ? await e2ee.isKeyInstalled(ownerId)
-        : false;
-    final isWebPinLocked = currentUser != null && !isE2eeReady
-        ? await e2ee.isWebPinLocked(ownerId)
-        : false;
+    final keyStatus = currentUser != null
+        ? await e2ee.probeKeyStatus(ownerId)
+        : E2eeKeyStatus.missing;
+    final isE2eeReady = keyStatus == E2eeKeyStatus.installed;
+    final isTransientKeyError = keyStatus == E2eeKeyStatus.transientError;
+    final isWebPinLocked =
+        currentUser != null &&
+        (keyStatus == E2eeKeyStatus.webPinLocked ||
+            (!isE2eeReady &&
+                !isTransientKeyError &&
+                await e2ee.isWebPinLocked(ownerId)));
     final cloudSyncEnabled = SyncPrivacyPolicy.canRunRemoteSync();
 
     if (!context.mounted) return;
@@ -112,16 +121,20 @@ class TodayScreen extends ConsumerWidget {
               ? 'Conectado (${currentUser.email ?? "Usuário"}) — Sincronização em nuvem pausada nesta compilação.'
               : (isE2eeReady
                     ? 'Conectado ao Supabase: ${currentUser.email ?? "Usuário autenticado"}'
-                    : (isWebPinLocked
-                          ? 'Desbloqueio único necessário (${currentUser.email ?? "Usuário"})'
-                          : 'Chave E2EE pendente neste aparelho (${currentUser.email ?? "Usuário"})')));
+                    : (isTransientKeyError
+                          ? 'Retomando cofre seguro (${currentUser.email ?? "Usuário"})'
+                          : (isWebPinLocked
+                                ? 'Desbloqueio único necessário (${currentUser.email ?? "Usuário"})'
+                                : 'Chave E2EE pendente neste aparelho (${currentUser.email ?? "Usuário"})'))));
     final statusSubtitle = currentUser == null
         ? 'Modo offline-first. Conecte sua conta e configure a chave E2EE para sincronizar na nuvem.'
         : (isE2eeReady
               ? 'Conta conectada com Criptografia de Ponta a Ponta (E2EE) desbloqueada neste dispositivo.'
-              : (isWebPinLocked
-                    ? 'Digite seu PIN legado uma última vez para manter a PWA desbloqueada apenas com seu acesso Supabase.'
-                    : 'Restaure sua frase de 24 palavras para sincronizar notas, e-mails e registros entre dispositivos.'));
+              : (isTransientKeyError
+                    ? 'O armazenamento seguro do aparelho ainda está estabilizando após retorno de segundo plano. Suas 24 palavras continuam salvas; toque em Sincronizar Agora.'
+                    : (isWebPinLocked
+                          ? 'Digite seu PIN legado uma última vez para manter a PWA desbloqueada apenas com seu acesso Supabase.'
+                          : 'Restaure sua frase de 24 palavras para sincronizar notas, e-mails e registros entre dispositivos.')));
     final isFullyActive =
         currentUser != null && cloudSyncEnabled && isE2eeReady;
 
@@ -239,7 +252,9 @@ class TodayScreen extends ConsumerWidget {
                 '• Última checagem: ${AppDateUtils.formatDateTime(DateTime.now())}',
               ),
               const SizedBox(height: 18),
-              if (currentUser != null && !isE2eeReady) ...[
+              if (currentUser != null &&
+                  !isE2eeReady &&
+                  !isTransientKeyError) ...[
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
@@ -1474,48 +1489,71 @@ class TodayScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 18),
 
-            // Chips de filtro sem emojis duplicados (apenas 1 ícone vetorial limpo)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _buildShortcutPill(
-                    context,
-                    ref,
-                    'principais',
-                    'Principais',
-                    Icons.star_rounded,
-                    isDark,
+            // Chips de filtro sem emojis duplicados (todos os módulos + contagem dinâmica)
+            Builder(
+              builder: (context) {
+                final totalCount = _countAllActiveShortcuts(ref);
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'principais',
+                        'Principais',
+                        Icons.star_rounded,
+                        isDark,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'ministerio',
+                        'Ministério',
+                        Icons.menu_book_rounded,
+                        isDark,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'produtividade',
+                        'Produtividade',
+                        Icons.bolt_rounded,
+                        isDark,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'ferramentas',
+                        'Ferramentas',
+                        Icons.handyman_outlined,
+                        isDark,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'financas',
+                        'Finanças',
+                        Icons.account_balance_wallet_outlined,
+                        isDark,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildShortcutPill(
+                        context,
+                        ref,
+                        'todos',
+                        'Todos ($totalCount)',
+                        Icons.grid_view_rounded,
+                        isDark,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  _buildShortcutPill(
-                    context,
-                    ref,
-                    'ministerio',
-                    'Ministério',
-                    Icons.menu_book_rounded,
-                    isDark,
-                  ),
-                  const SizedBox(width: 8),
-                  _buildShortcutPill(
-                    context,
-                    ref,
-                    'produtividade',
-                    'Produtividade',
-                    Icons.bolt_rounded,
-                    isDark,
-                  ),
-                  const SizedBox(width: 8),
-                  _buildShortcutPill(
-                    context,
-                    ref,
-                    'todos',
-                    'Todos (13)',
-                    Icons.grid_view_rounded,
-                    isDark,
-                  ),
-                ],
-              ),
+                );
+              },
             ),
             const SizedBox(height: 14),
 
@@ -1656,9 +1694,7 @@ class TodayScreen extends ConsumerWidget {
                       (a) =>
                           (a.personId == null ||
                               !passedPersonIds.contains(a.personId)) &&
-                          a.startTime.day == now.day &&
-                          a.startTime.month == now.month &&
-                          a.startTime.year == now.year &&
+                          MinistrySchedulePolicy.spansDay(a, now) &&
                           a.status != 'cancelado' &&
                           a.status != 'reagendado',
                     )
@@ -1722,7 +1758,9 @@ class TodayScreen extends ConsumerWidget {
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                         subtitle: Text(
-                          'Duração: ${a.durationMinutes} min • Status: ${a.status}',
+                          MinistrySchedulePolicy.isOfficialBanner(a)
+                              ? 'Evento Oficial • ${AppDateUtils.formatDate(a.startTime)} até ${AppDateUtils.formatDate(a.endTime)}'
+                              : 'Duração: ${a.durationMinutes} min • Status: ${a.status}',
                           style: const TextStyle(fontSize: 13),
                         ),
                         trailing: a.isProvisional
@@ -2075,6 +2113,42 @@ class TodayScreen extends ConsumerWidget {
       subtitle: 'Outros idiomas',
       onTap: () => _showAddForeignContactDialog(context, ref),
     );
+    final btnIdiomas = _QuickActionButton(
+      icon: Icons.translate_outlined,
+      label: 'Idiomas & Trad.',
+      subtitle: 'Ticuna & MEPS',
+      onTap: () => _navigateTo(AppFeature.ticuna),
+    );
+    final btnAgenda = _QuickActionButton(
+      icon: Icons.calendar_month_outlined,
+      label: 'Agenda',
+      subtitle: 'Compromissos',
+      onTap: () => _navigateTo(AppFeature.agenda),
+    );
+    final btnCartas = _QuickActionButton(
+      icon: Icons.description_outlined,
+      label: 'Cartas & Atas',
+      subtitle: 'Docs e Campo',
+      onTap: () => _navigateTo(AppFeature.officialDocuments),
+    );
+    final btnGravuras = _QuickActionButton(
+      icon: Icons.photo_library_outlined,
+      label: 'Gravuras',
+      subtitle: 'Banco visual',
+      onTap: () => _navigateTo(AppFeature.pictureBank),
+    );
+    final btnHourglass = _QuickActionButton(
+      icon: Icons.hourglass_bottom_outlined,
+      label: 'Hourglass & S-13',
+      subtitle: 'Congregação e Visita',
+      onTap: () => _navigateTo(AppFeature.hourglass),
+    );
+    final btnFinancas = _QuickActionButton(
+      icon: Icons.account_balance_wallet_outlined,
+      label: 'Finanças',
+      subtitle: 'Contas, PIX e Metas',
+      onTap: () => _navigateTo(AppFeature.finance),
+    );
 
     final studiesEnabled = ref.watch(
       isFeatureEnabledProvider(AppFeature.studies),
@@ -2100,6 +2174,24 @@ class TodayScreen extends ConsumerWidget {
     );
     final dashboardEnabled = ref.watch(
       isFeatureEnabledProvider(AppFeature.dashboard),
+    );
+    final ticunaEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.ticuna),
+    );
+    final agendaEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.agenda),
+    );
+    final docsEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.officialDocuments),
+    );
+    final pictureEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.pictureBank),
+    );
+    final hourglassEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.hourglass),
+    );
+    final financeEnabled = ref.watch(
+      isFeatureEnabledProvider(AppFeature.finance),
     );
 
     Widget buildGridRows(List<Widget> items) {
@@ -2143,6 +2235,8 @@ class TodayScreen extends ConsumerWidget {
         btnEstrangeiro,
         if (phonesEnabled) btnTelefones,
         if (experiencesEnabled) btnExperiencias,
+        if (ticunaEnabled) btnIdiomas,
+        if (pictureEnabled) btnGravuras,
       ]);
     }
 
@@ -2152,6 +2246,27 @@ class TodayScreen extends ConsumerWidget {
         if (tasksEnabled) btnTarefas,
         if (knowledgeEnabled) btnConhecimento,
         if (notesEnabled) btnAnotacoes,
+        if (agendaEnabled) btnAgenda,
+        if (dashboardEnabled) btnEstatisticas,
+      ]);
+    }
+
+    if (category == 'ferramentas') {
+      return buildGridRows([
+        if (ticunaEnabled) btnIdiomas,
+        if (docsEnabled) btnCartas,
+        if (hourglassEnabled) btnHourglass,
+        if (pictureEnabled) btnGravuras,
+        if (mapsEnabled) btnMapa,
+        if (notesEnabled) btnAnotacoes,
+      ]);
+    }
+
+    if (category == 'financas') {
+      return buildGridRows([
+        if (financeEnabled) btnFinancas,
+        if (tasksEnabled) btnTarefas,
+        if (docsEnabled) btnCartas,
       ]);
     }
 
@@ -2170,6 +2285,12 @@ class TodayScreen extends ConsumerWidget {
         if (notesEnabled) btnAnotacoes,
         if (dashboardEnabled) btnEstatisticas,
         btnEstrangeiro,
+        if (ticunaEnabled) btnIdiomas,
+        if (agendaEnabled) btnAgenda,
+        if (docsEnabled) btnCartas,
+        if (pictureEnabled) btnGravuras,
+        if (hourglassEnabled) btnHourglass,
+        if (financeEnabled) btnFinancas,
       ]);
     }
 
@@ -2183,7 +2304,37 @@ class TodayScreen extends ConsumerWidget {
       if (tasksEnabled) btnTarefas,
       if (knowledgeEnabled) btnConhecimento,
       btnAtividade,
+      if (ticunaEnabled) btnIdiomas,
+      if (hourglassEnabled) btnHourglass,
+      if (docsEnabled) btnCartas,
+      if (financeEnabled) btnFinancas,
     ]);
+  }
+
+  int _countAllActiveShortcuts(WidgetRef ref) {
+    var count =
+        3; // Nova Pessoa, Atividade, Estrangeiro (além de Revisitas sempre)
+    count += 1; // Revisitas
+    for (final f in [
+      AppFeature.studies,
+      AppFeature.territoryMaps,
+      AppFeature.inbox,
+      AppFeature.tasksProjects,
+      AppFeature.knowledge,
+      AppFeature.phones,
+      AppFeature.experiences,
+      AppFeature.notesResearch,
+      AppFeature.dashboard,
+      AppFeature.ticuna,
+      AppFeature.agenda,
+      AppFeature.officialDocuments,
+      AppFeature.pictureBank,
+      AppFeature.hourglass,
+      AppFeature.finance,
+    ]) {
+      if (ref.watch(isFeatureEnabledProvider(f))) count++;
+    }
+    return count;
   }
 }
 

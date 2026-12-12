@@ -12,6 +12,7 @@ import '../../appointments/calendar_provider.dart';
 import '../../appointments/calendar_sync_coordinator.dart';
 import '../providers.dart';
 import '../widgets/adaptive_app_bar_title.dart';
+import '../widgets/searchable_select.dart';
 
 class ConnectedCalendarsScreen extends ConsumerStatefulWidget {
   const ConnectedCalendarsScreen({super.key});
@@ -642,7 +643,7 @@ class _ConnectedCalendarsScreenState
                       ),
                     ),
                     const SizedBox(height: 6),
-                    DropdownButtonFormField<String>(
+                    SearchableDropdownFormField<String>(
                       key: ValueKey('google-${_selectedGoogleCalId ?? "none"}'),
                       initialValue:
                           _googleCalendars
@@ -652,6 +653,7 @@ class _ConnectedCalendarsScreenState
                           : null,
                       hint: const Text('Selecione um calendário disponível'),
                       isExpanded: true,
+                      menuTitle: 'Calendário de Destino (Google)',
                       decoration: const InputDecoration(
                         border: OutlineInputBorder(),
                         contentPadding: EdgeInsets.symmetric(
@@ -870,7 +872,7 @@ class _ConnectedCalendarsScreenState
                       ),
                     ),
                     const SizedBox(height: 6),
-                    DropdownButtonFormField<String>(
+                    SearchableDropdownFormField<String>(
                       key: ValueKey('apple-${_selectedAppleCalId ?? "none"}'),
                       initialValue:
                           _appleCalendars
@@ -880,6 +882,7 @@ class _ConnectedCalendarsScreenState
                           : null,
                       hint: const Text('Selecione um calendário disponível'),
                       isExpanded: true,
+                      menuTitle: 'Calendário Selecionado (Dispositivo)',
                       decoration: const InputDecoration(
                         border: OutlineInputBorder(),
                         contentPadding: EdgeInsets.symmetric(

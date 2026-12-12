@@ -7,6 +7,7 @@ import 'package:xml/xml.dart';
 
 import '../core/app_logger.dart';
 import '../database/app_database.dart';
+import '../sync/synced_kv_bridge.dart';
 import 'nwt_bible_books.dart';
 
 /// Erro controlado de importação local da Bíblia Tradução do Novo Mundo (TNM).
@@ -1950,6 +1951,7 @@ class NwtBibleService {
             updatedAt: drift.Value(DateTime.now()),
           ),
         );
+    await SyncedKvBridge.publishKvChange(db, key: key, value: value);
   }
 
   static String _decodeFileUtf8(ArchiveFile f) {

@@ -142,6 +142,8 @@ mixin _PeopleVisitsRepository on _AppRepositoryBase {
     final personId = id ?? _uuid.v4();
     final now = DateTime.now();
 
+    final normalizedTags = TagNormalizer.normalizeList(tags);
+
     final entry = PersonEntry(
       id: personId,
       name: name.trim(),
@@ -154,7 +156,7 @@ mixin _PeopleVisitsRepository on _AppRepositoryBase {
       preferredSchedule: preferredSchedule,
       generalNotes: generalNotes,
       contactRestrictions: contactRestrictions,
-      tags: jsonEncode(tags),
+      tags: jsonEncode(normalizedTags),
       lastContactAt: lastContactAt,
       nextActionAt: nextActionAt,
       nextActionNote: nextActionNote,
@@ -180,7 +182,23 @@ mixin _PeopleVisitsRepository on _AppRepositoryBase {
   Future<void> updatePerson(PersonEntry person) async {
     final existing = await getPersonById(person.id);
     final now = DateTime.now();
+    var normalizedTagsJson = person.tags;
+    try {
+      final decoded = jsonDecode(person.tags);
+      if (decoded is List) {
+        normalizedTagsJson = jsonEncode(
+          TagNormalizer.normalizeList(decoded.map((e) => e.toString())),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.debug(
+        'Falha ao normalizar tags JSON ao atualizar pessoa (${person.id})',
+        e,
+        st,
+      );
+    }
     final updated = person.copyWith(
+      tags: normalizedTagsJson,
       updatedAt: now,
       revision: person.revision + 1,
     );

@@ -3,11 +3,14 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../../../core/app_theme.dart';
+import '../../../core/tag_normalizer.dart';
 import '../../../database/app_database.dart';
 import '../../../knowledge/knowledge_backlink_indexer.dart';
 import '../../../knowledge/note_cover_config.dart';
+import '../../../knowledge/reading_bookmark_service.dart';
 import '../../../references/app_reference.dart';
 import '../markdown_preview_text.dart';
+import '../searchable_select.dart';
 import 'note_cover_picker_dialog.dart';
 import 'rich_block_markdown_view.dart';
 
@@ -184,7 +187,8 @@ List<KnowledgeExtractedLink> extractMarkdownLinks(String raw) {
   return out;
 }
 
-/// Cartão de nota com altura natural, faixa lateral por categoria e realce de seleção.
+/// Cartão de nota com altura otimizada, título sobre a capa, faixa lateral por categoria
+/// e exibição enxuta apenas da primeira tag.
 class KnowledgeNoteListCard extends StatelessWidget {
   final KnowledgeNoteEntry note;
   final List<String> tags;
@@ -193,6 +197,9 @@ class KnowledgeNoteListCard extends StatelessWidget {
   final bool isDark;
   final VoidCallback onTap;
   final Widget trailingMenu;
+  final KnowledgeAreaEntry? area;
+  final Iterable<KnowledgeAreaEntry> areas;
+  final ReadingBookmarkEntry? readingBookmark;
 
   const KnowledgeNoteListCard({
     super.key,
@@ -203,11 +210,40 @@ class KnowledgeNoteListCard extends StatelessWidget {
     required this.isDark,
     required this.onTap,
     required this.trailingMenu,
+    this.area,
+    this.areas = const [],
+    this.readingBookmark,
   });
+
+  KnowledgeAreaEntry? _resolveArea() {
+    if (area != null) return area;
+    if (note.areaId != null) {
+      for (final a in areas) {
+        if (a.id == note.areaId) return a;
+      }
+    }
+    if (tags.isNotEmpty) {
+      final normTags = tags.map(TagNormalizer.normalize).toSet();
+      for (final a in areas) {
+        if (normTags.contains(TagNormalizer.normalize(a.name))) {
+          return a;
+        }
+      }
+    }
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
     final style = resolveNoteCategoryStyle(note.category, note.tags);
+    final resolvedArea = _resolveArea();
+    final effectiveBookmark =
+        readingBookmark ??
+        ReadingBookmarkService.fromNotePropertiesJson(
+          note.propertiesJson,
+          noteId: note.id,
+          title: note.title,
+        );
     final accent = note.isPinned ? const Color(0xFFF59E0B) : style.accent;
     final surfaceBg = isDark
         ? (isSelected ? const Color(0xFF17223B) : const Color(0xFF131B2E))
@@ -217,7 +253,96 @@ class KnowledgeNoteListCard extends StatelessWidget {
         : (isDark
               ? Colors.white.withValues(alpha: 0.08)
               : const Color(0xFFE2E8F0));
-    final cover = NoteCoverConfig.fromPropertiesJson(note.propertiesJson);
+    final cover = areas.isNotEmpty
+        ? NoteCoverConfig.resolveEffectiveCover(
+            note: note,
+            areas: areas,
+            decodedTags: tags,
+          )
+        : (area != null
+              ? NoteCoverConfig.resolveEffectiveCover(
+                  note: note,
+                  areas: [area!],
+                  decodedTags: tags,
+                )
+              : NoteCoverConfig.fromPropertiesJson(note.propertiesJson));
+    final hasCover = cover != null && cover.hasCustomCover;
+
+    final footerRow = Row(
+      children: [
+        Expanded(
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              KnowledgePillBadge(
+                label: style.label,
+                color: style.accent,
+                isDark: isDark,
+              ),
+              if (resolvedArea != null)
+                KnowledgePillBadge(
+                  icon: Icons.layers_outlined,
+                  label: resolvedArea.name,
+                  color: KnowledgeNoteDetailPane._parseHex(
+                    resolvedArea.colorHex,
+                    const Color(0xFF6366F1),
+                  ),
+                  isDark: isDark,
+                ),
+              if (note.isPinned)
+                KnowledgePillBadge(
+                  label: 'Fixada',
+                  color: const Color(0xFFF59E0B),
+                  isDark: isDark,
+                ),
+              if (effectiveBookmark != null)
+                KnowledgePillBadge(
+                  icon: Icons.bookmark_rounded,
+                  label: '${effectiveBookmark.percent}%',
+                  color: const Color(0xFFD97706),
+                  isDark: isDark,
+                ),
+              if (tags.isNotEmpty)
+                KnowledgePillBadge(
+                  label: '#${tags.first}',
+                  color: const Color(0xFF14B8A6),
+                  isDark: isDark,
+                ),
+              if (note.tags.contains('research:'))
+                KnowledgePillBadge(
+                  icon: Icons.auto_stories,
+                  label: 'Pesquisa',
+                  color: const Color(0xFFA855F7),
+                  isDark: isDark,
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.schedule_rounded,
+              size: 12,
+              color: isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              formattedDate,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: isDark
+                    ? const Color(0xFF94A3B8)
+                    : const Color(0xFF64748B),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
 
     return Semantics(
       container: true,
@@ -255,12 +380,83 @@ class KnowledgeNoteListCard extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (cover != null && cover.hasCustomCover)
+                if (hasCover)
                   ClipRRect(
                     borderRadius: const BorderRadius.vertical(
-                      top: Radius.circular(16),
+                      top: Radius.circular(15),
                     ),
-                    child: NoteCoverHeaderBackground(cover: cover, height: 72),
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: NoteCoverHeaderBackground(
+                            cover: cover,
+                            height: 68,
+                          ),
+                        ),
+                        Positioned.fill(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.black.withValues(alpha: 0.24),
+                                  Colors.black.withValues(alpha: 0.62),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(5),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.22),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Icon(
+                                  cover.resolvedIconData ??
+                                      (note.isPinned
+                                          ? Icons.push_pin_rounded
+                                          : style.icon),
+                                  size: 14,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Text(
+                                  note.title,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 14.5,
+                                    height: 1.2,
+                                    letterSpacing: -0.15,
+                                    color: Colors.white,
+                                    shadows: [
+                                      Shadow(
+                                        color: Colors.black54,
+                                        blurRadius: 4,
+                                      ),
+                                    ],
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              IconTheme(
+                                data: const IconThemeData(color: Colors.white),
+                                child: trailingMenu,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 IntrinsicHeight(
                   child: Row(
@@ -278,125 +474,72 @@ class KnowledgeNoteListCard extends StatelessWidget {
                       ),
                       Expanded(
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                          padding: EdgeInsets.fromLTRB(
+                            14,
+                            hasCover ? 8 : 11,
+                            8,
+                            10,
+                          ),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(6),
-                                    decoration: BoxDecoration(
-                                      color: accent.withValues(alpha: 0.14),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Icon(
-                                      cover?.resolvedIconData ??
-                                          (note.isPinned
-                                              ? Icons.push_pin_rounded
-                                              : style.icon),
-                                      size: 15,
-                                      color: accent,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      note.title,
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 15,
-                                        letterSpacing: -0.15,
-                                        color: isDark
-                                            ? const Color(0xFFF8FAFC)
-                                            : const Color(0xFF0F172A),
+                              if (!hasCover) ...[
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(6),
+                                      decoration: BoxDecoration(
+                                        color: accent.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(8),
                                       ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                      child: Icon(
+                                        note.isPinned
+                                            ? Icons.push_pin_rounded
+                                            : style.icon,
+                                        size: 15,
+                                        color: accent,
+                                      ),
                                     ),
-                                  ),
-                                  trailingMenu,
-                                ],
-                              ),
-                              const SizedBox(height: 8),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        note.title,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 15,
+                                          letterSpacing: -0.15,
+                                          color: isDark
+                                              ? const Color(0xFFF8FAFC)
+                                              : const Color(0xFF0F172A),
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    trailingMenu,
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                              ],
                               MarkdownPreviewText(
                                 text:
                                     SecondBrainBlockParser.toInlinePreviewMarkup(
                                       note.content,
                                     ),
-                                maxLines: 3,
+                                maxLines: hasCover ? 2 : 3,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 13.2,
-                                  height: 1.45,
+                                  fontSize: 13.0,
+                                  height: 1.4,
                                   color: isDark
                                       ? const Color(0xFFCBD5E1)
                                       : const Color(0xFF475569),
                                 ),
                               ),
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Wrap(
-                                      spacing: 6,
-                                      runSpacing: 4,
-                                      children: [
-                                        KnowledgePillBadge(
-                                          label: style.label,
-                                          color: style.accent,
-                                          isDark: isDark,
-                                        ),
-                                        if (note.isPinned)
-                                          KnowledgePillBadge(
-                                            label: 'Fixada',
-                                            color: const Color(0xFFF59E0B),
-                                            isDark: isDark,
-                                          ),
-                                        if (tags.isNotEmpty)
-                                          KnowledgePillBadge(
-                                            label: '#${tags.first}',
-                                            color: const Color(0xFF14B8A6),
-                                            isDark: isDark,
-                                          ),
-                                        if (note.tags.contains('research:'))
-                                          KnowledgePillBadge(
-                                            icon: Icons.auto_stories,
-                                            label: 'Pesquisa',
-                                            color: const Color(0xFFA855F7),
-                                            isDark: isDark,
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.schedule_rounded,
-                                        size: 12,
-                                        color: isDark
-                                            ? const Color(0xFF64748B)
-                                            : const Color(0xFF94A3B8),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        formattedDate,
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w500,
-                                          color: isDark
-                                              ? const Color(0xFF94A3B8)
-                                              : const Color(0xFF64748B),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
+                              const SizedBox(height: 8),
+                              footerRow,
                             ],
                           ),
                         ),
@@ -414,7 +557,7 @@ class KnowledgeNoteListCard extends StatelessWidget {
 }
 
 /// Folha editorial moderna exibida à direita quando uma nota é selecionada em telas amplas.
-class KnowledgeNoteDetailPane extends StatelessWidget {
+class KnowledgeNoteDetailPane extends StatefulWidget {
   final KnowledgeNoteEntry note;
   final List<String> tags;
   final String formattedDate;
@@ -429,6 +572,10 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
   final ValueChanged<String> onOpenLink;
   final String? areaName;
   final String? areaColorHex;
+  final NoteCoverConfig? effectiveCover;
+  final ReadingBookmarkEntry? readingBookmark;
+  final Future<void> Function(ReadingBookmarkEntry entry)? onSaveBookmark;
+  final VoidCallback? onClearBookmark;
   final List<KnowledgeNoteEntry> breadcrumbAncestors;
   final List<KnowledgeNoteEntry> subpages;
   final List<ResolvedBacklink> backlinks;
@@ -453,6 +600,10 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
     required this.onOpenLink,
     this.areaName,
     this.areaColorHex,
+    this.effectiveCover,
+    this.readingBookmark,
+    this.onSaveBookmark,
+    this.onClearBookmark,
     this.breadcrumbAncestors = const [],
     this.subpages = const [],
     this.backlinks = const [],
@@ -493,13 +644,122 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
   }
 
   @override
+  State<KnowledgeNoteDetailPane> createState() =>
+      _KnowledgeNoteDetailPaneState();
+}
+
+class _KnowledgeNoteDetailPaneState extends State<KnowledgeNoteDetailPane> {
+  final ScrollController _scrollCtrl = ScrollController();
+
+  @override
+  void didUpdateWidget(covariant KnowledgeNoteDetailPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.note.id != widget.note.id) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scrollCtrl.hasClients) {
+          _scrollCtrl.jumpTo(0);
+        }
+      });
+    } else if (oldWidget.note.content != widget.note.content ||
+        oldWidget.note.title != widget.note.title ||
+        oldWidget.note.updatedAt != widget.note.updatedAt) {
+      final savedOffset = _scrollCtrl.hasClients ? _scrollCtrl.offset : 0.0;
+      if (savedOffset > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollCtrl.hasClients) return;
+          final maxExt = _scrollCtrl.position.maxScrollExtent;
+          final target = savedOffset.clamp(0.0, maxExt);
+          if ((_scrollCtrl.offset - target).abs() > 1.0) {
+            _scrollCtrl.jumpTo(target);
+          }
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveCurrentBookmark() async {
+    final cb = widget.onSaveBookmark;
+    if (cb == null) return;
+    final offset = _scrollCtrl.hasClients ? _scrollCtrl.offset : 0.0;
+    final maxExt = _scrollCtrl.hasClients
+        ? _scrollCtrl.position.maxScrollExtent
+        : 0.0;
+    final progress = maxExt > 0 ? (offset / maxExt).clamp(0.0, 1.0) : 0.0;
+    final entry = ReadingBookmarkEntry(
+      itemId: 'note:${widget.note.id}',
+      title: widget.note.title,
+      itemType: 'Nota',
+      scrollOffset: offset,
+      maxScrollExtent: maxExt,
+      progress: progress,
+      updatedAt: DateTime.now().toUtc(),
+    );
+    await cb(entry);
+  }
+
+  Future<void> _jumpToBookmark(ReadingBookmarkEntry bookmark) async {
+    if (!_scrollCtrl.hasClients) return;
+    final maxExt = _scrollCtrl.position.maxScrollExtent;
+    final desired = (bookmark.maxScrollExtent > 0 && maxExt > 0)
+        ? (bookmark.progress * maxExt)
+        : bookmark.scrollOffset;
+    await _scrollCtrl.animateTo(
+      desired.clamp(0.0, maxExt),
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final note = widget.note;
+    final tags = widget.tags;
+    final formattedDate = widget.formattedDate;
+    final isDark = widget.isDark;
+    final onEdit = widget.onEdit;
+    final onExportPdf = widget.onExportPdf;
+    final onShare = widget.onShare;
+    final onTogglePin = widget.onTogglePin;
+    final onTransformResearch = widget.onTransformResearch;
+    final onCustomizeCover = widget.onCustomizeCover;
+    final onContentUpdated = widget.onContentUpdated;
+    final onOpenLink = widget.onOpenLink;
+    final areaName = widget.areaName;
+    final areaColorHex = widget.areaColorHex;
+    final breadcrumbAncestors = widget.breadcrumbAncestors;
+    final subpages = widget.subpages;
+    final backlinks = widget.backlinks;
+    final onSelectNote = widget.onSelectNote;
+    final onCreateSubpage = widget.onCreateSubpage;
+    final onOpenBacklink = widget.onOpenBacklink;
+    final onToggleSpacedReview = widget.onToggleSpacedReview;
+
     final style = resolveNoteCategoryStyle(note.category, note.tags);
     final extractedLinks = extractMarkdownLinks(note.content);
-    final props = _decodeProperties(note.propertiesJson);
-    final cover = NoteCoverConfig.fromPropertiesJson(note.propertiesJson);
+    final props = KnowledgeNoteDetailPane._decodeProperties(
+      note.propertiesJson,
+    );
+    final cover =
+        widget.effectiveCover ??
+        NoteCoverConfig.fromPropertiesJson(note.propertiesJson);
+    final activeBookmark =
+        widget.readingBookmark ??
+        ReadingBookmarkService.fromNotePropertiesJson(
+          note.propertiesJson,
+          noteId: note.id,
+          title: note.title,
+        );
     final hasCustomCover = cover != null && cover.hasCustomCover;
-    final areaColor = _parseHex(areaColorHex, const Color(0xFF6366F1));
+    final areaColor = KnowledgeNoteDetailPane._parseHex(
+      areaColorHex,
+      const Color(0xFF6366F1),
+    );
     final sheetBg = isDark ? const Color(0xFF111827) : Colors.white;
     final headerGradStart = style.accent.withValues(
       alpha: isDark ? 0.16 : 0.08,
@@ -529,7 +789,7 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
                 for (final anc in breadcrumbAncestors) ...[
                   InkWell(
                     onTap: onSelectNote != null
-                        ? () => onSelectNote!(anc)
+                        ? () => onSelectNote(anc)
                         : null,
                     borderRadius: BorderRadius.circular(6),
                     child: Padding(
@@ -635,10 +895,10 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
                           color: const Color(0xFFF59E0B),
                           isDark: hasCustomCover || isDark,
                         ),
-                      if (areaName != null && areaName!.trim().isNotEmpty)
+                      if (areaName != null && areaName.trim().isNotEmpty)
                         KnowledgePillBadge(
                           icon: Icons.layers_outlined,
-                          label: areaName!,
+                          label: areaName,
                           color: areaColor,
                           isDark: hasCustomCover || isDark,
                         ),
@@ -646,7 +906,9 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
                           props['status'].toString().trim().isNotEmpty)
                         KnowledgePillBadge(
                           icon: Icons.flag_outlined,
-                          label: _statusLabel(props['status'].toString()),
+                          label: KnowledgeNoteDetailPane._statusLabel(
+                            props['status'].toString(),
+                          ),
                           color: const Color(0xFF0EA5E9),
                           isDark: hasCustomCover || isDark,
                         ),
@@ -733,6 +995,34 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
                   label: Text(hasCustomCover ? 'Capa' : 'Adicionar Capa'),
                 ),
               ),
+            if (widget.onSaveBookmark != null)
+              Semantics(
+                button: true,
+                label: activeBookmark != null
+                    ? 'Atualizar marcador onde parei'
+                    : 'Marcar página onde parei',
+                child: IconButton.filledTonal(
+                  key: const Key('btn_note_detail_bookmark_page'),
+                  tooltip: activeBookmark != null
+                      ? 'Atualizar marcador onde parei'
+                      : 'Marcar página (onde parei)',
+                  style: IconButton.styleFrom(
+                    backgroundColor: const Color(
+                      0xFFF59E0B,
+                    ).withValues(alpha: activeBookmark != null ? 0.24 : 0.12),
+                    foregroundColor: hasCustomCover || isDark
+                        ? const Color(0xFFFDE68A)
+                        : const Color(0xFFD97706),
+                  ),
+                  icon: Icon(
+                    activeBookmark != null
+                        ? Icons.bookmark_rounded
+                        : Icons.bookmark_border_rounded,
+                    size: 19,
+                  ),
+                  onPressed: _saveCurrentBookmark,
+                ),
+              ),
             Semantics(
               button: true,
               label: 'Exportar nota ${note.title} em PDF',
@@ -759,8 +1049,9 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
                 onPressed: onShare,
               ),
             ),
-            PopupMenuButton<String>(
+            SearchablePopupMenuButton<String>(
               tooltip: 'Mais ações',
+              menuTitle: 'Ações da Nota',
               icon: Icon(
                 Icons.more_horiz_rounded,
                 color: hasCustomCover ? Colors.white : null,
@@ -816,6 +1107,8 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
     return Container(
       color: isDark ? const Color(0xFF090D16) : const Color(0xFFF1F5F9),
       child: SingleChildScrollView(
+        key: PageStorageKey('kb_note_detail_scroll_${note.id}'),
+        controller: _scrollCtrl,
         padding: const EdgeInsets.fromLTRB(24, 20, 24, 96),
         child: Center(
           child: ConstrainedBox(
@@ -881,6 +1174,70 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
                         ),
                       ),
                       child: headerContent,
+                    ),
+
+                  if (activeBookmark != null)
+                    Container(
+                      key: const Key('banner_note_detail_bookmark'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF59E0B)
+                            .withValues(alpha: isDark ? 0.14 : 0.10),
+                        border: Border(
+                          bottom: BorderSide(
+                            color: const Color(0xFFF59E0B)
+                                .withValues(alpha: 0.25),
+                          ),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.bookmark_rounded,
+                            size: 16,
+                            color: Color(0xFFD97706),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Onde parei: ${activeBookmark.percent}% desta leitura',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: isDark
+                                    ? const Color(0xFFFDE68A)
+                                    : const Color(0xFF92400E),
+                              ),
+                            ),
+                          ),
+                          TextButton.icon(
+                            key: const Key('btn_note_detail_jump_bookmark'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () => _jumpToBookmark(activeBookmark),
+                            icon: const Icon(
+                              Icons.my_location_rounded,
+                              size: 15,
+                            ),
+                            label: const Text(
+                              'Voltar onde parei',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          if (widget.onClearBookmark != null)
+                            IconButton(
+                              key: const Key('btn_note_detail_clear_bookmark'),
+                              tooltip: 'Remover marcador',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.close, size: 16),
+                              onPressed: widget.onClearBookmark,
+                            ),
+                        ],
+                      ),
                     ),
 
                   // Corpo da nota com tipografia editorial, blocos Notion e sublinhado JW Library
@@ -980,7 +1337,7 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
                                             ),
                                           ),
                                           onPressed: onSelectNote != null
-                                              ? () => onSelectNote!(sub)
+                                              ? () => onSelectNote(sub)
                                               : null,
                                         ),
                                     ],
@@ -1141,7 +1498,7 @@ class KnowledgeNoteDetailPane extends StatelessWidget {
                                       ),
                                     ),
                                     onPressed: onOpenBacklink != null
-                                        ? () => onOpenBacklink!(b)
+                                        ? () => onOpenBacklink(b)
                                         : null,
                                   ),
                               ],
@@ -1796,8 +2153,15 @@ class KnowledgePillBadge extends StatelessWidget {
 /// Grade adaptativa: 2 colunas em telas >= 900px (PWA/iPad), lista vertical no celular.
 class KnowledgeResponsiveCardGrid extends StatelessWidget {
   final List<Widget> children;
+  final ScrollController? controller;
+  final Key? scrollKey;
 
-  const KnowledgeResponsiveCardGrid({super.key, required this.children});
+  const KnowledgeResponsiveCardGrid({
+    super.key,
+    required this.children,
+    this.controller,
+    this.scrollKey,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1806,6 +2170,8 @@ class KnowledgeResponsiveCardGrid extends StatelessWidget {
         final isWide = constraints.maxWidth >= 900;
         if (!isWide) {
           return ListView.separated(
+            key: scrollKey,
+            controller: controller,
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 92),
             itemCount: children.length,
             separatorBuilder: (_, _) => const SizedBox(height: 10),
@@ -1814,6 +2180,8 @@ class KnowledgeResponsiveCardGrid extends StatelessWidget {
         }
         final cardWidth = ((constraints.maxWidth - 48) / 2).clamp(320.0, 620.0);
         return SingleChildScrollView(
+          key: scrollKey,
+          controller: controller,
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 92),
           child: Wrap(
             spacing: 14,

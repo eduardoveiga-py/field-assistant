@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 /// Utilitário central de renderização tipográfica e normalização canônica Unicode
 /// para os caracteres especiais e diacríticos sobrepostos da língua Ticuna.
@@ -10,6 +9,7 @@ class TicunaUnicodeHelper {
   /// Famílias de fontes em cadeia de fallback com suporte a OpenType GPOS
   /// (posicionamento de glifos mark-to-base e mark-to-mark para múltiplos diacríticos).
   static const List<String> fontFallback = [
+    'NotoSans',
     'Noto Sans',
     'Charis SIL',
     'Gentium Plus',
@@ -181,6 +181,53 @@ class TicunaUnicodeHelper {
     return result;
   }
 
+  /// Normaliza NFD -> NFC completo para caracteres portugueses e Ticuna antes
+  /// da renderização em PDF (onde não há motor OpenType HarfBuzz GPOS).
+  static String toPdfPrecomposed(String input) {
+    if (input.isEmpty) return input;
+    var out = normalize(input);
+    const nfdToNfc = <String, String>{
+      'a\u0301': 'á',
+      'A\u0301': 'Á',
+      'a\u0302': 'â',
+      'A\u0302': 'Â',
+      'a\u0300': 'à',
+      'A\u0300': 'À',
+      'a\u0303': 'ã',
+      'A\u0303': 'Ã',
+      'e\u0301': 'é',
+      'E\u0301': 'É',
+      'e\u0302': 'ê',
+      'E\u0302': 'Ê',
+      'e\u0303': 'ẽ',
+      'E\u0303': 'Ẽ',
+      'i\u0301': 'í',
+      'I\u0301': 'Í',
+      'i\u0303': 'ĩ',
+      'I\u0303': 'Ĩ',
+      'o\u0301': 'ó',
+      'O\u0301': 'Ó',
+      'o\u0302': 'ô',
+      'O\u0302': 'Ô',
+      'o\u0303': 'õ',
+      'O\u0303': 'Õ',
+      'u\u0301': 'ú',
+      'U\u0301': 'Ú',
+      'u\u0303': 'ũ',
+      'U\u0303': 'Ũ',
+      'u\u0308': 'ü',
+      'U\u0308': 'Ü',
+      'c\u0327': 'ç',
+      'C\u0327': 'Ç',
+    };
+    for (final entry in nfdToNfc.entries) {
+      if (out.contains(entry.key)) {
+        out = out.replaceAll(entry.key, entry.value);
+      }
+    }
+    return out;
+  }
+
   /// Estilização tipográfica otimizada para textos em língua Ticuna,
   /// evitando cortes de altura (height clipping) em vogais com acentos múltiplos
   /// e injetando as fontes adequadas para suporte Unicode avançado (GPOS).
@@ -193,32 +240,17 @@ class TicunaUnicodeHelper {
     TextDecoration? decoration,
     double? height,
   }) {
-    TextStyle style;
-    if (GoogleFonts.config.allowRuntimeFetching) {
-      style = GoogleFonts.notoSans(
-        textStyle: TextStyle(
-          fontSize: fontSize,
-          fontWeight: fontWeight,
-          color: color,
-          letterSpacing: letterSpacing,
-          fontStyle: fontStyle,
-          decoration: decoration,
-          height: height,
-        ),
-      );
-    } else {
-      style = TextStyle(
-        fontFamily: 'Noto Sans',
-        fontSize: fontSize,
-        fontWeight: fontWeight,
-        color: color,
-        letterSpacing: letterSpacing,
-        fontStyle: fontStyle,
-        decoration: decoration,
-        height: height,
-      );
-    }
-    return style.copyWith(fontFamilyFallback: fontFallback);
+    return TextStyle(
+      fontFamily: 'NotoSans',
+      fontFamilyFallback: fontFallback,
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      color: color,
+      letterSpacing: letterSpacing,
+      fontStyle: fontStyle,
+      decoration: decoration,
+      height: height,
+    );
   }
 }
 
