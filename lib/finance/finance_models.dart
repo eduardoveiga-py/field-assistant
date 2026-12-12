@@ -1628,8 +1628,8 @@ class FinanceLedger {
     var currentCycle = 0;
     var futureCycles = 0;
     for (final entry in pendingByCycle.entries) {
-      final cycleOpen = (entry.value - (partialCreditsByCycle[entry.key] ?? 0))
-          .clamp(0, 1 << 62);
+      final rawOpen = entry.value - (partialCreditsByCycle[entry.key] ?? 0);
+      final cycleOpen = rawOpen < 0 ? 0 : rawOpen;
       final cycleDue = DateTime(
         entry.key.$1,
         entry.key.$2,

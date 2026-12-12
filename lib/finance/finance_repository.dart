@@ -434,7 +434,8 @@ class FinanceRepository {
       final card = cardsById[cardId];
       if (card == null) continue;
       final paidAlready = paidCreditsByCycle[entry.key] ?? 0;
-      final remainingCents = (entry.value - paidAlready).clamp(0, 1 << 62);
+      final rawRemaining = entry.value - paidAlready;
+      final remainingCents = rawRemaining < 0 ? 0 : rawRemaining;
       if (remainingCents <= 0) continue;
 
       final billId = scheduledBillIdForCycle(cardId, dueYear, dueMonth);
@@ -598,16 +599,15 @@ class FinanceRepository {
       }
     }
 
-    final remainingOpen = (cyclePendingTotal - partialAlreadyPaid).clamp(
-      0,
-      1 << 62,
-    );
+    final rawRemainingOpen = cyclePendingTotal - partialAlreadyPaid;
+    final remainingOpen = rawRemainingOpen < 0 ? 0 : rawRemainingOpen;
     final payCents = partialAmountCents ?? remainingOpen;
     if (payCents <= 0) return ledger;
 
     final updatedTx = List<FinanceTransaction>.from(ledger.transactions);
     final isFullSettle = payCents >= remainingOpen && remainingOpen > 0;
-    final unpaidBalanceAfterPay = (remainingOpen - payCents).clamp(0, 1 << 62);
+    final rawUnpaidAfter = remainingOpen - payCents;
+    final unpaidBalanceAfterPay = rawUnpaidAfter < 0 ? 0 : rawUnpaidAfter;
     final applyFinancingCarryover =
         !isFullSettle &&
         unpaidBalanceAfterPay > 0 &&
@@ -2212,10 +2212,10 @@ class FinanceRepository {
         final alreadyPartial = dueDt == null
             ? 0
             : (partialPaidByCycle[(dueDt.year, dueDt.month)] ?? 0);
-        final remainingToDebit = (totalCycleCents - alreadyPartial).clamp(
-          0,
-          1 << 62,
-        );
+        final rawRemainingToDebit = totalCycleCents - alreadyPartial;
+        final remainingToDebit = rawRemainingToDebit < 0
+            ? 0
+            : rawRemainingToDebit;
         if (remainingToDebit > 0) {
           final paymentRow = FinanceTransaction(
             id: _uuid.v4(),
