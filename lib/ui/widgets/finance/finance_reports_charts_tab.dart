@@ -45,7 +45,14 @@ class _FinanceReportsChartsTabState extends State<FinanceReportsChartsTab> {
     final cats = sheet.categoryBreakdown;
 
     final chartWindow = _computeChartWindow();
-    final activeCat = (_touchedPieIndex >= 0 && _touchedPieIndex < cats.length)
+    final restCents = cats.length > 8
+        ? cats.skip(8).fold<int>(0, (s, c) => s + c.totalCents)
+        : 0;
+    final activeIsOthers = cats.length > 8 && _touchedPieIndex == 8;
+    final activeCat =
+        (!activeIsOthers &&
+            _touchedPieIndex >= 0 &&
+            _touchedPieIndex < cats.length)
         ? cats[_touchedPieIndex]
         : null;
 
@@ -119,8 +126,7 @@ class _FinanceReportsChartsTabState extends State<FinanceReportsChartsTab> {
                 const SizedBox(height: 8),
                 _balanceteLine(
                   label: '(-) Saídas Efetivadas (Pagas em Conta)',
-                  sublabel:
-                      'Essenciais no mês: ${FinanceFormatters.brl(sheet.fixedExpenseCents, masked: widget.maskValues)} · Variáveis: ${FinanceFormatters.brl(sheet.variableExpenseCents, masked: widget.maskValues)}',
+                  sublabel: 'Despesas já pagas e debitadas no mês',
                   amountCents: sheet.realizedExpenseCents,
                   color: const Color(0xFFBE123C),
                   prefix: '- ',
@@ -148,6 +154,16 @@ class _FinanceReportsChartsTabState extends State<FinanceReportsChartsTab> {
                     prefix: '- ',
                   ),
                 ],
+                const SizedBox(height: 8),
+                _balanceteLine(
+                  label: '(=) Total de Saídas do Mês',
+                  sublabel:
+                      'Essenciais: ${FinanceFormatters.brl(sheet.fixedExpenseCents, masked: widget.maskValues)} · Variáveis: ${FinanceFormatters.brl(sheet.variableExpenseCents, masked: widget.maskValues)}',
+                  amountCents: sheet.totalExpenseCents,
+                  color: const Color(0xFFBE123C),
+                  prefix: '- ',
+                  isBold: true,
+                ),
                 const Divider(height: 22),
                 _balanceteLine(
                   label:
@@ -284,6 +300,30 @@ class _FinanceReportsChartsTabState extends State<FinanceReportsChartsTab> {
                                     ),
                                   );
                                 }(),
+                              if (cats.length > 8)
+                                () {
+                                  final restCents = cats
+                                      .skip(8)
+                                      .fold<int>(0, (s, c) => s + c.totalCents);
+                                  final restPct = sheet.totalExpenseCents <= 0
+                                      ? 0.0
+                                      : (restCents / sheet.totalExpenseCents) *
+                                            100.0;
+                                  final isTouched = _touchedPieIndex == 8;
+                                  return PieChartSectionData(
+                                    value: restCents.toDouble(),
+                                    color: Colors.blueGrey,
+                                    radius: isTouched ? 62 : 52,
+                                    title: restPct >= 6
+                                        ? '${restPct.round()}%'
+                                        : '',
+                                    titleStyle: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  );
+                                }(),
                             ],
                           ),
                         ),
@@ -291,9 +331,13 @@ class _FinanceReportsChartsTabState extends State<FinanceReportsChartsTab> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              activeCat != null
-                                  ? activeCat.categoryName.split('/').first
-                                  : 'Total Saídas',
+                              activeIsOthers
+                                  ? 'Outras (${cats.length - 8})'
+                                  : (activeCat != null
+                                        ? activeCat.categoryName
+                                              .split('/')
+                                              .first
+                                        : 'Total Saídas'),
                               style: TextStyle(
                                 fontSize: 10.5,
                                 color: isDark
@@ -305,9 +349,11 @@ class _FinanceReportsChartsTabState extends State<FinanceReportsChartsTab> {
                             const SizedBox(height: 2),
                             Text(
                               FinanceFormatters.brl(
-                                activeCat != null
-                                    ? activeCat.totalCents
-                                    : sheet.totalExpenseCents,
+                                activeIsOthers
+                                    ? restCents
+                                    : (activeCat != null
+                                          ? activeCat.totalCents
+                                          : sheet.totalExpenseCents),
                                 masked: widget.maskValues,
                               ),
                               style: const TextStyle(
@@ -420,6 +466,30 @@ class _FinanceReportsChartsTabState extends State<FinanceReportsChartsTab> {
                         ),
                       ),
                     ),
+                  const Divider(height: 18),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Total distribuído no mês',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                      Text(
+                        FinanceFormatters.brl(
+                          cats.fold<int>(0, (s, c) => s + c.totalCents),
+                          masked: widget.maskValues,
+                        ),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13.5,
+                          color: Color(0xFFBE123C),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ],
             ),

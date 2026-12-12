@@ -1690,6 +1690,25 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
           ),
         ),
         const Divider(height: 1),
+        if (_txCategoryFilter != null &&
+            !_allPeriodsFilter &&
+            list.any((t) {
+              if (t.creditCardId == null || t.isCreditCardPayment) return false;
+              final c = cardById[t.creditCardId!];
+              final dt = t.parsedDate;
+              if (c == null || dt == null) return false;
+              final due = FinanceLedger.cardDueDateForPurchase(c, dt);
+              return due.year != _selectedYear || due.month != _selectedMonth;
+            }))
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            color: const Color(0xFF7C3AED).withValues(alpha: 0.08),
+            child: const Text(
+              'Obs.: compras no cartão exibidas aqui pela data da compra entram no balancete do mês de vencimento da fatura.',
+              style: TextStyle(fontSize: 11.5),
+            ),
+          ),
         Expanded(
           child: (list.isEmpty && sheet.projectedEntries.isEmpty)
               ? Center(
