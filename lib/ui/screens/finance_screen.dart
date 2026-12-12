@@ -1722,21 +1722,28 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             : (isExp
                                   ? const Color(0xFFBE123C)
                                   : AppTheme.primaryBlue);
-                        final originName = t.creditCardId != null
-                            ? (cardById[t.creditCardId!]?.name ?? 'Cartão')
-                            : (t.accountId != null
-                                  ? (accountById[t.accountId!]?.name ?? 'Conta')
-                                  : '');
                         final originCard = t.creditCardId != null
                             ? cardById[t.creditCardId!]
                             : null;
-                        final cardInvoiceDue =
-                            (originCard != null && t.parsedDate != null)
-                            ? FinanceLedger.cardDueDateForPurchase(
-                                originCard,
-                                t.parsedDate!,
-                              )
+                        final linkedPayAcc =
+                            t.isCreditCardPayment && t.accountId != null
+                            ? accountById[t.accountId!]
                             : null;
+                        final originName = t.creditCardId != null
+                            ? (originCard?.name ?? 'Cartão')
+                            : (t.accountId != null
+                                  ? (accountById[t.accountId!]?.name ?? 'Conta')
+                                  : '');
+                        final cardInvoiceDue = t.isCreditCardPayment
+                            ? (t.invoiceYear != null && t.invoiceMonth != null
+                                  ? DateTime(t.invoiceYear!, t.invoiceMonth!, 1)
+                                  : t.parsedDate)
+                            : ((originCard != null && t.parsedDate != null)
+                                  ? FinanceLedger.cardDueDateForPurchase(
+                                      originCard,
+                                      t.parsedDate!,
+                                    )
+                                  : null);
                         final catMeta = ledger.resolveCategoryMeta(t.category);
                         final brand = FinanceCategoryCatalog.detectBrand(
                           '${t.counterparty} ${t.description}',
@@ -1782,6 +1789,8 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                     if (t.paymentMethod.isNotEmpty)
                                       t.paymentMethod.toUpperCase(),
                                     if (originName.isNotEmpty) originName,
+                                    if (linkedPayAcc != null)
+                                      'Conta: ${linkedPayAcc.name}',
                                     if (cardInvoiceDue != null)
                                       'Fatura ${FinanceFormatters.monthYearShort(cardInvoiceDue.year, cardInvoiceDue.month)}',
                                     if (t.status ==
@@ -1790,7 +1799,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                               !t.isCreditCardPayment)
                                           ? 'Na fatura (em aberto)'
                                           : 'Pendente',
-                                    if (t.autoExecuteOnDueDate) 'Automático',
+                                    if (t.autoExecuteOnDueDate)
+                                      t.isCreditCardPayment
+                                          ? 'Saída Automática'
+                                          : 'Automático',
                                   ].join(' · '),
                                 ),
                                 if (t.tags.isNotEmpty || t.receipts.isNotEmpty)
@@ -4053,6 +4065,9 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                 DropdownButtonFormField<
                                   FinanceTransactionStatus
                                 >(
+                                  key: ValueKey(
+                                    'tx_status_${useCard}_${status.id}',
+                                  ),
                                   isExpanded: true,
                                   initialValue: status,
                                   decoration: const InputDecoration(

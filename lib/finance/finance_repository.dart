@@ -2254,11 +2254,21 @@ class FinanceRepository {
 
     final changes = promotedPending + materializedRecurring + paidCardCycles;
     if (changes == 0) {
+      final syncedBills = _syncScheduledCardBills(ledger);
+      if (!_scheduledBillsDiffer(ledger, syncedBills)) {
+        return AutoSettlementReport(
+          promotedPendingCount: 0,
+          materializedRecurringCount: 0,
+          paidCardCyclesCount: 0,
+          ledger: ledger,
+        );
+      }
+      final saved = await saveLedger(syncedBills);
       return AutoSettlementReport(
         promotedPendingCount: 0,
         materializedRecurringCount: 0,
         paidCardCyclesCount: 0,
-        ledger: ledger,
+        ledger: saved,
       );
     }
 
@@ -2273,6 +2283,35 @@ class FinanceRepository {
       paidCardCyclesCount: paidCardCycles,
       ledger: saved,
     );
+  }
+
+  bool _scheduledBillsDiffer(FinanceLedger before, FinanceLedger after) {
+    if (before.transactions.length != after.transactions.length ||
+        before.deletedItems.length != after.deletedItems.length) {
+      return true;
+    }
+    final beforeById = {
+      for (final t in before.transactions)
+        if (t.isScheduledCardBill || t.id.startsWith('cc_bill_')) t.id: t,
+    };
+    final afterById = {
+      for (final t in after.transactions)
+        if (t.isScheduledCardBill || t.id.startsWith('cc_bill_')) t.id: t,
+    };
+    if (beforeById.length != afterById.length) return true;
+    for (final entry in afterById.entries) {
+      final prev = beforeById[entry.key];
+      if (prev == null) return true;
+      final cur = entry.value;
+      if (prev.amountCents != cur.amountCents ||
+          prev.dateIso != cur.dateIso ||
+          prev.accountId != cur.accountId ||
+          prev.autoExecuteOnDueDate != cur.autoExecuteOnDueDate ||
+          prev.status != cur.status) {
+        return true;
+      }
+    }
+    return false;
   }
 }
 

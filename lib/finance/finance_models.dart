@@ -1572,6 +1572,7 @@ class FinanceLedger {
     DateTime now,
   ) {
     final today = DateTime(now.year, now.month, now.day);
+    final currentCycleDue = cardDueDateForPurchase(card, today);
     var nextDue = DateTime(
       today.year,
       today.month,
@@ -1594,11 +1595,12 @@ class FinanceLedger {
       if (dt == null) continue;
       final due = cardDueDateForPurchase(card, dt);
       // Assinaturas recorrentes de meses futuros ainda não faturados não consomem
-      // limite hoje; parcelamentos (12x) e compras avulsas consomem o limite integral.
+      // limite hoje; parcelamentos (12x), compras avulsas e assinaturas do ciclo
+      // aberto atual consomem o limite normalmente.
       final isFutureSubscription =
           t.recurrence != FinanceRecurrence.none &&
           !t.isInstallment &&
-          due.isAfter(nextDue);
+          due.isAfter(currentCycleDue);
       if (isFutureSubscription) continue;
       final k = (due.year, due.month);
       pendingByCycle[k] = (pendingByCycle[k] ?? 0) + t.amountCents;
@@ -2008,12 +2010,14 @@ class FinanceLedger {
     // Faturas / parcelas de cartão de crédito cuja data de vencimento cai neste mês (year, month)
     final realCardItems = <String, List<FinanceTransaction>>{};
     final realCardPending = <String, int>{};
+    final realCardPendingByCat = <String, Map<String, int>>{};
     final realCardPaid = <String, int>{};
     final partialCardPayments = <String, int>{};
     final paidCardItemsForCatAttribution = <FinanceTransaction>[];
     for (final card in creditCards) {
       final items = <FinanceTransaction>[];
       var pending = 0;
+      final pendingByCat = <String, int>{};
       var paid = 0;
       var partialPaidForCycle = 0;
       for (final t in transactions) {
@@ -2048,8 +2052,8 @@ class FinanceLedger {
           final resolvedCat = resolveCategoryMeta(t.category).name;
           if (t.status == FinanceTransactionStatus.pending) {
             pending += t.amountCents;
-            catPendingExp[resolvedCat] =
-                (catPendingExp[resolvedCat] ?? 0) + t.amountCents;
+            pendingByCat[resolvedCat] =
+                (pendingByCat[resolvedCat] ?? 0) + t.amountCents;
           } else {
             paid += t.amountCents;
             paidCardItemsForCatAttribution.add(t);
@@ -2058,6 +2062,7 @@ class FinanceLedger {
       }
       realCardItems[card.id] = items;
       realCardPending[card.id] = pending;
+      realCardPendingByCat[card.id] = pendingByCat;
       realCardPaid[card.id] = paid;
       partialCardPayments[card.id] = partialPaidForCycle;
     }
@@ -2101,6 +2106,7 @@ class FinanceLedger {
     final projectedEntries = <FinanceProjectedEntry>[];
     final projectedCardItems = <String, List<FinanceTransaction>>{};
     final projectedCardPending = <String, int>{};
+    final projectedCardPendingByCat = <String, Map<String, int>>{};
     var projectedRecExpense = 0;
     var projectedRecIncome = 0;
     final targetYmStr = '$year-${month.toString().padLeft(2, '0')}';
@@ -2116,7 +2122,10 @@ class FinanceLedger {
                 (t) =>
                     t.recurrence != FinanceRecurrence.none &&
                     t.type != FinanceTransactionType.transfer &&
-                    !t.isCreditCardPayment,
+                    !t.isCreditCardPayment &&
+                    !(t.creditCardId == null &&
+                        t.accountId != null &&
+                        excludedAccIds.contains(t.accountId)),
               )
               .toList()
             ..sort((a, b) => b.dateIso.compareTo(a.dateIso));
@@ -2188,10 +2197,14 @@ class FinanceLedger {
                 .add(effTx);
             projectedCardPending[t.creditCardId!] =
                 (projectedCardPending[t.creditCardId!] ?? 0) + amt;
+            final cardCatMap = projectedCardPendingByCat[t.creditCardId!] ??=
+                <String, int>{};
+            cardCatMap[resolvedCat] = (cardCatMap[resolvedCat] ?? 0) + amt;
           } else {
             projectedRecExpense += amt;
+            catPendingExp[resolvedCat] =
+                (catPendingExp[resolvedCat] ?? 0) + amt;
           }
-          catPendingExp[resolvedCat] = (catPendingExp[resolvedCat] ?? 0) + amt;
         }
       }
     }
@@ -2218,6 +2231,39 @@ class FinanceLedger {
       final maxDay = DateTime(year, month + 1, 0).day;
       final dueDt = DateTime(year, month, card.dueDay.clamp(1, maxDay));
       cardPendingBillsTotal += remainingPending;
+      if (!isPast && remainingPending > 0 && rawPending > 0) {
+        final combinedCat = <String, int>{
+          ...(realCardPendingByCat[card.id] ?? const {}),
+        };
+        for (final e
+            in (projectedCardPendingByCat[card.id] ?? const <String, int>{})
+                .entries) {
+          combinedCat[e.key] = (combinedCat[e.key] ?? 0) + e.value;
+        }
+        if (remainingPending == rawPending) {
+          for (final e in combinedCat.entries) {
+            catPendingExp[e.key] = (catPendingExp[e.key] ?? 0) + e.value;
+          }
+        } else {
+          final entries = combinedCat.entries.toList()
+            ..sort((a, b) => b.value.compareTo(a.value));
+          var left = remainingPending;
+          for (var i = 0; i < entries.length; i++) {
+            if (left <= 0) break;
+            final share = i == entries.length - 1
+                ? left
+                : ((entries[i].value * remainingPending) ~/ rawPending).clamp(
+                    0,
+                    left,
+                  );
+            if (share > 0) {
+              catPendingExp[entries[i].key] =
+                  (catPendingExp[entries[i].key] ?? 0) + share;
+              left -= share;
+            }
+          }
+        }
+      }
       cardBills.add(
         FinanceCardMonthBill(
           card: card,

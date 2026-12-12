@@ -1672,5 +1672,127 @@ OFXHEADER:100
         await tester.pump(const Duration(milliseconds: 50));
       },
     );
+
+    test('Limite do cartão desconta assinatura do ciclo aberto atual, gera saída automática de fatura e balancete fecha soma 100%', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = FinanceRepository(db: db);
+
+      await repo.upsertAccount(
+        const FinanceAccount(
+          id: 'acc-nubank',
+          name: 'Nubank',
+          balanceCents: 500000, // R$ 5.000,00
+        ),
+      );
+      const card = FinanceCreditCard(
+        id: 'card-nu',
+        name: 'Nu Gold',
+        limitCents: 300000, // R$ 3.000,00
+        closingDay: 5,
+        dueDay: 12,
+        linkedAccountId: 'acc-nubank',
+        autoPayFromLinkedAccount: true,
+      );
+      await repo.upsertCreditCard(card);
+
+      // Compra recorrente no ciclo aberto atual (dia 11/12, após fechamento 05, antes do vencimento 12/12 -> vence 12/01/2027)
+      final today = DateTime(2026, 12, 11);
+      await repo.recordRecurringSeries(
+        baseTx: FinanceTransaction(
+          id: 'tx-sub-1',
+          type: FinanceTransactionType.expense,
+          amountCents: 5000, // R$ 50,00
+          description: 'Streaming Mensal',
+          category: 'Assinaturas & Streaming',
+          creditCardId: card.id,
+          dateIso: '2026-12-11',
+          status: FinanceTransactionStatus.pending,
+          recurrence: FinanceRecurrence.monthly,
+          autoExecuteOnDueDate: true,
+        ),
+        occurrences: 12,
+        referenceNow: today,
+      );
+      // Compra avulsa no mesmo ciclo aberto (vence 12/01/2027)
+      await repo.recordTransaction(
+        FinanceTransaction(
+          id: 'tx-single-1',
+          type: FinanceTransactionType.expense,
+          amountCents: 45000, // R$ 450,00
+          description: 'Supermercado Dezembro',
+          category: 'Mercado / Supermercado',
+          creditCardId: card.id,
+          dateIso: '2026-12-11',
+          status: FinanceTransactionStatus.pending,
+        ),
+      );
+
+      var ledger = await repo.loadLedger();
+      final st = ledger.cardStatement(card, today);
+      expect(st.futureCyclesCents, 50000); // R$ 50 + R$ 450 = R$ 500,00
+      expect(st.availableLimitCents, 250000); // R$ 3.000 - R$ 500 = R$ 2.500,00
+
+      // Mesmo se removermos a fatura agendada manualmente (simulando legado/sync),
+      // processDueAutomaticTransactions(today) com changes==0 deve recriar cc_bill_ como saída automática.
+      final withoutBills = ledger.copyWith(
+        transactions: ledger.transactions
+            .where((t) => !t.isScheduledCardBill)
+            .toList(),
+      );
+      await repo.saveLedger(withoutBills);
+      final report = await repo.processDueAutomaticTransactions(today);
+      ledger = report.ledger;
+      final janBill = ledger.transactions
+          .where((t) => t.id == 'cc_bill_${card.id}_2027_01')
+          .firstOrNull;
+      expect(janBill, isNotNull);
+      expect(janBill!.amountCents, 50000);
+      expect(janBill.autoExecuteOnDueDate, isTrue);
+      expect(janBill.accountId, 'acc-nubank');
+      expect(janBill.invoiceYear, 2027);
+      expect(janBill.invoiceMonth, 1);
+
+      // Pagamento parcial de R$ 200,00 na fatura de Jan/2027 (em Jan/2027)
+      ledger = await repo.payCreditCardAmount(
+        cardId: card.id,
+        paymentAccountId: 'acc-nubank',
+        referenceDate: DateTime(2027, 1, 5),
+        invoiceYear: 2027,
+        invoiceMonth: 1,
+        partialAmountCents: 20000,
+      );
+      final janSheet = ledger.buildMonthBalanceSheet(
+        2027,
+        1,
+        anchorNow: DateTime(2027, 1, 5),
+      );
+      final catSum = janSheet.categoryBreakdown.fold<int>(
+        0,
+        (s, c) => s + c.totalCents,
+      );
+      final catRealizedSum = janSheet.categoryBreakdown.fold<int>(
+        0,
+        (s, c) => s + c.realizedCents,
+      );
+      final catPendingSum = janSheet.categoryBreakdown.fold<int>(
+        0,
+        (s, c) => s + c.pendingCents,
+      );
+      final pctSum = janSheet.categoryBreakdown.fold<double>(
+        0.0,
+        (s, c) => s + c.sharePct,
+      );
+      expect(janSheet.totalExpenseCents, 50000);
+      expect(catSum, janSheet.totalExpenseCents);
+      expect(catRealizedSum, janSheet.realizedExpenseCents);
+      expect(
+        catPendingSum,
+        janSheet.pendingExpenseNonCardCents +
+            janSheet.projectedRecurringExpenseCents +
+            janSheet.creditCardBillsCents,
+      );
+      expect(pctSum, closeTo(100.0, 0.05));
+    });
   });
 }
