@@ -20,6 +20,7 @@ import '../../reports/binary_file_saver.dart';
 import '../../sync/supabase_sync_service.dart';
 import '../../sync/sync_engine.dart';
 import '../providers.dart';
+import '../widgets/collapsible_filter_header.dart';
 import '../widgets/finance/finance_card_management_dialogs.dart';
 import '../widgets/finance/finance_categories_and_subscriptions_tab.dart';
 import '../widgets/finance/finance_month_navigator.dart';
@@ -579,6 +580,15 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                     FinanceFormatters.brl(freeCash, masked: _maskValues),
                     freeCash < 0 ? Colors.redAccent : Colors.white,
                   ),
+                  if (ledger.walletAccounts.isNotEmpty)
+                    _heroChip(
+                      'Dinheiro em Mãos',
+                      FinanceFormatters.brl(
+                        ledger.cashOnHandBalanceCents,
+                        masked: _maskValues,
+                      ),
+                      const Color(0xFF86EFAC),
+                    ),
                   _heroChip(
                     'Cofrinhos',
                     FinanceFormatters.brl(totalPiggy, masked: _maskValues),
@@ -1589,473 +1599,452 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     final accountById = {for (final a in ledger.accounts) a.id: a};
     final cardById = {for (final c in ledger.creditCards) c.id: c};
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const Key('field_finance_search'),
-                      controller: _txSearchCtrl,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        hintText:
-                            'Buscar lançamento, Mercado Pago, pessoa ou tag...',
-                        prefixIcon: Icon(Icons.search, size: 18),
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  ActionChip(
-                    avatar: const Icon(Icons.calendar_month, size: 16),
-                    label: Text(
-                      _allPeriodsFilter
-                          ? 'Todo Período'
-                          : FinanceFormatters.monthYearShort(
-                              _selectedYear,
-                              _selectedMonth,
-                            ),
-                    ),
-                    onPressed: () {
-                      setState(() => _allPeriodsFilter = !_allPeriodsFilter);
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (final f in const [
-                            ('all', 'Todos'),
-                            ('income', 'Entradas'),
-                            ('expense', 'Saídas'),
-                            ('card', 'No Cartão'),
-                            ('transfer', 'Transferências'),
-                            ('pending', 'Futuros / A Pagar'),
-                          ]) ...[
-                            FilterChip(
-                              label: Text(
-                                f.$2,
-                                style: const TextStyle(fontSize: 11.5),
-                              ),
-                              selected: _txTypeFilter == f.$1,
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (_) =>
-                                  setState(() => _txTypeFilter = f.$1),
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          if (_txCategoryFilter != null)
-                            InputChip(
-                              label: Text(
-                                _txCategoryFilter!,
-                                style: const TextStyle(fontSize: 11.5),
-                              ),
-                              onDeleted: () =>
-                                  setState(() => _txCategoryFilter = null),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  OutlinedButton.icon(
-                    key: const Key('btn_tx_tab_add_card_expense'),
-                    icon: const Icon(Icons.credit_card_outlined, size: 16),
-                    label: const Text('+ Cartão'),
-                    onPressed: () =>
-                        _openTransactionDialog(ledger, initialUseCard: true),
-                  ),
-                  const SizedBox(width: 6),
-                  FilledButton.tonalIcon(
-                    key: const Key('btn_open_statement_import'),
-                    icon: const Icon(Icons.upload_file_outlined, size: 16),
-                    label: const Text('Extrato MP'),
-                    onPressed: () => _openStatementImportFlow(ledger),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const Divider(height: 1),
-        if (_txCategoryFilter != null &&
-            !_allPeriodsFilter &&
-            list.any((t) {
-              if (t.creditCardId == null || t.isCreditCardPayment) return false;
-              final c = cardById[t.creditCardId!];
-              final dt = t.parsedDate;
-              if (c == null || dt == null) return false;
-              final due = FinanceLedger.cardDueDateForPurchase(c, dt);
-              return due.year != _selectedYear || due.month != _selectedMonth;
-            }))
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            color: const Color(0xFF7C3AED).withValues(alpha: 0.08),
-            child: const Text(
-              'Obs.: compras no cartão exibidas aqui pela data da compra entram no balancete do mês de vencimento da fatura.',
-              style: TextStyle(fontSize: 11.5),
-            ),
-          ),
-        Expanded(
-          child: (list.isEmpty && sheet.projectedEntries.isEmpty)
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'Nenhum lançamento encontrado para este filtro.',
-                      ),
-                      const SizedBox(height: 10),
-                      OutlinedButton.icon(
-                        onPressed: () => _openStatementImportFlow(ledger),
-                        icon: const Icon(Icons.upload_file_outlined, size: 18),
-                        label: const Text(
-                          'Importar Extrato Mercado Pago / OFX',
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              : ListView(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
+    return CollapsibleFilterHeader(
+      hasActiveFilters:
+          _txSearchCtrl.text.isNotEmpty ||
+          _txTypeFilter != 'all' ||
+          _txCategoryFilter != null ||
+          _allPeriodsFilter,
+      header: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: Column(
+              children: [
+                Row(
                   children: [
-                    for (final t in list)
-                      () {
-                        final isInc = t.type == FinanceTransactionType.income;
-                        final isExp = t.type == FinanceTransactionType.expense;
-                        final color = isInc
-                            ? const Color(0xFF0D9488)
-                            : (isExp
-                                  ? const Color(0xFFBE123C)
-                                  : AppTheme.primaryBlue);
-                        final originCard = t.creditCardId != null
-                            ? cardById[t.creditCardId!]
-                            : null;
-                        final linkedPayAcc =
-                            t.isCreditCardPayment && t.accountId != null
-                            ? accountById[t.accountId!]
-                            : null;
-                        final originName = t.creditCardId != null
-                            ? (originCard?.name ?? 'Cartão')
-                            : (t.accountId != null
-                                  ? (accountById[t.accountId!]?.name ?? 'Conta')
-                                  : '');
-                        final cardInvoiceDue = t.isCreditCardPayment
-                            ? (t.invoiceYear != null && t.invoiceMonth != null
-                                  ? DateTime(t.invoiceYear!, t.invoiceMonth!, 1)
-                                  : t.parsedDate)
-                            : ((originCard != null && t.parsedDate != null)
-                                  ? FinanceLedger.cardDueDateForPurchase(
-                                      originCard,
-                                      t.parsedDate!,
-                                    )
-                                  : null);
-                        final catMeta = ledger.resolveCategoryMeta(t.category);
-                        final brand = FinanceCategoryCatalog.detectBrand(
-                          '${t.counterparty} ${t.description}',
-                        );
-
-                        return Card(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          child: ListTile(
-                            leading: brand != null
-                                ? FinanceBrandAvatar(brand: brand, size: 40)
-                                : FinanceCategoryAvatar(
-                                    category: catMeta,
-                                    size: 40,
-                                  ),
-                            title: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    t.displayDescription,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                                Text(
-                                  '${isExp ? '-' : (isInc ? '+' : '')} ${FinanceFormatters.brl(t.amountCents, masked: _maskValues)}',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: color,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            subtitle: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  [
-                                    FinanceFormatters.formatShortDate(
-                                      t.dateIso,
-                                    ),
-                                    catMeta.name,
-                                    if (t.paymentMethod.isNotEmpty)
-                                      t.paymentMethod.toUpperCase(),
-                                    if (originName.isNotEmpty) originName,
-                                    if (linkedPayAcc != null)
-                                      'Conta: ${linkedPayAcc.name}',
-                                    if (cardInvoiceDue != null)
-                                      'Fatura ${FinanceFormatters.monthYearShort(cardInvoiceDue.year, cardInvoiceDue.month)}',
-                                    if (t.status ==
-                                        FinanceTransactionStatus.pending)
-                                      (t.creditCardId != null &&
-                                              !t.isCreditCardPayment)
-                                          ? 'Na fatura (em aberto)'
-                                          : 'Pendente',
-                                    if (t.autoExecuteOnDueDate)
-                                      t.isCreditCardPayment
-                                          ? 'Saída Automática'
-                                          : 'Automático',
-                                  ].join(' · '),
-                                ),
-                                if (t.tags.isNotEmpty || t.receipts.isNotEmpty)
-                                  Wrap(
-                                    spacing: 4,
-                                    runSpacing: 2,
-                                    children: [
-                                      for (final tg in t.tags)
-                                        Chip(
-                                          label: Text(
-                                            '#$tg',
-                                            style: const TextStyle(
-                                              fontSize: 10,
-                                            ),
-                                          ),
-                                          visualDensity: VisualDensity.compact,
-                                          materialTapTargetSize:
-                                              MaterialTapTargetSize.shrinkWrap,
-                                        ),
-                                      for (final rec in t.receipts)
-                                        ActionChip(
-                                          avatar: Icon(
-                                            rec.isPdf
-                                                ? Icons.picture_as_pdf
-                                                : Icons.image_outlined,
-                                            size: 13,
-                                          ),
-                                          label: Text(
-                                            rec.fileName,
-                                            style: const TextStyle(
-                                              fontSize: 10,
-                                            ),
-                                          ),
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: () =>
-                                              _openReceiptViewer(rec),
-                                        ),
-                                    ],
-                                  ),
-                              ],
-                            ),
-                            trailing: PopupMenuButton<String>(
-                              onSelected: (act) async {
-                                if (act == 'receipt_pdf') {
-                                  await _exportSingleReceiptPdf(
-                                    t,
-                                    accountName: originName,
-                                  );
-                                } else if (act == 'attach') {
-                                  await _attachFileToTransaction(t);
-                                } else if (act == 'toggle_paid') {
-                                  if ((t.creditCardId != null &&
-                                          originCard != null) &&
-                                      (t.isCreditCardPayment ||
-                                          t.status ==
-                                              FinanceTransactionStatus
-                                                  .pending)) {
-                                    await showFinanceCardPaymentDialog(
-                                      context,
-                                      ledger: ledger,
-                                      card: originCard,
-                                      repo: _repo,
-                                      invoiceYear:
-                                          t.invoiceYear ??
-                                          cardInvoiceDue?.year ??
-                                          sheet.year,
-                                      invoiceMonth:
-                                          t.invoiceMonth ??
-                                          cardInvoiceDue?.month ??
-                                          sheet.month,
-                                      maskValues: _maskValues,
-                                    );
-                                  } else {
-                                    await _toggleStatusWithSeriesPrompt(t);
-                                  }
-                                } else if (act == 'edit') {
-                                  await _openTransactionDialog(
-                                    ledger,
-                                    existing: t,
-                                  );
-                                } else if (act == 'delete') {
-                                  await _deleteWithSeriesPrompt(t);
-                                }
-                              },
-                              itemBuilder: (_) => [
-                                PopupMenuItem(
-                                  value: 'toggle_paid',
-                                  child: Text(
-                                    (t.creditCardId != null &&
-                                            originCard != null &&
-                                            (t.isCreditCardPayment ||
-                                                t.status ==
-                                                    FinanceTransactionStatus
-                                                        .pending))
-                                        ? 'Pagar / Abater Fatura (${cardInvoiceDue != null ? FinanceFormatters.monthYearShort(cardInvoiceDue.year, cardInvoiceDue.month) : sheet.shortLabel})...'
-                                        : (t.status ==
-                                                  FinanceTransactionStatus
-                                                      .pending
-                                              ? 'Marcar como Efetivado / Pago'
-                                              : 'Reabrir como Pendente'),
-                                  ),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'receipt_pdf',
-                                  child: Text('Gerar Recibo / Comprovante PDF'),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'attach',
-                                  child: Text('Anexar Recibo (Imagem / PDF)'),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'edit',
-                                  child: Text('Editar'),
-                                ),
-                                PopupMenuItem(
-                                  value: 'delete',
-                                  child: Text(
-                                    t.isPartOfSeries
-                                        ? 'Excluir (este ou toda a série)...'
-                                        : 'Excluir',
-                                    style: const TextStyle(
-                                      color: Colors.redAccent,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      }(),
-                    if (!_allPeriodsFilter &&
-                        _txCategoryFilter == null &&
-                        sheet.projectedEntries.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        'Projeções Recorrentes para ${sheet.label}',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13.5,
+                    Expanded(
+                      child: TextField(
+                        key: const Key('field_finance_search'),
+                        controller: _txSearchCtrl,
+                        onChanged: (_) => setState(() {}),
+                        decoration: const InputDecoration(
+                          hintText: 'Buscar lançamento, Mercado Pago, pessoa ou tag...',
+                          prefixIcon: Icon(Icons.search, size: 18),
+                          isDense: true,
+                          border: OutlineInputBorder(),
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      for (final proj in sheet.projectedEntries)
-                        Card(
-                          color: Colors.amber.withValues(alpha: 0.08),
-                          margin: const EdgeInsets.only(bottom: 6),
-                          child: ListTile(
-                            dense: true,
-                            leading: FinanceCategoryAvatar(
-                              category: ledger.resolveCategoryMeta(
-                                proj.sourceTx.category,
+                    ),
+                    const SizedBox(width: 8),
+                    ActionChip(
+                      avatar: const Icon(Icons.calendar_month, size: 16),
+                      label: Text(
+                        _allPeriodsFilter
+                            ? 'Todo Período'
+                            : FinanceFormatters.monthYearShort(
+                                _selectedYear,
+                                _selectedMonth,
                               ),
-                              size: 36,
-                            ),
-                            title: Text(
-                              '${proj.sourceTx.description} (Previsto)',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            subtitle: Text(
-                              '${FinanceFormatters.formatShortDate(proj.effectiveDateIso)} · ${proj.sourceTx.category}${proj.sourceTx.autoExecuteOnDueDate ? ' · ⚡ Automático' : ''}',
-                            ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  FinanceFormatters.brl(
-                                    proj.sourceTx.amountCents,
-                                    masked: _maskValues,
-                                  ),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                IconButton(
-                                  tooltip: 'Editar série recorrente',
-                                  icon: const Icon(
-                                    Icons.edit_outlined,
-                                    size: 17,
-                                  ),
-                                  onPressed: () => _openTransactionDialog(
-                                    ledger,
-                                    existing: proj.sourceTx,
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                TextButton(
-                                  onPressed: () => _repo
-                                      .materializeProjectedTransaction(proj),
-                                  child: const Text('Efetivar'),
-                                ),
-                                PopupMenuButton<String>(
-                                  onSelected: (act) async {
-                                    if (act == 'delete_proj') {
-                                      final scope =
-                                          await showFinanceSeriesScopeDialog(
-                                            context,
-                                            title:
-                                                'Excluir projeção recorrente',
-                                            subtitle:
-                                                'Escolha o escopo para "${proj.sourceTx.description}":',
-                                            sample: proj.sourceTx,
-                                            isDelete: true,
-                                          );
-                                      if (scope != null) {
-                                        await _repo.deleteOrSkipProjectedEntry(
-                                          entry: proj,
-                                          scope: scope,
-                                        );
-                                      }
-                                    }
-                                  },
-                                  itemBuilder: (_) => const [
-                                    PopupMenuItem(
-                                      value: 'delete_proj',
-                                      child: Text(
-                                        'Excluir / Parar recorrência...',
-                                        style: TextStyle(
-                                          color: Colors.redAccent,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
+                      ),
+                      onPressed: () {
+                        setState(() => _allPeriodsFilter = !_allPeriodsFilter);
+                      },
+                    ),
                   ],
                 ),
-        ),
-      ],
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (final f in const [
+                              ('all', 'Todos'),
+                              ('income', 'Entradas'),
+                              ('expense', 'Saídas'),
+                              ('card', 'No Cartão'),
+                              ('transfer', 'Transferências'),
+                              ('pending', 'Futuros / A Pagar'),
+                            ]) ...[
+                              FilterChip(
+                                label: Text(
+                                  f.$2,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                selected: _txTypeFilter == f.$1,
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) =>
+                                    setState(() => _txTypeFilter = f.$1),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            if (_txCategoryFilter != null)
+                              InputChip(
+                                label: Text(
+                                  _txCategoryFilter!,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                onDeleted: () =>
+                                    setState(() => _txCategoryFilter = null),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    OutlinedButton.icon(
+                      key: const Key('btn_tx_tab_add_card_expense'),
+                      icon: const Icon(Icons.credit_card_outlined, size: 16),
+                      label: const Text('+ Cartão'),
+                      onPressed: () =>
+                          _openTransactionDialog(ledger, initialUseCard: true),
+                    ),
+                    const SizedBox(width: 6),
+                    FilledButton.tonalIcon(
+                      key: const Key('btn_open_statement_import'),
+                      icon: const Icon(Icons.upload_file_outlined, size: 16),
+                      label: const Text('Extrato MP'),
+                      onPressed: () => _openStatementImportFlow(ledger),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (_txCategoryFilter != null &&
+              !_allPeriodsFilter &&
+              list.any((t) {
+                if (t.creditCardId == null || t.isCreditCardPayment) {
+                  return false;
+                }
+                final c = cardById[t.creditCardId!];
+                final dt = t.parsedDate;
+                if (c == null || dt == null) return false;
+                final due = FinanceLedger.cardDueDateForPurchase(c, dt);
+                return due.year != _selectedYear || due.month != _selectedMonth;
+              }))
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              color: const Color(0xFF7C3AED).withValues(alpha: 0.08),
+              child: const Text(
+                'Obs.: compras no cartão exibidas aqui pela data da compra entram no balancete do mês de vencimento da fatura.',
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+        ],
+      ),
+      child: (list.isEmpty && sheet.projectedEntries.isEmpty)
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Nenhum lançamento encontrado para este filtro.'),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: () => _openStatementImportFlow(ledger),
+                    icon: const Icon(Icons.upload_file_outlined, size: 18),
+                    label: const Text('Importar Extrato Mercado Pago / OFX'),
+                  ),
+                ],
+              ),
+            )
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
+              children: [
+                for (final t in list)
+                  () {
+                    final isInc = t.type == FinanceTransactionType.income;
+                    final isExp = t.type == FinanceTransactionType.expense;
+                    final color = isInc
+                        ? const Color(0xFF0D9488)
+                        : (isExp
+                              ? const Color(0xFFBE123C)
+                              : AppTheme.primaryBlue);
+                    final originCard = t.creditCardId != null
+                        ? cardById[t.creditCardId!]
+                        : null;
+                    final linkedPayAcc =
+                        t.isCreditCardPayment && t.accountId != null
+                        ? accountById[t.accountId!]
+                        : null;
+                    final originName = t.creditCardId != null
+                        ? (originCard?.name ?? 'Cartão')
+                        : (t.accountId != null
+                              ? (accountById[t.accountId!]?.name ?? 'Conta')
+                              : '');
+                    final cardInvoiceDue = t.isCreditCardPayment
+                        ? (t.invoiceYear != null && t.invoiceMonth != null
+                              ? DateTime(t.invoiceYear!, t.invoiceMonth!, 1)
+                              : t.parsedDate)
+                        : ((originCard != null && t.parsedDate != null)
+                              ? FinanceLedger.cardDueDateForPurchase(
+                                  originCard,
+                                  t.parsedDate!,
+                                )
+                              : null);
+                    final catMeta = ledger.resolveCategoryMeta(t.category);
+                    final brand = FinanceCategoryCatalog.detectBrand(
+                      '${t.counterparty} ${t.description}',
+                    );
+
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        leading: brand != null
+                            ? FinanceBrandAvatar(brand: brand, size: 40)
+                            : FinanceCategoryAvatar(
+                                category: catMeta,
+                                size: 40,
+                              ),
+                        title: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                t.displayDescription,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '${isExp ? '-' : (isInc ? '+' : '')} ${FinanceFormatters.brl(t.amountCents, masked: _maskValues)}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: color,
+                              ),
+                            ),
+                          ],
+                        ),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              [
+                                FinanceFormatters.formatShortDate(t.dateIso),
+                                catMeta.name,
+                                if (t.paymentMethod.isNotEmpty)
+                                  t.paymentMethod.toUpperCase(),
+                                if (originName.isNotEmpty) originName,
+                                if (linkedPayAcc != null)
+                                  'Conta: ${linkedPayAcc.name}',
+                                if (cardInvoiceDue != null)
+                                  'Fatura ${FinanceFormatters.monthYearShort(cardInvoiceDue.year, cardInvoiceDue.month)}',
+                                if (t.status ==
+                                    FinanceTransactionStatus.pending)
+                                  (t.creditCardId != null &&
+                                          !t.isCreditCardPayment)
+                                      ? 'Na fatura (em aberto)'
+                                      : 'Pendente',
+                                if (t.autoExecuteOnDueDate)
+                                  t.isCreditCardPayment
+                                      ? 'Saída Automática'
+                                      : 'Automático',
+                              ].join(' · '),
+                            ),
+                            if (t.tags.isNotEmpty || t.receipts.isNotEmpty)
+                              Wrap(
+                                spacing: 4,
+                                runSpacing: 2,
+                                children: [
+                                  for (final tg in t.tags)
+                                    Chip(
+                                      label: Text(
+                                        '#$tg',
+                                        style: const TextStyle(fontSize: 10),
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                  for (final rec in t.receipts)
+                                    ActionChip(
+                                      avatar: Icon(
+                                        rec.isPdf
+                                            ? Icons.picture_as_pdf
+                                            : Icons.image_outlined,
+                                        size: 13,
+                                      ),
+                                      label: Text(
+                                        rec.fileName,
+                                        style: const TextStyle(fontSize: 10),
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () => _openReceiptViewer(rec),
+                                    ),
+                                ],
+                              ),
+                          ],
+                        ),
+                        trailing: PopupMenuButton<String>(
+                          onSelected: (act) async {
+                            if (act == 'receipt_pdf') {
+                              await _exportSingleReceiptPdf(
+                                t,
+                                accountName: originName,
+                              );
+                            } else if (act == 'attach') {
+                              await _attachFileToTransaction(t);
+                            } else if (act == 'toggle_paid') {
+                              if ((t.creditCardId != null &&
+                                      originCard != null) &&
+                                  (t.isCreditCardPayment ||
+                                      t.status ==
+                                          FinanceTransactionStatus.pending)) {
+                                await showFinanceCardPaymentDialog(
+                                  context,
+                                  ledger: ledger,
+                                  card: originCard,
+                                  repo: _repo,
+                                  invoiceYear:
+                                      t.invoiceYear ??
+                                      cardInvoiceDue?.year ??
+                                      sheet.year,
+                                  invoiceMonth:
+                                      t.invoiceMonth ??
+                                      cardInvoiceDue?.month ??
+                                      sheet.month,
+                                  maskValues: _maskValues,
+                                );
+                              } else {
+                                await _toggleStatusWithSeriesPrompt(t);
+                              }
+                            } else if (act == 'edit') {
+                              await _openTransactionDialog(ledger, existing: t);
+                            } else if (act == 'delete') {
+                              await _deleteWithSeriesPrompt(t);
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            PopupMenuItem(
+                              value: 'toggle_paid',
+                              child: Text(
+                                (t.creditCardId != null &&
+                                        originCard != null &&
+                                        (t.isCreditCardPayment ||
+                                            t.status ==
+                                                FinanceTransactionStatus
+                                                    .pending))
+                                    ? 'Pagar / Abater Fatura (${cardInvoiceDue != null ? FinanceFormatters.monthYearShort(cardInvoiceDue.year, cardInvoiceDue.month) : sheet.shortLabel})...'
+                                    : (t.status ==
+                                              FinanceTransactionStatus.pending
+                                          ? 'Marcar como Efetivado / Pago'
+                                          : 'Reabrir como Pendente'),
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'receipt_pdf',
+                              child: Text('Gerar Recibo / Comprovante PDF'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'attach',
+                              child: Text('Anexar Recibo (Imagem / PDF)'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'edit',
+                              child: Text('Editar'),
+                            ),
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: Text(
+                                t.isPartOfSeries
+                                    ? 'Excluir (este ou toda a série)...'
+                                    : 'Excluir',
+                                style: const TextStyle(color: Colors.redAccent),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }(),
+                if (!_allPeriodsFilter &&
+                    _txCategoryFilter == null &&
+                    sheet.projectedEntries.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Projeções Recorrentes para ${sheet.label}',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final proj in sheet.projectedEntries)
+                    Card(
+                      color: Colors.amber.withValues(alpha: 0.08),
+                      margin: const EdgeInsets.only(bottom: 6),
+                      child: ListTile(
+                        dense: true,
+                        leading: FinanceCategoryAvatar(
+                          category: ledger.resolveCategoryMeta(
+                            proj.sourceTx.category,
+                          ),
+                          size: 36,
+                        ),
+                        title: Text(
+                          '${proj.sourceTx.description} (Previsto)',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          '${FinanceFormatters.formatShortDate(proj.effectiveDateIso)} · ${proj.sourceTx.category}${proj.sourceTx.autoExecuteOnDueDate ? ' · ⚡ Automático' : ''}',
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              FinanceFormatters.brl(
+                                proj.sourceTx.amountCents,
+                                masked: _maskValues,
+                              ),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Editar série recorrente',
+                              icon: const Icon(Icons.edit_outlined, size: 17),
+                              onPressed: () => _openTransactionDialog(
+                                ledger,
+                                existing: proj.sourceTx,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            TextButton(
+                              onPressed: () =>
+                                  _repo.materializeProjectedTransaction(proj),
+                              child: const Text('Efetivar'),
+                            ),
+                            PopupMenuButton<String>(
+                              onSelected: (act) async {
+                                if (act == 'delete_proj') {
+                                  final scope = await showFinanceSeriesScopeDialog(
+                                    context,
+                                    title: 'Excluir projeção recorrente',
+                                    subtitle:
+                                        'Escolha o escopo para "${proj.sourceTx.description}":',
+                                    sample: proj.sourceTx,
+                                    isDelete: true,
+                                  );
+                                  if (scope != null) {
+                                    await _repo.deleteOrSkipProjectedEntry(
+                                      entry: proj,
+                                      scope: scope,
+                                    );
+                                  }
+                                }
+                              },
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'delete_proj',
+                                  child: Text(
+                                    'Excluir / Parar recorrência...',
+                                    style: TextStyle(color: Colors.redAccent),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ],
+            ),
     );
   }
 
@@ -2093,6 +2082,16 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                   label: const Text('Importar MP'),
                   onPressed: () => _openStatementImportFlow(ledger),
                 ),
+                if (ledger.walletAccounts.isEmpty)
+                  OutlinedButton.icon(
+                    key: const Key('btn_finance_add_cash_wallet'),
+                    icon: const Icon(Icons.payments_outlined, size: 17),
+                    label: const Text('Dinheiro em Mãos'),
+                    onPressed: () => _openAccountDialog(
+                      initialType: FinanceAccountType.wallet,
+                      initialName: 'Dinheiro em mãos',
+                    ),
+                  ),
                 FilledButton.tonalIcon(
                   key: const Key('btn_finance_add_account'),
                   icon: const Icon(Icons.add, size: 17),
@@ -2128,11 +2127,18 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                       Row(
                         children: [
                           FinanceBrandAvatar(
-                            brand: brand,
-                            fallbackColor: FinanceCoverPreset.parseHexColor(
-                              acc.colorHex,
-                              AppTheme.primaryBlue,
-                            ),
+                            brand: acc.type == FinanceAccountType.wallet
+                                ? null
+                                : brand,
+                            fallbackIcon: acc.type == FinanceAccountType.wallet
+                                ? Icons.payments_outlined
+                                : Icons.account_balance_rounded,
+                            fallbackColor: acc.type == FinanceAccountType.wallet
+                                ? const Color(0xFF15803D)
+                                : FinanceCoverPreset.parseHexColor(
+                                    acc.colorHex,
+                                    AppTheme.primaryBlue,
+                                  ),
                             imageBase64: acc.imageBase64,
                             size: 40,
                           ),
@@ -2524,8 +2530,12 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
   // DIÁLOGOS & EXPORTAÇÕES PDF/ANEXOS
   // ===========================================================================
 
-  Future<void> _openAccountDialog({FinanceAccount? existing}) async {
-    var type = existing?.type ?? FinanceAccountType.checking;
+  Future<void> _openAccountDialog({
+    FinanceAccount? existing,
+    FinanceAccountType? initialType,
+    String? initialName,
+  }) async {
+    var type = existing?.type ?? initialType ?? FinanceAccountType.checking;
     var includeInTotal = existing?.includeInTotal ?? true;
     var useMercadoPagoTierCap = existing?.useMercadoPagoTierCap ?? true;
     final pixKeys = List<FinancePixKey>.from(existing?.pixKeys ?? const []);
@@ -2534,7 +2544,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
       context: context,
       builder: (dCtx) => ManagedTextControllers(
         initialTexts: [
-          existing?.name ?? '',
+          existing?.name ?? initialName ?? '',
           existing?.institution ?? '',
           existing?.holderName ?? '',
           existing?.agency ?? '',
@@ -2558,254 +2568,287 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
           final cdiCtrl = ctrls[6];
           String? accError;
           return StatefulBuilder(
-            builder: (dCtx, setDState) => AlertDialog(
-              title: Text(
-                existing == null ? 'Nova Conta Bancária' : 'Editar Conta',
-              ),
-              content: SizedBox(
-                width: 480,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextField(
-                        key: const Key('field_account_name'),
-                        controller: nameCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Nome da Conta (ex: Nubank, Carteira)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      DropdownButtonFormField<FinanceAccountType>(
-                        initialValue: type,
-                        decoration: const InputDecoration(
-                          labelText: 'Tipo',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        items: [
-                          for (final t in FinanceAccountType.values)
-                            DropdownMenuItem(value: t, child: Text(t.label)),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setDState(() => type = v);
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: instCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Banco / Instituição',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: balCtrl,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    signed: true,
-                                  ),
-                              inputFormatters: const [
-                                BrazilCurrencyInputFormatter(
-                                  allowNegative: true,
-                                ),
-                              ],
-                              decoration: const InputDecoration(
-                                labelText: 'Saldo Atual (R\$)',
-                                prefixText: 'R\$ ',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: cdiCtrl,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    decimal: true,
-                                  ),
-                              onChanged: (_) => setDState(() {}),
-                              decoration: const InputDecoration(
-                                labelText: 'Rendimento % CDI (opcional)',
-                                hintText: 'Ex: 120 (Mercado Pago)',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          ActionChip(
-                            label: const Text('MP 120% CDI'),
-                            onPressed: () {
-                              setDState(() {
-                                cdiCtrl.text = '120';
-                                useMercadoPagoTierCap = true;
-                              });
-                            },
-                          ),
-                        ],
-                      ),
-                      SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        title: const Text(
-                          'Incluir no saldo consolidado',
-                          style: TextStyle(fontSize: 12.5),
-                        ),
-                        value: includeInTotal,
-                        onChanged: (v) => setDState(() => includeInTotal = v),
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: agCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Agência (opcional)',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: numCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Conta (opcional)',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: holderCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Titular (somente dados públicos/bancários — nunca senhas)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            'Chaves PIX',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          TextButton.icon(
-                            icon: const Icon(Icons.add, size: 16),
-                            label: const Text('Adicionar PIX'),
-                            onPressed: () async {
-                              final added = await _promptPixKeyDialog(dCtx);
-                              if (added != null) {
-                                setDState(() => pixKeys.add(added));
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                      for (var i = 0; i < pixKeys.length; i++)
-                        ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            '${pixKeys[i].type.label}: ${pixKeys[i].value}',
-                          ),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.delete_outline, size: 18),
-                            onPressed: () =>
-                                setDState(() => pixKeys.removeAt(i)),
-                          ),
-                        ),
-                      if (accError != null)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(
-                              accError!,
-                              style: const TextStyle(
-                                color: Colors.redAccent,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+            builder: (dCtx, setDState) {
+              final isWallet = type == FinanceAccountType.wallet;
+              return AlertDialog(
+                title: Text(
+                  existing == null
+                      ? (isWallet ? 'Dinheiro em Mãos' : 'Nova Conta Bancária')
+                      : (isWallet ? 'Editar Dinheiro em Mãos' : 'Editar Conta'),
                 ),
-              ),
-              actions: [
-                if (existing != null)
-                  TextButton(
-                    onPressed: () async {
-                      Navigator.pop(dCtx);
-                      await _repo.deleteAccount(existing.id);
-                    },
-                    child: const Text(
-                      'Excluir',
-                      style: TextStyle(color: Colors.redAccent),
+                content: SizedBox(
+                  width: 480,
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextField(
+                          key: const Key('field_account_name'),
+                          controller: nameCtrl,
+                          decoration: InputDecoration(
+                            labelText: isWallet
+                                ? 'Nome (ex: Dinheiro em mãos, Carteira)'
+                                : 'Nome da Conta (ex: Nubank, Mercado Pago)',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<FinanceAccountType>(
+                          initialValue: type,
+                          decoration: const InputDecoration(
+                            labelText: 'Tipo',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          items: [
+                            for (final t in FinanceAccountType.values)
+                              DropdownMenuItem(value: t, child: Text(t.label)),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setDState(() => type = v);
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        if (isWallet)
+                          TextField(
+                            controller: balCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              signed: true,
+                            ),
+                            inputFormatters: const [
+                              BrazilCurrencyInputFormatter(
+                                allowNegative: false,
+                              ),
+                            ],
+                            decoration: const InputDecoration(
+                              labelText: 'Valor em Mãos Agora (R\$)',
+                              prefixText: 'R\$ ',
+                              prefixIcon: Icon(Icons.payments_outlined),
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          )
+                        else ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: instCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Banco / Instituição',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextField(
+                                  controller: balCtrl,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                        signed: true,
+                                      ),
+                                  inputFormatters: const [
+                                    BrazilCurrencyInputFormatter(
+                                      allowNegative: true,
+                                    ),
+                                  ],
+                                  decoration: const InputDecoration(
+                                    labelText: 'Saldo Atual (R\$)',
+                                    prefixText: 'R\$ ',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: cdiCtrl,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  onChanged: (_) => setDState(() {}),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Rendimento % CDI (opcional)',
+                                    hintText: 'Ex: 120 (Mercado Pago)',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              ActionChip(
+                                label: const Text('MP 120% CDI'),
+                                onPressed: () {
+                                  setDState(() {
+                                    cdiCtrl.text = '120';
+                                    useMercadoPagoTierCap = true;
+                                  });
+                                },
+                              ),
+                            ],
+                          ),
+                        ],
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title: const Text(
+                            'Incluir no saldo consolidado',
+                            style: TextStyle(fontSize: 12.5),
+                          ),
+                          value: includeInTotal,
+                          onChanged: (v) => setDState(() => includeInTotal = v),
+                        ),
+                        if (!isWallet) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: agCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Agência (opcional)',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextField(
+                                  controller: numCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Conta (opcional)',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: holderCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Titular (somente dados públicos/bancários — nunca senhas)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text(
+                                'Chaves PIX',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                              TextButton.icon(
+                                icon: const Icon(Icons.add, size: 16),
+                                label: const Text('Adicionar PIX'),
+                                onPressed: () async {
+                                  final added = await _promptPixKeyDialog(dCtx);
+                                  if (added != null) {
+                                    setDState(() => pixKeys.add(added));
+                                  }
+                                },
+                              ),
+                            ],
+                          ),
+                          for (var i = 0; i < pixKeys.length; i++)
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                '${pixKeys[i].type.label}: ${pixKeys[i].value}',
+                              ),
+                              trailing: IconButton(
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  size: 18,
+                                ),
+                                onPressed: () =>
+                                    setDState(() => pixKeys.removeAt(i)),
+                              ),
+                            ),
+                        ],
+                        if (accError != null)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Text(
+                                accError!,
+                                style: const TextStyle(
+                                  color: Colors.redAccent,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                TextButton(
-                  onPressed: () => Navigator.pop(dCtx),
-                  child: const Text('Cancelar'),
                 ),
-                FilledButton(
-                  onPressed: () {
-                    if (nameCtrl.text.trim().isEmpty) {
-                      setDState(() => accError = 'Informe o nome da conta.');
-                      return;
-                    }
-                    final parsedCdi = double.tryParse(
-                      cdiCtrl.text.trim().replaceAll(',', '.'),
-                    );
-                    Navigator.pop(
-                      dCtx,
-                      (existing ?? FinanceAccount(id: _uuid.v4(), name: ''))
-                          .copyWith(
-                            name: nameCtrl.text.trim(),
-                            institution: instCtrl.text.trim(),
-                            type: type,
-                            holderName: holderCtrl.text.trim(),
-                            agency: agCtrl.text.trim(),
-                            accountNumber: numCtrl.text.trim(),
-                            balanceCents: FinanceFormatters.parseCents(
-                              balCtrl.text,
+                actions: [
+                  if (existing != null)
+                    TextButton(
+                      onPressed: () async {
+                        Navigator.pop(dCtx);
+                        await _repo.deleteAccount(existing.id);
+                      },
+                      child: const Text(
+                        'Excluir',
+                        style: TextStyle(color: Colors.redAccent),
+                      ),
+                    ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(dCtx),
+                    child: const Text('Cancelar'),
+                  ),
+                  FilledButton(
+                    onPressed: () {
+                      if (nameCtrl.text.trim().isEmpty) {
+                        setDState(() => accError = 'Informe o nome da conta.');
+                        return;
+                      }
+                      final parsedCdi = double.tryParse(
+                        cdiCtrl.text.trim().replaceAll(',', '.'),
+                      );
+                      Navigator.pop(
+                        dCtx,
+                        (existing ?? FinanceAccount(id: _uuid.v4(), name: ''))
+                            .copyWith(
+                              name: nameCtrl.text.trim(),
+                              institution: instCtrl.text.trim(),
+                              type: type,
+                              holderName: holderCtrl.text.trim(),
+                              agency: agCtrl.text.trim(),
+                              accountNumber: numCtrl.text.trim(),
+                              balanceCents: FinanceFormatters.parseCents(
+                                balCtrl.text,
+                              ),
+                              includeInTotal: includeInTotal,
+                              cdiPercent: parsedCdi,
+                              clearCdiPercent: parsedCdi == null,
+                              useMercadoPagoTierCap: useMercadoPagoTierCap,
+                              pixKeys: pixKeys,
                             ),
-                            includeInTotal: includeInTotal,
-                            cdiPercent: parsedCdi,
-                            clearCdiPercent: parsedCdi == null,
-                            useMercadoPagoTierCap: useMercadoPagoTierCap,
-                            pixKeys: pixKeys,
-                          ),
-                    );
-                  },
-                  child: const Text('Salvar'),
-                ),
-              ],
-            ),
+                      );
+                    },
+                    child: const Text('Salvar'),
+                  ),
+                ],
+              );
+            },
           );
         },
       ),

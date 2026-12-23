@@ -2771,6 +2771,40 @@ class HourglassTerritoryAddress {
     return out;
   }
 
+  /// Indica se este endereço já foi marcado como trabalhado no ciclo S-13 atual.
+  bool isWorkedInCycle(int? activeRecordId) {
+    if (dnc) return false;
+    final recRaw = raw['fa_worked_record_id'];
+    if (recRaw == null) return false;
+    if (activeRecordId == null) return false;
+    return int.tryParse(recRaw.toString()) == activeRecordId;
+  }
+
+  /// Retorna uma cópia marcando/desmarcando este endereço como trabalhado no
+  /// ciclo S-13 informado (preservando `lastWorked` como histórico no Hourglass).
+  HourglassTerritoryAddress markWorkedInCycle({
+    required int? recordId,
+    required bool worked,
+    String? isoDate,
+    int? workedByPublisherId,
+  }) {
+    final nextRaw = Map<String, dynamic>.from(raw);
+    if (worked && recordId != null) {
+      final stamp = isoDate ?? DateTime.now().toIso8601String();
+      nextRaw['fa_worked_record_id'] = recordId;
+      nextRaw['fa_worked_at'] = stamp;
+      return copyWith(
+        lastWorked: stamp.split('T').first,
+        lastWorkedBy: workedByPublisherId ?? lastWorkedBy,
+        raw: nextRaw,
+      );
+    } else {
+      nextRaw.remove('fa_worked_record_id');
+      nextRaw.remove('fa_worked_at');
+      return copyWith(raw: nextRaw);
+    }
+  }
+
   HourglassTerritoryAddress copyWith({
     int? territoryId,
     int? sortOrder,
@@ -2783,13 +2817,16 @@ class HourglassTerritoryAddress {
     String? name,
     String? phone,
     String? lastWorked,
+    int? lastWorkedBy,
     bool? dnc,
+    String? lang,
     String? status,
     double? longitude,
     double? latitude,
     bool? hideOnMap,
     List<String>? tags,
     List<HourglassTerritoryTag>? tagObjects,
+    Map<String, dynamic>? raw,
   }) {
     final nextTagObjs =
         tagObjects ??
@@ -2809,15 +2846,15 @@ class HourglassTerritoryAddress {
       name: name ?? this.name,
       phone: phone ?? this.phone,
       lastWorked: lastWorked ?? this.lastWorked,
-      lastWorkedBy: lastWorkedBy,
+      lastWorkedBy: lastWorkedBy ?? this.lastWorkedBy,
       dnc: dnc ?? this.dnc,
-      lang: lang,
+      lang: lang ?? this.lang,
       status: status ?? this.status,
       longitude: longitude ?? this.longitude,
       latitude: latitude ?? this.latitude,
       hideOnMap: hideOnMap ?? this.hideOnMap,
       tagObjects: nextTagObjs,
-      raw: raw,
+      raw: raw ?? this.raw,
     );
   }
 

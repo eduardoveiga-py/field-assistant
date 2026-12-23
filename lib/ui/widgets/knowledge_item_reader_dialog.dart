@@ -808,10 +808,10 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
                           : Text(
                               'Sem tags vinculadas',
                               style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 12,
                                 color: isDark
-                                    ? const Color(0xFF64748B)
-                                    : const Color(0xFF94A3B8),
+                                    ? const Color(0xFF94A3B8)
+                                    : const Color(0xFF64748B),
                               ),
                             ),
                     ),
@@ -1173,43 +1173,32 @@ class _KnowledgeItemReaderDialogState extends State<KnowledgeItemReaderDialog> {
               final sel = editableTextState.textEditingValue.selection;
               final canHighlight =
                   _canInteractiveHighlight && sel.isValid && !sel.isCollapsed;
-              final items = <ContextMenuButtonItem>[
-                ...editableTextState.contextMenuButtonItems,
-                if (canHighlight) ...[
-                  for (final c in HighlightTextHelper.colors)
-                    ContextMenuButtonItem(
-                      label: 'Marcar (${c.label})',
-                      onPressed: () {
-                        ContextMenuController.removeAny();
-                        _hlFloating.hide();
-                        _applyColorToSelection(
-                          segment: seg,
-                          mapped: mapped,
-                          selStart: sel.start,
-                          selEnd: sel.end,
-                          colorHex: c.hex,
-                        );
-                      },
-                    ),
-                  ContextMenuButtonItem(
-                    label: 'Remover marcação',
-                    onPressed: () {
-                      ContextMenuController.removeAny();
-                      _hlFloating.hide();
-                      _applyColorToSelection(
-                        segment: seg,
-                        mapped: mapped,
-                        selStart: sel.start,
-                        selEnd: sel.end,
-                        colorHex: null,
-                      );
-                    },
-                  ),
-                ],
-              ];
-              return AdaptiveTextSelectionToolbar.buttonItems(
-                anchors: editableTextState.contextMenuAnchors,
-                buttonItems: items,
+              if (canHighlight) {
+                _hlFloating.hideDeferred();
+              }
+              final safeStart = sel.isValid
+                  ? sel.start.clamp(0, mapped.plainDisplayText.length)
+                  : 0;
+              final safeEnd = sel.isValid
+                  ? sel.end.clamp(safeStart, mapped.plainDisplayText.length)
+                  : 0;
+              return JwHighlightFloatingController.buildUnifiedContextMenu(
+                context: ctx,
+                editableTextState: editableTextState,
+                keyPrefix: 'reader',
+                canHighlight: canHighlight,
+                selectedText: mapped.plainDisplayText.substring(
+                  safeStart,
+                  safeEnd,
+                ),
+                onActionInvoked: _hlFloating.hide,
+                onPickColor: (hex) => _applyColorToSelection(
+                  segment: seg,
+                  mapped: mapped,
+                  selStart: sel.start,
+                  selEnd: sel.end,
+                  colorHex: hex,
+                ),
               );
             },
           ),

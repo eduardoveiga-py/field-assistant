@@ -16,6 +16,7 @@ import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../core/feature_registry.dart';
 import '../../core/tag_normalizer.dart';
+import '../../core/web_page_flush.dart';
 import '../../knowledge/knowledge_backlink_indexer.dart';
 import '../../knowledge/knowledge_manager.dart';
 import '../../knowledge/note_cover_config.dart';
@@ -36,6 +37,7 @@ import '../../sync/media_bytes.dart';
 import '../../sync/supabase_sync_service.dart';
 import '../providers.dart';
 import '../widgets/adaptive_ministry_sheet.dart';
+import '../widgets/collapsible_filter_header.dart';
 import '../widgets/app_inline_image_view.dart';
 import '../widgets/app_reference_viewer.dart';
 import '../widgets/emoji_picker_sheet.dart';
@@ -362,166 +364,168 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
         ),
       ),
       floatingActionButton: _buildTabAwareFab(),
-      body: Column(
-        children: [
-          // Barra de Pesquisa Rápida + Filtro Múltiplo de Tags na Página Inicial
-          Container(
-            color: isDark ? const Color(0xFF0E1422) : Colors.white,
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _searchCtrl,
-                        onChanged: (val) =>
-                            setState(() => _searchQuery = val.trim()),
-                        decoration: InputDecoration(
-                          hintText:
-                              'Pesquisar em toda a base de conhecimento...',
-                          hintStyle: TextStyle(
-                            color: isDark
-                                ? const Color(0xFF64748B)
-                                : const Color(0xFF94A3B8),
-                            fontSize: 13.5,
-                          ),
-                          prefixIcon: Icon(
-                            Icons.search_rounded,
-                            size: 20,
-                            color: themePrimary,
-                          ),
-                          suffixIcon: _searchQuery.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear, size: 18),
-                                  onPressed: () {
-                                    _searchCtrl.clear();
-                                    setState(() => _searchQuery = '');
-                                  },
-                                )
-                              : null,
-                          isDense: true,
-                          filled: true,
-                          fillColor: isDark
-                              ? const Color(0xFF151E32)
-                              : const Color(0xFFF1F5F9),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(
+      body: CollapsibleFilterHeader(
+        hasActiveFilters:
+            _searchQuery.isNotEmpty || _selectedFilterTags.isNotEmpty,
+        header: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Barra de Pesquisa Rápida + Filtro Múltiplo de Tags na Página Inicial
+            Container(
+              color: isDark ? const Color(0xFF0E1422) : Colors.white,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _searchCtrl,
+                          onChanged: (val) =>
+                              setState(() => _searchQuery = val.trim()),
+                          decoration: InputDecoration(
+                            hintText:
+                                'Pesquisar em toda a base de conhecimento...',
+                            hintStyle: TextStyle(
                               color: isDark
-                                  ? Colors.white.withValues(alpha: 0.08)
-                                  : const Color(0xFFE2E8F0),
+                                  ? const Color(0xFF94A3B8)
+                                  : const Color(0xFF64748B),
+                              fontSize: 13.5,
                             ),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(
-                              color: isDark
-                                  ? Colors.white.withValues(alpha: 0.08)
-                                  : const Color(0xFFE2E8F0),
-                            ),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(
+                            prefixIcon: Icon(
+                              Icons.search_rounded,
+                              size: 20,
                               color: themePrimary,
-                              width: 1.5,
                             ),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 11,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (_tabController.index != 1 && _tabController.index < 4)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8),
-                        child: StreamBuilder<List<String>>(
-                          stream: _watchAllKnowledgeTags(
-                            ref.watch(databaseProvider),
-                          ),
-                          builder: (ctx, tagSnap) => MultiTagFilterButton(
-                            key: const Key('btn_kb_home_tag_filter'),
-                            availableTags: tagSnap.data ?? const [],
-                            selectedTags: _selectedFilterTags,
-                            matchAllTags: _matchAllFilterTags,
-                            onMatchAllChanged: (val) =>
-                                setState(() => _matchAllFilterTags = val),
-                            onChanged: (next) => setState(() {
-                              _selectedFilterTags
-                                ..clear()
-                                ..addAll(next);
-                            }),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                if (_selectedFilterTags.isNotEmpty &&
-                    _tabController.index != 1 &&
-                    _tabController.index < 4) ...[
-                  const SizedBox(height: 8),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final t in (_selectedFilterTags.toList()..sort()))
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: InputChip(
-                              key: Key('chip_active_tag_$t'),
-                              label: Text(
-                                '#$t',
-                                style: const TextStyle(fontSize: 12),
+                            suffixIcon: _searchQuery.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear, size: 18),
+                                    onPressed: () {
+                                      _searchCtrl.clear();
+                                      setState(() => _searchQuery = '');
+                                    },
+                                  )
+                                : null,
+                            isDense: true,
+                            filled: true,
+                            fillColor: isDark
+                                ? const Color(0xFF151E32)
+                                : const Color(0xFFF1F5F9),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide(
+                                color: isDark
+                                    ? Colors.white.withValues(alpha: 0.08)
+                                    : const Color(0xFFE2E8F0),
                               ),
-                              selected: true,
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              onDeleted: () =>
-                                  setState(() => _selectedFilterTags.remove(t)),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide(
+                                color: isDark
+                                    ? Colors.white.withValues(alpha: 0.08)
+                                    : const Color(0xFFE2E8F0),
+                              ),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide(
+                                color: themePrimary,
+                                width: 1.5,
+                              ),
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 11,
                             ),
                           ),
-                        TextButton.icon(
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          onPressed: () =>
-                              setState(() => _selectedFilterTags.clear()),
-                          icon: const Icon(Icons.close, size: 14),
-                          label: const Text(
-                            'Limpar tags',
-                            style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      if (_tabController.index != 1 && _tabController.index < 4)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: StreamBuilder<List<String>>(
+                            stream: _watchAllKnowledgeTags(
+                              ref.watch(databaseProvider),
+                            ),
+                            builder: (ctx, tagSnap) => MultiTagFilterButton(
+                              key: const Key('btn_kb_home_tag_filter'),
+                              availableTags: tagSnap.data ?? const [],
+                              selectedTags: _selectedFilterTags,
+                              matchAllTags: _matchAllFilterTags,
+                              onMatchAllChanged: (val) =>
+                                  setState(() => _matchAllFilterTags = val),
+                              onChanged: (next) => setState(() {
+                                _selectedFilterTags
+                                  ..clear()
+                                  ..addAll(next);
+                              }),
+                            ),
                           ),
                         ),
-                      ],
-                    ),
+                    ],
                   ),
+                  if (_selectedFilterTags.isNotEmpty &&
+                      _tabController.index != 1 &&
+                      _tabController.index < 4) ...[
+                    const SizedBox(height: 8),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final t
+                              in (_selectedFilterTags.toList()..sort()))
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: InputChip(
+                                key: Key('chip_active_tag_$t'),
+                                label: Text(
+                                  '#$t',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                selected: true,
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                onDeleted: () => setState(
+                                  () => _selectedFilterTags.remove(t),
+                                ),
+                              ),
+                            ),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () =>
+                                setState(() => _selectedFilterTags.clear()),
+                            icon: const Icon(Icons.close, size: 14),
+                            label: const Text(
+                              'Limpar tags',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          if (_tabController.index < 4)
-            _buildAreasFilterBar(isDark, themePrimary),
-          const Divider(height: 1),
-
-          // Abas da Base
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _buildNotesTab(isDark),
-                _buildQuestionsTab(isDark),
-                _buildDocumentsTab(isDark),
-                _buildResourcesTab(isDark),
-                _buildOfficialDocsTab(),
-              ],
-            ),
-          ),
-        ],
+            if (_tabController.index < 4)
+              _buildAreasFilterBar(isDark, themePrimary),
+          ],
+        ),
+        child: TabBarView(
+          controller: _tabController,
+          children: [
+            _buildNotesTab(isDark),
+            _buildQuestionsTab(isDark),
+            _buildDocumentsTab(isDark),
+            _buildResourcesTab(isDark),
+            _buildOfficialDocsTab(),
+          ],
+        ),
       ),
     );
   }
@@ -2722,12 +2726,12 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
     _showNoteFormSheet(existingNote: note);
   }
 
-  void _showNoteFormSheet({
+  Future<void> _showNoteFormSheet({
     KnowledgeNoteEntry? existingNote,
     String? initialParentNoteId,
     String? initialAreaId,
     String? initialStatus,
-  }) {
+  }) async {
     final isEdit = existingNote != null;
     List<String> existingTags = [];
     if (existingNote != null) {
@@ -2778,24 +2782,108 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
         : null;
     final km = ref.read(knowledgeManagerProvider);
     final db = ref.read(repositoryProvider).db;
+    final draftKey =
+        'note_draft_v1_${isEdit ? existingNote.id : (parentNoteId ?? 'new')}';
 
-    showAdaptiveMinistrySheet(
-      context: context,
+    String initialTitle = isEdit ? existingNote.title : '';
+    String initialContent = isEdit ? existingNote.content : '';
+    String initialTagsText = isEdit ? existingTags.join(', ') : '';
+    bool restoredDraft = false;
+
+    // Recupera rascunho local salvo automaticamente (vital no Safari/PWA iPhone)
+    try {
+      final draftRow = await (db.select(
+        db.appKvStore,
+      )..where((t) => t.key.equals(draftKey))).getSingleOrNull();
+      final rawDraft = draftRow?.value;
+      if (rawDraft != null && rawDraft.trim().isNotEmpty) {
+        final decoded = jsonDecode(rawDraft);
+        if (decoded is Map) {
+          final dt = (decoded['title'] ?? '').toString();
+          final dc = (decoded['content'] ?? '').toString();
+          final dtags = (decoded['tags'] ?? '').toString();
+          final differsFromSaved = !isEdit
+              ? (dt.isNotEmpty || dc.isNotEmpty)
+              : (dt != existingNote.title || dc != existingNote.content);
+          if (differsFromSaved && (dt.isNotEmpty || dc.isNotEmpty)) {
+            initialTitle = dt;
+            initialContent = dc;
+            initialTagsText = dtags.isNotEmpty ? dtags : initialTagsText;
+            restoredDraft = true;
+          }
+        }
+      }
+    } catch (e, st) {
+      AppLogger.debug('Falha ao ler rascunho de nota ($draftKey): $e', st);
+    }
+
+    if (!context.mounted) return;
+    final hostContext = context;
+    bool isSaving = false;
+    Timer? draftTimer;
+    String pendingDraftTitle = initialTitle;
+    String pendingDraftContent = initialContent;
+    String pendingDraftTags = initialTagsText;
+    bool noteSavedSuccessfully = false;
+
+    void writeDraftNow() {
+      if (noteSavedSuccessfully) return;
+      final t = pendingDraftTitle;
+      final c = pendingDraftContent;
+      final tg = pendingDraftTags;
+      if (t.trim().isEmpty && c.trim().isEmpty) return;
+      unawaited(
+        db
+            .into(db.appKvStore)
+            .insertOnConflictUpdate(
+              AppKvStoreCompanion.insert(
+                key: draftKey,
+                value: jsonEncode({
+                  'title': t,
+                  'content': c,
+                  'tags': tg,
+                  'updatedAt': DateTime.now().toIso8601String(),
+                }),
+                updatedAt: drift.Value(DateTime.now()),
+              ),
+            )
+            .catchError((Object e, StackTrace st) {
+              AppLogger.debug('Falha ao gravar rascunho ($draftKey): $e', st);
+              return 0;
+            }),
+      );
+    }
+
+    final unregisterWebFlush = registerWebPageFlushCallback(writeDraftNow);
+
+    void scheduleDraftSave(
+      TextEditingController titleCtrl,
+      TextEditingController contentCtrl,
+      TextEditingController tagsCtrl,
+    ) {
+      pendingDraftTitle = titleCtrl.text;
+      pendingDraftContent = RichFormattedEditingController.readMarkup(
+        contentCtrl,
+      );
+      pendingDraftTags = tagsCtrl.text;
+      draftTimer?.cancel();
+      draftTimer = Timer(const Duration(milliseconds: 350), writeDraftNow);
+    }
+
+    final sheetFuture = showAdaptiveMinistrySheet(
+      context: hostContext,
+      isDismissible: false,
+      enableDrag: false,
       title: isEdit
           ? 'Editar Nota'
           : (parentNoteId != null ? 'Nova Subpágina' : 'Nova Nota'),
+      subtitle: restoredDraft ? 'Rascunho local recuperado' : null,
       titleLeading: Icon(
         isEdit ? Icons.edit_note : Icons.note_add,
         color: const Color(0xFF8B5CF6),
       ),
       builder: (ctx, scroll) => ManagedTextControllers(
-        initialTexts: isEdit
-            ? [
-                existingNote.title,
-                existingNote.content,
-                existingTags.join(', '),
-              ]
-            : const ['', '', ''],
+        initialTexts: [initialTitle, initialContent, initialTagsText],
         customFactories: [
           null,
           (text) => RichFormattedEditingController.fromMarkup(text),
@@ -2806,12 +2894,43 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           final contentCtrl = ctrls[1];
           final tagsCtrl = ctrls[2];
 
+          void onAnyFieldChanged() =>
+              scheduleDraftSave(titleCtrl, contentCtrl, tagsCtrl);
+
+          // Usa listeners idempotentes via flag em estado do widget interno
           Future<void> save({required bool sendToResearch}) async {
-            final title = titleCtrl.text.trim();
-            if (title.isEmpty) return;
+            if (isSaving) return;
             final content = RichFormattedEditingController.readMarkup(
               contentCtrl,
             ).trim();
+            var title = titleCtrl.text.trim();
+            if (title.isEmpty && content.isNotEmpty) {
+              // Gera título automático a partir da 1ª linha p/ nunca perder nota sem título no iPhone
+              final firstLine = content
+                  .replaceAll(RegExp(r'<[^>]*>'), '')
+                  .replaceAll(RegExp(r'[#*_`>]'), '')
+                  .split('\n')
+                  .map((l) => l.trim())
+                  .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+              title = firstLine.length > 60
+                  ? '${firstLine.substring(0, 60).trim()}…'
+                  : (firstLine.isNotEmpty ? firstLine : 'Nota sem título');
+              titleCtrl.text = title;
+            }
+            if (title.isEmpty) {
+              ScaffoldMessenger.of(ctx).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Digite um título ou conteúdo antes de salvar.',
+                  ),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+              return;
+            }
+
+            isSaving = true;
+            draftTimer?.cancel();
             final rawTags = TagNormalizer.parseAndNormalize(tagsCtrl.text);
 
             if (isEdit) {
@@ -2852,7 +2971,20 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                       : null,
                   tags: rawTags,
                 );
+                noteSavedSuccessfully = true;
+                await (db.delete(db.appKvStore)
+                      ..where((t) => t.key.equals(draftKey)))
+                    .go()
+                    .catchError((Object _) => 0);
                 if (ctx.mounted) Navigator.of(ctx).pop();
+                if (hostContext.mounted) {
+                  ScaffoldMessenger.of(hostContext).showSnackBar(
+                    const SnackBar(
+                      content: Text('Nota salva com sucesso.'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                }
                 if (sendToResearch) {
                   await _transformNoteToResearch(created);
                 }
@@ -2873,25 +3005,60 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                   clearNextReviewAt: !spacedReviewEnabled,
                   tags: rawTags,
                 );
+                noteSavedSuccessfully = true;
+                await (db.delete(db.appKvStore)
+                      ..where((t) => t.key.equals(draftKey)))
+                    .go()
+                    .catchError((Object _) => 0);
                 final updatedNote = sendToResearch
                     ? await km.getNoteById(existingNote.id)
                     : null;
                 if (ctx.mounted) Navigator.of(ctx).pop();
+                if (hostContext.mounted) {
+                  ScaffoldMessenger.of(hostContext).showSnackBar(
+                    const SnackBar(
+                      content: Text('Nota atualizada com sucesso.'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                }
                 if (updatedNote != null) {
                   await _transformNoteToResearch(updatedNote);
                 }
               }
-            } on ArgumentError catch (e) {
+            } catch (e, st) {
+              writeDraftNow();
+              AppLogger.error('Erro ao salvar nota: $e', st);
               if (ctx.mounted) {
                 ScaffoldMessenger.of(ctx).showSnackBar(
                   SnackBar(
-                    content: Text(e.message.toString()),
+                    content: Text(
+                      'Não foi possível salvar agora ($e). Seu rascunho foi preservado localmente.',
+                    ),
                     backgroundColor: Colors.redAccent,
+                    duration: const Duration(seconds: 4),
                   ),
                 );
               }
+            } finally {
+              isSaving = false;
             }
           }
+
+          final attachedCtrlKeys = <int>{};
+          void ensureDraftListeners() {
+            if (attachedCtrlKeys.add(titleCtrl.hashCode)) {
+              titleCtrl.addListener(onAnyFieldChanged);
+            }
+            if (attachedCtrlKeys.add(contentCtrl.hashCode)) {
+              contentCtrl.addListener(onAnyFieldChanged);
+            }
+            if (attachedCtrlKeys.add(tagsCtrl.hashCode)) {
+              tagsCtrl.addListener(onAnyFieldChanged);
+            }
+          }
+
+          ensureDraftListeners();
 
           return StreamBuilder<List<KnowledgeAreaEntry>>(
             stream: km.watchAreas(),
@@ -3275,6 +3442,15 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           );
         },
       ),
+    );
+    unawaited(
+      sheetFuture.whenComplete(() {
+        draftTimer?.cancel();
+        if (!noteSavedSuccessfully) {
+          writeDraftNow();
+        }
+        unregisterWebFlush();
+      }),
     );
   }
 

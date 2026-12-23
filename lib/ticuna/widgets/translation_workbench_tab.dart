@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/app_logger.dart';
+import '../../core/web_page_flush.dart';
 import '../../database/app_database.dart';
 import '../../finance/finance_attachment_store.dart';
 import '../../knowledge/note_cover_config.dart';
@@ -78,9 +79,33 @@ class TranslationWorkbenchTabState
   final Map<String, FocusNode> _targetFocusNodes = {};
   final ScrollController _editorScrollCtrl = ScrollController();
 
+  WebPageFlushUnregister? _unregisterWebFlush;
+
+  @override
+  void initState() {
+    super.initState();
+    _unregisterWebFlush = registerWebPageFlushCallback(() {
+      if (_autoSaveTimer?.isActive == true && _activeDoc != null) {
+        _autoSaveTimer?.cancel();
+        _autoSaveTimer = null;
+        unawaited(
+          ref.read(translationRepositoryProvider).saveDocument(_activeDoc!),
+        );
+      }
+    });
+  }
+
   @override
   void dispose() {
-    _autoSaveTimer?.cancel();
+    _unregisterWebFlush?.call();
+    if (_autoSaveTimer?.isActive == true && _activeDoc != null) {
+      _autoSaveTimer?.cancel();
+      unawaited(
+        ref.read(translationRepositoryProvider).saveDocument(_activeDoc!),
+      );
+    } else {
+      _autoSaveTimer?.cancel();
+    }
     _listSearchCtrl.dispose();
     for (final c in _targetCtrls.values) {
       c.dispose();

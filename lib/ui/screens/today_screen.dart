@@ -1081,11 +1081,11 @@ class TodayScreen extends ConsumerWidget {
                                       fontSize: 13,
                                     ),
                                   ),
-                                  const Text(
+                                  Text(
                                     'Toque para instalar a nova versão.',
                                     style: TextStyle(
-                                      fontSize: 11,
-                                      color: AppTheme.textMuted,
+                                      fontSize: 12,
+                                      color: AppTheme.textSecondary(context),
                                     ),
                                   ),
                                 ],

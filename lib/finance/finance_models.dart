@@ -1460,6 +1460,20 @@ class FinanceLedger {
       .where((a) => a.includeInTotal)
       .fold<int>(0, (sum, a) => sum + a.balanceCents);
 
+  /// Contas classificadas como dinheiro físico em mãos (`FinanceAccountType.wallet`).
+  List<FinanceAccount> get walletAccounts =>
+      accounts.where((a) => a.type == FinanceAccountType.wallet).toList();
+
+  /// Total em espécie / dinheiro em mãos incluído no saldo consolidado.
+  int get cashOnHandBalanceCents => accounts
+      .where((a) => a.includeInTotal && a.type == FinanceAccountType.wallet)
+      .fold<int>(0, (sum, a) => sum + a.balanceCents);
+
+  /// Total em contas bancárias / digitais (excluindo dinheiro em mãos).
+  int get bankAccountsBalanceCents => accounts
+      .where((a) => a.includeInTotal && a.type != FinanceAccountType.wallet)
+      .fold<int>(0, (sum, a) => sum + a.balanceCents);
+
   int get totalPiggyBanksCents =>
       piggyBanks.fold<int>(0, (sum, p) => sum + p.currentCents);
 

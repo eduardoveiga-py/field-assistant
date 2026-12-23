@@ -12,6 +12,7 @@ import '../../core/tag_normalizer.dart';
 import '../../picture_bank/picture_entry_model.dart';
 import '../../references/app_reference.dart';
 import '../providers.dart';
+import '../widgets/collapsible_filter_header.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
@@ -244,256 +245,246 @@ class _PictureBankScreenState extends ConsumerState<PictureBankScreen> {
         label: const Text('Adicionar Foto'),
         onPressed: _showAddPictureModal,
       ),
-      body: Column(
-        children: [
-          // Barra de Pesquisa
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: TextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText: 'Buscar por legenda ou tag...',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _searchController.text.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() {});
-                        },
-                      )
-                    : null,
-                isDense: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
-          ),
-
-          // Chips de Tags Horizontais
-          SizedBox(
-            height: 44,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              scrollDirection: Axis.horizontal,
-              itemCount: allTags.length,
-              separatorBuilder: (c, i) => const SizedBox(width: 8),
-              itemBuilder: (c, i) {
-                final tag = allTags[i];
-                final isSelected = _selectedTag == tag;
-                return ChoiceChip(
-                  label: Text(tag == 'Todos' ? 'Todos' : '#$tag'),
-                  selected: isSelected,
-                  selectedColor: AppTheme.accentTeal.withValues(alpha: 0.2),
-                  onSelected: (val) {
-                    setState(() => _selectedTag = tag);
-                  },
-                );
-              },
-            ),
-          ),
-
-          const SizedBox(height: 8),
-
-          // Grade de Fotos
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : filtered.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.photo_library_outlined,
-                          size: 64,
-                          color: Colors.grey.shade400,
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Nenhuma gravura encontrada',
-                          style: TextStyle(
-                            fontSize: 16,
-                            color: Colors.grey.shade600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                : GridView.builder(
-                    padding: const EdgeInsets.only(
-                      left: 14,
-                      right: 14,
-                      top: 8,
-                      bottom: 80,
-                    ),
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: crossAxisCount,
-                      crossAxisSpacing: 12,
-                      mainAxisSpacing: 12,
-                      childAspectRatio: 0.82,
-                    ),
-                    itemCount: filtered.length,
-                    itemBuilder: (ctx, idx) {
-                      final pic = filtered[idx];
-                      return Card(
-                        elevation: 2,
-                        clipBehavior: Clip.antiAlias,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: InkWell(
-                          onTap: () => _openPictureViewer(pic),
-                          onLongPress: () => _showThumbnailOptions(pic),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              // Imagem Miniatura + Menu 3 pontos no canto superior direito
-                              Expanded(
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    Container(
-                                      width: double.infinity,
-                                      color: isDark
-                                          ? const Color(0xFF1E293B)
-                                          : const Color(0xFFF1F5F9),
-                                      child: _buildPictureWidget(pic.imageData),
-                                    ),
-                                    Positioned(
-                                      top: 6,
-                                      right: 6,
-                                      child: Material(
-                                        color: Colors.black.withValues(
-                                          alpha: 0.62,
-                                        ),
-                                        shape: const CircleBorder(),
-                                        clipBehavior: Clip.antiAlias,
-                                        child:
-                                            SearchablePopupMenuButton<String>(
-                                              key: Key(
-                                                'btn_picture_menu_${pic.id}',
-                                              ),
-                                              tooltip: 'Opções da gravura',
-                                              menuTitle: 'Opções da gravura',
-                                              padding: EdgeInsets.zero,
-                                              onSelected: (action) {
-                                                if (action == 'view') {
-                                                  _openPictureViewer(pic);
-                                                } else if (action == 'edit') {
-                                                  _showPictureEditorModal(
-                                                    existing: pic,
-                                                  );
-                                                } else if (action == 'delete') {
-                                                  _confirmDeletePicture(pic);
-                                                }
-                                              },
-                                              itemBuilder: (ctx) => const [
-                                                PopupMenuItem<String>(
-                                                  value: 'view',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(
-                                                        Icons.fullscreen,
-                                                        size: 18,
-                                                      ),
-                                                      SizedBox(width: 8),
-                                                      Text('Visualizar'),
-                                                    ],
-                                                  ),
-                                                ),
-                                                PopupMenuItem<String>(
-                                                  value: 'edit',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(
-                                                        Icons.edit_outlined,
-                                                        size: 18,
-                                                        color:
-                                                            AppTheme.accentTeal,
-                                                      ),
-                                                      SizedBox(width: 8),
-                                                      Text('Editar'),
-                                                    ],
-                                                  ),
-                                                ),
-                                                PopupMenuItem<String>(
-                                                  value: 'delete',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(
-                                                        Icons.delete_outline,
-                                                        size: 18,
-                                                        color: Colors.redAccent,
-                                                      ),
-                                                      SizedBox(width: 8),
-                                                      Text(
-                                                        'Excluir',
-                                                        style: TextStyle(
-                                                          color:
-                                                              Colors.redAccent,
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ],
-                                              child: const SizedBox(
-                                                width: 32,
-                                                height: 32,
-                                                child: Icon(
-                                                  Icons.more_vert,
-                                                  color: Colors.white,
-                                                  size: 18,
-                                                ),
-                                              ),
-                                            ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              // Legenda e Tags
-                              Padding(
-                                padding: const EdgeInsets.all(10),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    MarkdownPreviewText(
-                                      text: pic.caption,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 13,
-                                      ),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    if (pic.tags.isNotEmpty) ...[
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        pic.tags.map((t) => '#$t').join(' '),
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          color: AppTheme.accentTeal,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
+      body: CollapsibleFilterHeader(
+        hasActiveFilters:
+            _searchController.text.isNotEmpty || _selectedTag != 'Todos',
+        header: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Barra de Pesquisa
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: TextField(
+                controller: _searchController,
+                decoration: InputDecoration(
+                  hintText: 'Buscar por legenda ou tag...',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: _searchController.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {});
+                          },
+                        )
+                      : null,
+                  isDense: true,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
                   ),
-          ),
-        ],
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+
+            // Chips de Tags Horizontais
+            SizedBox(
+              height: 44,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                scrollDirection: Axis.horizontal,
+                itemCount: allTags.length,
+                separatorBuilder: (c, i) => const SizedBox(width: 8),
+                itemBuilder: (c, i) {
+                  final tag = allTags[i];
+                  final isSelected = _selectedTag == tag;
+                  return ChoiceChip(
+                    label: Text(tag == 'Todos' ? 'Todos' : '#$tag'),
+                    selected: isSelected,
+                    selectedColor: AppTheme.accentTeal.withValues(alpha: 0.2),
+                    onSelected: (val) {
+                      setState(() => _selectedTag = tag);
+                    },
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
+        child: _isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : filtered.isEmpty
+            ? Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.photo_library_outlined,
+                      size: 64,
+                      color: Colors.grey.shade400,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Nenhuma gravura encontrada',
+                      style: TextStyle(
+                        fontSize: 16,
+                        color: Colors.grey.shade600,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            : GridView.builder(
+                padding: const EdgeInsets.only(
+                  left: 14,
+                  right: 14,
+                  top: 8,
+                  bottom: 80,
+                ),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: crossAxisCount,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  childAspectRatio: 0.82,
+                ),
+                itemCount: filtered.length,
+                itemBuilder: (ctx, idx) {
+                  final pic = filtered[idx];
+                  return Card(
+                    elevation: 2,
+                    clipBehavior: Clip.antiAlias,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: InkWell(
+                      onTap: () => _openPictureViewer(pic),
+                      onLongPress: () => _showThumbnailOptions(pic),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Imagem Miniatura + Menu 3 pontos no canto superior direito
+                          Expanded(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Container(
+                                  width: double.infinity,
+                                  color: isDark
+                                      ? const Color(0xFF1E293B)
+                                      : const Color(0xFFF1F5F9),
+                                  child: _buildPictureWidget(pic.imageData),
+                                ),
+                                Positioned(
+                                  top: 6,
+                                  right: 6,
+                                  child: Material(
+                                    color: Colors.black.withValues(alpha: 0.62),
+                                    shape: const CircleBorder(),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: SearchablePopupMenuButton<String>(
+                                      key: Key('btn_picture_menu_${pic.id}'),
+                                      tooltip: 'Opções da gravura',
+                                      menuTitle: 'Opções da gravura',
+                                      padding: EdgeInsets.zero,
+                                      onSelected: (action) {
+                                        if (action == 'view') {
+                                          _openPictureViewer(pic);
+                                        } else if (action == 'edit') {
+                                          _showPictureEditorModal(
+                                            existing: pic,
+                                          );
+                                        } else if (action == 'delete') {
+                                          _confirmDeletePicture(pic);
+                                        }
+                                      },
+                                      itemBuilder: (ctx) => const [
+                                        PopupMenuItem<String>(
+                                          value: 'view',
+                                          child: Row(
+                                            children: [
+                                              Icon(Icons.fullscreen, size: 18),
+                                              SizedBox(width: 8),
+                                              Text('Visualizar'),
+                                            ],
+                                          ),
+                                        ),
+                                        PopupMenuItem<String>(
+                                          value: 'edit',
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.edit_outlined,
+                                                size: 18,
+                                                color: AppTheme.accentTeal,
+                                              ),
+                                              SizedBox(width: 8),
+                                              Text('Editar'),
+                                            ],
+                                          ),
+                                        ),
+                                        PopupMenuItem<String>(
+                                          value: 'delete',
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.delete_outline,
+                                                size: 18,
+                                                color: Colors.redAccent,
+                                              ),
+                                              SizedBox(width: 8),
+                                              Text(
+                                                'Excluir',
+                                                style: TextStyle(
+                                                  color: Colors.redAccent,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                      child: const SizedBox(
+                                        width: 32,
+                                        height: 32,
+                                        child: Icon(
+                                          Icons.more_vert,
+                                          color: Colors.white,
+                                          size: 18,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          // Legenda e Tags
+                          Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                MarkdownPreviewText(
+                                  text: pic.caption,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                if (pic.tags.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    pic.tags.map((t) => '#$t').join(' '),
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: AppTheme.accentTeal,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
       ),
     );
   }

@@ -96,6 +96,265 @@ class JwHighlightFloatingController {
     }
   }
 
+  /// Remove a pílula flutuante de forma segura mesmo durante a fase de build.
+  void hideDeferred() {
+    if (_entry == null) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => hide());
+    } else {
+      hide();
+    }
+  }
+
+  /// Constrói um único menu unificado (pílula de cores + copiar + botões nativos)
+  /// ancorado em `editableTextState.contextMenuAnchors` via
+  /// `TextSelectionToolbarLayoutDelegate`. Elimina sobreposição no iPadOS/iOS.
+  static Widget buildUnifiedContextMenu({
+    required BuildContext context,
+    required EditableTextState editableTextState,
+    required String keyPrefix,
+    required ValueChanged<String?> onPickColor,
+    required bool canHighlight,
+    String? selectedText,
+    VoidCallback? onCopy,
+    List<ContextMenuButtonItem>? buttonItems,
+    VoidCallback? onActionInvoked,
+  }) {
+    final anchors = editableTextState.contextMenuAnchors;
+    final nativeItems = buttonItems ?? editableTextState.contextMenuButtonItems;
+    if (!canHighlight) {
+      return AdaptiveTextSelectionToolbar.buttonItems(
+        anchors: anchors,
+        buttonItems: nativeItems,
+      );
+    }
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final effectiveText =
+        selectedText ??
+        () {
+          final v = editableTextState.textEditingValue;
+          final s = v.selection;
+          if (!s.isValid || s.isCollapsed) return '';
+          final a = s.start.clamp(0, v.text.length);
+          final b = s.end.clamp(a, v.text.length);
+          return v.text.substring(a, b);
+        }();
+    final showCopy = onCopy != null || effectiveText.isNotEmpty;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+
+    return CustomSingleChildLayout(
+      delegate: TextSelectionToolbarLayoutDelegate(
+        anchorAbove: anchors.primaryAnchor,
+        anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            _buildColorPillContent(
+              keyPrefix: keyPrefix,
+              showCopy: showCopy,
+              onPickColor: (hex) {
+                ContextMenuController.removeAny();
+                onActionInvoked?.call();
+                onPickColor(hex);
+              },
+              onCopy: () {
+                ContextMenuController.removeAny();
+                onActionInvoked?.call();
+                if (onCopy != null) {
+                  onCopy();
+                } else if (effectiveText.isNotEmpty) {
+                  Clipboard.setData(ClipboardData(text: effectiveText));
+                  if (messenger != null && messenger.mounted) {
+                    messenger
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        const SnackBar(
+                          content: Text('Texto copiado.'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                  }
+                }
+              },
+            ),
+            if (nativeItems.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                constraints: const BoxConstraints(maxWidth: 360),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF1F2937) : Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.12)
+                        : Colors.black.withValues(alpha: 0.08),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.22),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < nativeItems.length; i++) ...[
+                        if (i > 0)
+                          Container(
+                            width: 1,
+                            height: 22,
+                            color: isDark
+                                ? Colors.white.withValues(alpha: 0.10)
+                                : Colors.black.withValues(alpha: 0.08),
+                          ),
+                        TextSelectionToolbarTextButton(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          onPressed: nativeItems[i].onPressed,
+                          child: Text(
+                            AdaptiveTextSelectionToolbar.getButtonLabel(
+                              context,
+                              nativeItems[i],
+                            ),
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                              color: isDark
+                                  ? Colors.white
+                                  : const Color(0xFF0F172A),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  static Widget _buildColorPillContent({
+    required String keyPrefix,
+    required bool showCopy,
+    required ValueChanged<String?> onPickColor,
+    required VoidCallback onCopy,
+  }) {
+    return Container(
+      height: 46.0,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFF28282F),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.40),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final c in HighlightTextHelper.colors)
+              Tooltip(
+                message: 'Marcar (${c.label})',
+                child: InkWell(
+                  key: Key('btn_${keyPrefix}_hl_${c.id}'),
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => onPickColor(c.hex),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 4,
+                    ),
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        color: c.color,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.28),
+                          width: 1.2,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            Container(
+              width: 1,
+              height: 20,
+              margin: const EdgeInsets.symmetric(horizontal: 4),
+              color: Colors.white.withValues(alpha: 0.16),
+            ),
+            Tooltip(
+              message: 'Remover marcação',
+              child: InkWell(
+                key: Key('btn_${keyPrefix}_hl_clear'),
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => onPickColor(null),
+                child: const Padding(
+                  padding: EdgeInsets.all(5),
+                  child: Icon(
+                    Icons.format_clear,
+                    size: 18,
+                    color: Colors.white70,
+                  ),
+                ),
+              ),
+            ),
+            if (showCopy) ...[
+              Container(
+                width: 1,
+                height: 20,
+                margin: const EdgeInsets.symmetric(horizontal: 4),
+                color: Colors.white.withValues(alpha: 0.16),
+              ),
+              Tooltip(
+                message: 'Copiar texto selecionado',
+                child: InkWell(
+                  key: Key('btn_${keyPrefix}_hl_copy'),
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: onCopy,
+                  child: const Padding(
+                    padding: EdgeInsets.all(5),
+                    child: Icon(
+                      Icons.content_copy_rounded,
+                      size: 17,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   void dispose() {
     _disposed = true;
     hide();
@@ -139,10 +398,13 @@ class JwHighlightFloatingController {
       if (pointerInsideAnchor) {
         targetCenterX = (down.dx + up.dx) / 2;
         final topMost = down.dy < up.dy ? down.dy : up.dy;
-        targetTopY = topMost - pillHeight - 18;
-        if (targetTopY < media.padding.top + 12) {
-          final bottomMost = down.dy > up.dy ? down.dy : up.dy;
-          targetTopY = bottomMost + 18;
+        final bottomMost = down.dy > up.dy ? down.dy : up.dy;
+        // Mantém folga vertical ampla para não colidir com o menu nativo do iPad/iOS
+        final aboveNative = topMost - pillHeight - 74;
+        if (aboveNative >= media.padding.top + 12) {
+          targetTopY = aboveNative;
+        } else {
+          targetTopY = bottomMost + 26;
         }
       }
     }
@@ -161,127 +423,35 @@ class JwHighlightFloatingController {
       top: top,
       child: Material(
         color: Colors.transparent,
-        child: Container(
-          height: pillHeight,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            color: const Color(0xFF28282F),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.40),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final c in HighlightTextHelper.colors)
-                Tooltip(
-                  message: 'Marcar (${c.label})',
-                  child: InkWell(
-                    key: Key('btn_${_activeKeyPrefix}_hl_${c.id}'),
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () {
-                      final cb = _onPickColor;
-                      hide();
-                      cb?.call(c.hex);
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 4,
-                      ),
-                      child: Container(
-                        width: 22,
-                        height: 22,
-                        decoration: BoxDecoration(
-                          color: c.color,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.28),
-                            width: 1.2,
-                          ),
-                        ),
-                      ),
+        child: _buildColorPillContent(
+          keyPrefix: _activeKeyPrefix,
+          showCopy: showCopy,
+          onPickColor: (hex) {
+            final cb = _onPickColor;
+            hide();
+            cb?.call(hex);
+          },
+          onCopy: () {
+            final copyCb = _onCopy;
+            final txt = _selectedText;
+            final messenger = _messenger;
+            hide();
+            if (copyCb != null) {
+              copyCb();
+            } else if (txt != null && txt.isNotEmpty) {
+              Clipboard.setData(ClipboardData(text: txt));
+              if (messenger != null && messenger.mounted) {
+                messenger
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(
+                    const SnackBar(
+                      content: Text('Texto copiado.'),
+                      duration: Duration(seconds: 2),
                     ),
-                  ),
-                ),
-              Container(
-                width: 1,
-                height: 20,
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                color: Colors.white.withValues(alpha: 0.16),
-              ),
-              Tooltip(
-                message: 'Remover marcação',
-                child: InkWell(
-                  key: Key('btn_${_activeKeyPrefix}_hl_clear'),
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: () {
-                    final cb = _onPickColor;
-                    hide();
-                    cb?.call(null);
-                  },
-                  child: const Padding(
-                    padding: EdgeInsets.all(5),
-                    child: Icon(
-                      Icons.format_clear,
-                      size: 18,
-                      color: Colors.white70,
-                    ),
-                  ),
-                ),
-              ),
-              if (showCopy) ...[
-                Container(
-                  width: 1,
-                  height: 20,
-                  margin: const EdgeInsets.symmetric(horizontal: 4),
-                  color: Colors.white.withValues(alpha: 0.16),
-                ),
-                Tooltip(
-                  message: 'Copiar texto selecionado',
-                  child: InkWell(
-                    key: Key('btn_${_activeKeyPrefix}_hl_copy'),
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () {
-                      final copyCb = _onCopy;
-                      final txt = _selectedText;
-                      final messenger = _messenger;
-                      hide();
-                      if (copyCb != null) {
-                        copyCb();
-                      } else if (txt != null && txt.isNotEmpty) {
-                        Clipboard.setData(ClipboardData(text: txt));
-                        if (messenger != null && messenger.mounted) {
-                          messenger
-                            ..hideCurrentSnackBar()
-                            ..showSnackBar(
-                              const SnackBar(
-                                content: Text('Texto copiado.'),
-                                duration: Duration(seconds: 2),
-                              ),
-                            );
-                        }
-                      }
-                    },
-                    child: const Padding(
-                      padding: EdgeInsets.all(5),
-                      child: Icon(
-                        Icons.content_copy_rounded,
-                        size: 17,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
+                  );
+              }
+            }
+          },
         ),
       ),
     );

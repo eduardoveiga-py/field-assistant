@@ -16,7 +16,9 @@ import '../../../territory/tile_cache/tile_cache_service.dart';
 import '../../../ticuna/ticuna_unicode_helper.dart';
 import '../../../ticuna/widgets/ticuna_diacritics_bar.dart';
 import '../../providers.dart';
+import '../../widgets/collapsible_filter_header.dart';
 import 'hourglass_geojson_map_dialog.dart';
+import 'hourglass_overview_fullscreen_screen.dart';
 import 'hourglass_slippy_map_widget.dart';
 
 /// Aba 4 — Territórios, Filtros do Hourglass (Cidade/Lago Grande/Betânia/Comunidades),
@@ -2185,402 +2187,423 @@ class _HourglassTerritoriesTabState
       ascending: true,
     );
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    hintText: 'Buscar código, bairro, região, endereço, etiqueta ou dirigente...',
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon: _searchCtrl.text.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear, size: 17),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              setState(() {});
-                            },
-                          )
-                        : null,
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
+    return CollapsibleFilterHeader(
+      hasActiveFilters:
+          _searchCtrl.text.isNotEmpty ||
+          _selectedTag != null ||
+          _statusFilter != null ||
+          _onlyMissingPolygon ||
+          _onlyWithAddresses ||
+          _addressTagFilter != null,
+      header: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: 'Buscar código, bairro, região, endereço, etiqueta ou dirigente...',
+                      prefixIcon: const Icon(Icons.search, size: 18),
+                      suffixIcon: _searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear, size: 17),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() {});
+                              },
+                            )
+                          : null,
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.tonalIcon(
-                onPressed: () => _showSmartNewAddressDialog(ws),
-                icon: const Icon(Icons.add_location_alt_outlined, size: 18),
-                label: const Text('End.'),
-              ),
-              const SizedBox(width: 6),
-              FilledButton.icon(
-                onPressed: () => _showAddEditTerritoryDialog(ws),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Novo'),
-              ),
-            ],
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  onPressed: () => _showSmartNewAddressDialog(ws),
+                  icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+                  label: const Text('End.'),
+                ),
+                const SizedBox(width: 6),
+                FilledButton.icon(
+                  onPressed: () => _showAddEditTerritoryDialog(ws),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('Novo'),
+                ),
+              ],
+            ),
           ),
-        ),
-        // Filtros por Tags/Regiões + Gerenciador de Etiquetas + Exclusão ("Sem: ...")
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-          child: Row(
-            children: [
-              ChoiceChip(
-                avatar: const Icon(Icons.public, size: 15),
-                label: Text('Todas Regiões (${allHealth.length})'),
-                selected: _selectedTag == null,
-                onSelected: (_) => setState(() => _selectedTag = null),
-              ),
-              const SizedBox(width: 6),
-              for (final tagObj in tagObjects) ...[
+          // Filtros por Tags/Regiões + Gerenciador de Etiquetas + Exclusão ("Sem: ...")
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+            child: Row(
+              children: [
                 ChoiceChip(
-                  avatar: Container(
-                    width: 10,
-                    height: 10,
-                    decoration: BoxDecoration(
-                      color: Color(tagObj.resolvedColorInt),
-                      shape: BoxShape.circle,
+                  avatar: const Icon(Icons.public, size: 15),
+                  label: Text('Todas Regiões (${allHealth.length})'),
+                  selected: _selectedTag == null,
+                  onSelected: (_) => setState(() => _selectedTag = null),
+                ),
+                const SizedBox(width: 6),
+                for (final tagObj in tagObjects) ...[
+                  ChoiceChip(
+                    avatar: Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: Color(tagObj.resolvedColorInt),
+                        shape: BoxShape.circle,
+                      ),
                     ),
-                  ),
-                  label: Text(
-                    '${tagObj.displayName} (${allHealth.where((h) => h.territory.hasTag(tagObj.displayName)).length})',
-                  ),
-                  selected:
-                      _selectedTag?.toLowerCase() ==
-                      tagObj.displayName.toLowerCase(),
-                  onSelected: (_) => setState(() {
-                    _selectedTag =
+                    label: Text(
+                      '${tagObj.displayName} (${allHealth.where((h) => h.territory.hasTag(tagObj.displayName)).length})',
+                    ),
+                    selected:
                         _selectedTag?.toLowerCase() ==
-                            tagObj.displayName.toLowerCase()
-                        ? null
-                        : tagObj.displayName;
-                  }),
-                ),
-                const SizedBox(width: 6),
-              ],
-              if (tagObjects.isNotEmpty) ...[
-                ActionChip(
-                  avatar: Icon(
-                    Icons.filter_alt_off_outlined,
-                    size: 15,
-                    color: _excludedTags.isNotEmpty ? Colors.deepOrange : null,
+                        tagObj.displayName.toLowerCase(),
+                    onSelected: (_) => setState(() {
+                      _selectedTag =
+                          _selectedTag?.toLowerCase() ==
+                              tagObj.displayName.toLowerCase()
+                          ? null
+                          : tagObj.displayName;
+                    }),
                   ),
-                  label: Text(
-                    _excludedTags.isEmpty
-                        ? 'Ocultar etiquetas'
-                        : 'Ocultando (${_excludedTags.length})',
-                  ),
-                  onPressed: () => _showExcludeTagsPicker(tagObjects),
-                ),
-                const SizedBox(width: 6),
-              ],
-              for (final ex in _excludedTags) ...[
-                InputChip(
-                  label: Text('Sem: $ex'),
-                  onDeleted: () => setState(() => _excludedTags.remove(ex)),
-                ),
-                const SizedBox(width: 6),
-              ],
-              ActionChip(
-                avatar: const Icon(Icons.label_outline, size: 15),
-                label: const Text('Etiquetas'),
-                onPressed: () => _showTagManagerDialog(ws),
-              ),
-              const SizedBox(width: 6),
-              ActionChip(
-                avatar: const Icon(Icons.location_city_outlined, size: 15),
-                label: Text(
-                  'Censo Cidade: ${cityCensus.cityTotalAddresses} (+${cityCensus.cityNewCurrentMonthCount}/mês)',
-                ),
-                onPressed: () => _showCityCensusProgressDialog(ws, cityCensus),
-              ),
-            ],
-          ),
-        ),
-        // Filtros por Status S-13, Geometria & Etiquetas de Endereço
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-          child: Row(
-            children: [
-              ChoiceChip(
-                label: Text('Situação: Todas (${filtered.length})'),
-                selected:
-                    _statusFilter == null &&
-                    !_onlyMissingPolygon &&
-                    !_onlyWithAddresses &&
-                    _addressTagFilter == null,
-                onSelected: (_) => setState(() {
-                  _statusFilter = null;
-                  _onlyMissingPolygon = false;
-                  _onlyWithAddresses = false;
-                  _addressTagFilter = null;
-                }),
-              ),
-              const SizedBox(width: 6),
-              for (final st in [
-                HourglassTerritoryHealthStatus.assigned,
-                HourglassTerritoryHealthStatus.overdueOver180d,
-                HourglassTerritoryHealthStatus.neverWorked,
-                HourglassTerritoryHealthStatus.due90To180d,
-                HourglassTerritoryHealthStatus.recentUnder90d,
-              ]) ...[
-                ChoiceChip(
-                  label: Text(st.label.split('(').first.trim()),
-                  selected: _statusFilter == st,
-                  onSelected: (_) => setState(
-                    () => _statusFilter = _statusFilter == st ? null : st,
-                  ),
-                ),
-                const SizedBox(width: 6),
-              ],
-              FilterChip(
-                label: const Text('Sem polígono'),
-                selected: _onlyMissingPolygon,
-                onSelected: (v) => setState(() => _onlyMissingPolygon = v),
-              ),
-              const SizedBox(width: 6),
-              FilterChip(
-                label: const Text('Com endereços'),
-                selected: _onlyWithAddresses,
-                onSelected: (v) => setState(() => _onlyWithAddresses = v),
-              ),
-              for (final addrTag in addressTagOptions) ...[
-                const SizedBox(width: 6),
-                ChoiceChip(
-                  avatar: const Icon(Icons.home_outlined, size: 14),
-                  label: Text('End: $addrTag'),
-                  selected:
-                      _addressTagFilter?.toLowerCase() == addrTag.toLowerCase(),
-                  onSelected: (sel) =>
-                      setState(() => _addressTagFilter = sel ? addrTag : null),
-                ),
-              ],
-              for (final recTag in recordTagObjects) ...[
-                const SizedBox(width: 6),
-                ChoiceChip(
-                  avatar: Container(
-                    width: 9,
-                    height: 9,
-                    decoration: BoxDecoration(
-                      color: Color(recTag.resolvedColorInt),
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  label: Text('S-13: ${recTag.displayName}'),
-                  selected:
-                      _selectedRecordTag?.toLowerCase() ==
-                      recTag.displayName.toLowerCase(),
-                  onSelected: (sel) => setState(() {
-                    _selectedRecordTag = sel ? recTag.displayName : null;
-                    if (!sel) _recordTagPendingOnly = false;
-                  }),
-                ),
-              ],
-              if (_selectedRecordTag != null) ...[
-                const SizedBox(width: 6),
-                FilterChip(
-                  avatar: Icon(
-                    _recordTagPendingOnly
-                        ? Icons.pending_actions
-                        : Icons.check_circle_outline,
-                    size: 15,
-                  ),
-                  label: Text(
-                    _recordTagPendingOnly
-                        ? 'Faltam ($_selectedRecordTag)'
-                        : 'Feitos ($_selectedRecordTag)',
-                  ),
-                  selected: _recordTagPendingOnly,
-                  onSelected: (v) => setState(() => _recordTagPendingOnly = v),
-                ),
-              ],
-            ],
-          ),
-        ),
-        // Barra de Ordenação S-13 (Prioridade, Código, Localidade, Data, Dirigente...) + Sub-visões + PDFs
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'cards', label: Text('Cartões')),
-                    ButtonSegment(
-                      value: 's13',
-                      label: Text('Folha S-13 & Fechamento'),
-                    ),
-                    ButtonSegment(value: 'map', label: Text('Mapa Geral')),
-                  ],
-                  selected: {_subView},
-                  onSelectionChanged: (s) => setState(() => _subView = s.first),
-                ),
-              ),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Theme.of(context).dividerColor),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: DropdownButton<HourglassS13SortField>(
-                      value: _sortBy,
-                      isDense: true,
-                      underline: const SizedBox.shrink(),
-                      items: [
-                        for (final f in HourglassS13SortField.values)
-                          DropdownMenuItem(
-                            value: f,
-                            child: Text(
-                              'Ordem: ${f.label}',
-                              style: const TextStyle(fontSize: 12.5),
-                            ),
-                          ),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) {
-                          setState(() => _sortBy = v);
-                        }
-                      },
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Theme.of(context).dividerColor),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: DropdownButton<int?>(
-                      value: _resolveS13ServiceYear(ws),
-                      isDense: true,
-                      underline: const SizedBox.shrink(),
-                      items: [
-                        for (final sy in ws.territoryServiceYearsAvailable)
-                          DropdownMenuItem<int?>(
-                            value: sy,
-                            child: Text(
-                              'S-13: AS $sy',
-                              style: const TextStyle(fontSize: 12.5),
-                            ),
-                          ),
-                        const DropdownMenuItem<int?>(
-                          value: null,
-                          child: Text(
-                            'S-13: Todos',
-                            style: TextStyle(fontSize: 12.5),
-                          ),
-                        ),
-                      ],
-                      onChanged: (v) => setState(() {
-                        if (v == null) {
-                          _s13AllYears = true;
-                        } else {
-                          _s13AllYears = false;
-                          _s13ServiceYear = v;
-                        }
-                      }),
-                    ),
-                  ),
+                  const SizedBox(width: 6),
+                ],
+                if (tagObjects.isNotEmpty) ...[
                   ActionChip(
                     avatar: Icon(
-                      _sortAscending
-                          ? Icons.arrow_upward
-                          : Icons.arrow_downward,
+                      Icons.filter_alt_off_outlined,
                       size: 15,
+                      color: _excludedTags.isNotEmpty
+                          ? Colors.deepOrange
+                          : null,
                     ),
-                    label: Text(_sortAscending ? 'ASC' : 'DESC'),
-                    onPressed: () =>
-                        setState(() => _sortAscending = !_sortAscending),
+                    label: Text(
+                      _excludedTags.isEmpty
+                          ? 'Ocultar etiquetas'
+                          : 'Ocultando (${_excludedTags.length})',
+                    ),
+                    onPressed: () => _showExcludeTagsPicker(tagObjects),
                   ),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.assignment_outlined, size: 16),
-                    label: const Text('PDF S-13'),
-                    onPressed: _busyPdf ? null : () => _exportS13Pdf(ws),
+                  const SizedBox(width: 6),
+                ],
+                for (final ex in _excludedTags) ...[
+                  InputChip(
+                    label: Text('Sem: $ex'),
+                    onDeleted: () => setState(() => _excludedTags.remove(ex)),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Theme.of(context).dividerColor),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: DropdownButton<int?>(
-                      value: _mapDistanceMeters,
-                      isDense: true,
-                      underline: const SizedBox.shrink(),
-                      items: [
-                        const DropdownMenuItem<int?>(
-                          value: null,
-                          child: Text(
-                            'Zoom PDF: Auto',
-                            style: TextStyle(fontSize: 12.5),
-                          ),
-                        ),
-                        for (final m
-                            in HourglassMapProjection.scaleDistancePresets)
-                          DropdownMenuItem<int?>(
-                            value: m,
-                            child: Text(
-                              'Zoom PDF: $m m',
-                              style: const TextStyle(fontSize: 12.5),
-                            ),
-                          ),
-                      ],
-                      onChanged: (v) => setState(() => _mapDistanceMeters = v),
+                  const SizedBox(width: 6),
+                ],
+                ActionChip(
+                  avatar: const Icon(Icons.label_outline, size: 15),
+                  label: const Text('Etiquetas'),
+                  onPressed: () => _showTagManagerDialog(ws),
+                ),
+                const SizedBox(width: 6),
+                ActionChip(
+                  avatar: const Icon(Icons.location_city_outlined, size: 15),
+                  label: Text(
+                    'Censo Cidade: ${cityCensus.cityTotalAddresses} (+${cityCensus.cityNewCurrentMonthCount}/mês)',
+                  ),
+                  onPressed: () =>
+                      _showCityCensusProgressDialog(ws, cityCensus),
+                ),
+              ],
+            ),
+          ),
+          // Filtros por Status S-13, Geometria & Etiquetas de Endereço
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: Text('Situação: Todas (${filtered.length})'),
+                  selected:
+                      _statusFilter == null &&
+                      !_onlyMissingPolygon &&
+                      !_onlyWithAddresses &&
+                      _addressTagFilter == null,
+                  onSelected: (_) => setState(() {
+                    _statusFilter = null;
+                    _onlyMissingPolygon = false;
+                    _onlyWithAddresses = false;
+                    _addressTagFilter = null;
+                  }),
+                ),
+                const SizedBox(width: 6),
+                for (final st in [
+                  HourglassTerritoryHealthStatus.assigned,
+                  HourglassTerritoryHealthStatus.overdueOver180d,
+                  HourglassTerritoryHealthStatus.neverWorked,
+                  HourglassTerritoryHealthStatus.due90To180d,
+                  HourglassTerritoryHealthStatus.recentUnder90d,
+                ]) ...[
+                  ChoiceChip(
+                    label: Text(st.label.split('(').first.trim()),
+                    selected: _statusFilter == st,
+                    onSelected: (_) => setState(
+                      () => _statusFilter = _statusFilter == st ? null : st,
                     ),
                   ),
-                  FilledButton.tonalIcon(
-                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                    label: const Text('PDF Mapas'),
-                    onPressed: _busyPdf
-                        ? null
-                        : () => _exportMapsBookletPdf(
-                            ws,
-                            filtered.map((h) => h.territory).toList(),
-                          ),
+                  const SizedBox(width: 6),
+                ],
+                FilterChip(
+                  label: const Text('Sem polígono'),
+                  selected: _onlyMissingPolygon,
+                  onSelected: (v) => setState(() => _onlyMissingPolygon = v),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  label: const Text('Com endereços'),
+                  selected: _onlyWithAddresses,
+                  onSelected: (v) => setState(() => _onlyWithAddresses = v),
+                ),
+                for (final addrTag in addressTagOptions) ...[
+                  const SizedBox(width: 6),
+                  ChoiceChip(
+                    avatar: const Icon(Icons.home_outlined, size: 14),
+                    label: Text('End: $addrTag'),
+                    selected:
+                        _addressTagFilter?.toLowerCase() ==
+                        addrTag.toLowerCase(),
+                    onSelected: (sel) => setState(
+                      () => _addressTagFilter = sel ? addrTag : null,
+                    ),
                   ),
                 ],
-              ),
-            ],
+                for (final recTag in recordTagObjects) ...[
+                  const SizedBox(width: 6),
+                  ChoiceChip(
+                    avatar: Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        color: Color(recTag.resolvedColorInt),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    label: Text('S-13: ${recTag.displayName}'),
+                    selected:
+                        _selectedRecordTag?.toLowerCase() ==
+                        recTag.displayName.toLowerCase(),
+                    onSelected: (sel) => setState(() {
+                      _selectedRecordTag = sel ? recTag.displayName : null;
+                      if (!sel) _recordTagPendingOnly = false;
+                    }),
+                  ),
+                ],
+                if (_selectedRecordTag != null) ...[
+                  const SizedBox(width: 6),
+                  FilterChip(
+                    avatar: Icon(
+                      _recordTagPendingOnly
+                          ? Icons.pending_actions
+                          : Icons.check_circle_outline,
+                      size: 15,
+                    ),
+                    label: Text(
+                      _recordTagPendingOnly
+                          ? 'Faltam ($_selectedRecordTag)'
+                          : 'Feitos ($_selectedRecordTag)',
+                    ),
+                    selected: _recordTagPendingOnly,
+                    onSelected: (v) =>
+                        setState(() => _recordTagPendingOnly = v),
+                  ),
+                ],
+              ],
+            ),
           ),
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: switch (_subView) {
-            's13' => _buildS13AndClosingView(ws, filtered),
-            'map' => _buildUnifiedOverviewMap(ws, filtered, addrsByTid),
-            _ => _buildCardsView(ws, filtered, suggestions),
-          },
-        ),
-      ],
+          // Barra de Ordenação S-13 (Prioridade, Código, Localidade, Data, Dirigente...) + Sub-visões + PDFs
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'cards', label: Text('Cartões')),
+                      ButtonSegment(
+                        value: 's13',
+                        label: Text('Folha S-13 & Fechamento'),
+                      ),
+                      ButtonSegment(value: 'map', label: Text('Mapa Geral')),
+                    ],
+                    selected: {_subView},
+                    onSelectionChanged: (s) =>
+                        setState(() => _subView = s.first),
+                  ),
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: Theme.of(context).dividerColor,
+                        ),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: DropdownButton<HourglassS13SortField>(
+                        value: _sortBy,
+                        isDense: true,
+                        underline: const SizedBox.shrink(),
+                        items: [
+                          for (final f in HourglassS13SortField.values)
+                            DropdownMenuItem(
+                              value: f,
+                              child: Text(
+                                'Ordem: ${f.label}',
+                                style: const TextStyle(fontSize: 12.5),
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            setState(() => _sortBy = v);
+                          }
+                        },
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: Theme.of(context).dividerColor,
+                        ),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: DropdownButton<int?>(
+                        value: _resolveS13ServiceYear(ws),
+                        isDense: true,
+                        underline: const SizedBox.shrink(),
+                        items: [
+                          for (final sy in ws.territoryServiceYearsAvailable)
+                            DropdownMenuItem<int?>(
+                              value: sy,
+                              child: Text(
+                                'S-13: AS $sy',
+                                style: const TextStyle(fontSize: 12.5),
+                              ),
+                            ),
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text(
+                              'S-13: Todos',
+                              style: TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                        ],
+                        onChanged: (v) => setState(() {
+                          if (v == null) {
+                            _s13AllYears = true;
+                          } else {
+                            _s13AllYears = false;
+                            _s13ServiceYear = v;
+                          }
+                        }),
+                      ),
+                    ),
+                    ActionChip(
+                      avatar: Icon(
+                        _sortAscending
+                            ? Icons.arrow_upward
+                            : Icons.arrow_downward,
+                        size: 15,
+                      ),
+                      label: Text(_sortAscending ? 'ASC' : 'DESC'),
+                      onPressed: () =>
+                          setState(() => _sortAscending = !_sortAscending),
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.assignment_outlined, size: 16),
+                      label: const Text('PDF S-13'),
+                      onPressed: _busyPdf ? null : () => _exportS13Pdf(ws),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: Theme.of(context).dividerColor,
+                        ),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: DropdownButton<int?>(
+                        value: _mapDistanceMeters,
+                        isDense: true,
+                        underline: const SizedBox.shrink(),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text(
+                              'Zoom PDF: Auto',
+                              style: TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                          for (final m
+                              in HourglassMapProjection.scaleDistancePresets)
+                            DropdownMenuItem<int?>(
+                              value: m,
+                              child: Text(
+                                'Zoom PDF: $m m',
+                                style: const TextStyle(fontSize: 12.5),
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) =>
+                            setState(() => _mapDistanceMeters = v),
+                      ),
+                    ),
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                      label: const Text('PDF Mapas'),
+                      onPressed: _busyPdf
+                          ? null
+                          : () => _exportMapsBookletPdf(
+                              ws,
+                              filtered.map((h) => h.territory).toList(),
+                            ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      child: switch (_subView) {
+        's13' => _buildS13AndClosingView(ws, filtered),
+        'map' => _buildUnifiedOverviewMap(ws, filtered, addrsByTid),
+        _ => _buildCardsView(ws, filtered, suggestions),
+      },
     );
   }
 
@@ -2694,6 +2717,64 @@ class _HourglassTerritoriesTabState
                                             ),
                                         ],
                                       ),
+                                      if (HourglassWorkspace.isCityTerritory(
+                                            h.territory,
+                                          ) &&
+                                          h.activeCheckout != null) ...[
+                                        () {
+                                          final tAddrs = ws.territoryAddresses
+                                              .where(
+                                                (a) =>
+                                                    a.territoryId ==
+                                                    h.territory.id,
+                                              )
+                                              .toList();
+                                          final nonDnc = tAddrs
+                                              .where((a) => !a.dnc)
+                                              .toList();
+                                          if (nonDnc.isEmpty) {
+                                            return const SizedBox.shrink();
+                                          }
+                                          final worked = nonDnc
+                                              .where(
+                                                (a) => a.isWorkedInCycle(
+                                                  h.activeCheckout!.id,
+                                                ),
+                                              )
+                                              .length;
+                                          final left = nonDnc.length - worked;
+                                          return Padding(
+                                            padding: const EdgeInsets.only(
+                                              top: 3,
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                const Icon(
+                                                  Icons.checklist_rounded,
+                                                  size: 14,
+                                                  color: Color(0xFF0D9488),
+                                                ),
+                                                const SizedBox(width: 4),
+                                                Flexible(
+                                                  child: Text(
+                                                    '$worked/${nonDnc.length} end. trabalhados ($left faltam)',
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      color: Color(0xFF0D9488),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                        }(),
+                                      ],
                                       Text(
                                         h.activeCheckout != null
                                             ? 'Em campo com ${h.currentHolderName ?? '-'} desde ${h.activeCheckout!.start}'
@@ -3459,7 +3540,6 @@ class _HourglassTerritoriesTabState
           )
         else
           HourglassSlippyMapWidget(
-            key: ValueKey('overview_${_selectedTag ?? 'all'}_${layers.length}'),
             layers: layers,
             initialLayerStyle: _overviewMapStyle,
             selectedDistanceMeters: _mapDistanceMeters,
@@ -3470,7 +3550,30 @@ class _HourglassTerritoriesTabState
                 setState(() => _selectedMapTerritoryId = t.id),
             onAddressTap: (addr) =>
                 setState(() => _selectedMapTerritoryId = addr.territoryId),
+            onAnnotationTap: (ann) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Referência: ${ann.label}'),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            },
           ),
+        Positioned(
+          top: 10,
+          right: 10,
+          child: FilledButton.icon(
+            key: const Key('btn_open_overview_fullscreen'),
+            icon: const Icon(Icons.open_in_full_rounded, size: 16),
+            label: const Text('Tela Cheia & Criar'),
+            onPressed: () => HourglassOverviewFullscreenScreen.open(
+              context,
+              initialTagFilter: _selectedTag,
+              initialLayerStyle: _overviewMapStyle,
+              onExportMapsPdf: (terrs) => _exportMapsBookletPdf(ws, terrs),
+            ),
+          ),
+        ),
         Positioned(
           top: 10,
           left: 10,

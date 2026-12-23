@@ -87,8 +87,8 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
   double _centerLat = GeolocationHelper.defaultLat;
   double _centerLng = GeolocationHelper.defaultLng;
   double _zoom = 16.5;
-  double _pinchAccum = 1.0;
-  DateTime? _lastPinchStepAt;
+  double _lastGestureScale = 1.0;
+  double _lastTrackpadScale = 1.0;
   bool _hasFittedInitial = false;
   Size _lastViewportSize = const Size(520, 360);
 
@@ -117,6 +117,34 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
     if (oldWidget.fitRevision != widget.fitRevision) {
       _fitToBounds(_lastViewportSize);
     }
+  }
+
+  void _applyFocalZoom({
+    required double zoomDelta,
+    required Offset focalLocal,
+    required Size viewport,
+  }) {
+    if (zoomDelta == 0 || !zoomDelta.isFinite) return;
+    final nextZoom = (_zoom + zoomDelta).clamp(3.0, 20.0);
+    if ((nextZoom - _zoom).abs() < 0.0005) return;
+
+    final oldCenterPx = HourglassMapProjection.lon2pixelX(_centerLng, _zoom);
+    final oldCenterPy = HourglassMapProjection.lat2pixelY(_centerLat, _zoom);
+    final focalPxOld = oldCenterPx + (focalLocal.dx - viewport.width / 2);
+    final focalPyOld = oldCenterPy + (focalLocal.dy - viewport.height / 2);
+    final focalLon = HourglassMapProjection.pixelX2lon(focalPxOld, _zoom);
+    final focalLat = HourglassMapProjection.pixelY2lat(focalPyOld, _zoom);
+
+    final focalPxNew = HourglassMapProjection.lon2pixelX(focalLon, nextZoom);
+    final focalPyNew = HourglassMapProjection.lat2pixelY(focalLat, nextZoom);
+    final newCenterPx = focalPxNew - (focalLocal.dx - viewport.width / 2);
+    final newCenterPy = focalPyNew - (focalLocal.dy - viewport.height / 2);
+
+    setState(() {
+      _zoom = nextZoom;
+      _centerLng = HourglassMapProjection.pixelX2lon(newCenterPx, nextZoom);
+      _centerLat = HourglassMapProjection.pixelY2lat(newCenterPy, nextZoom);
+    });
   }
 
   HourglassGeoBounds? _combinedBounds() {
@@ -349,45 +377,123 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
 
         return ClipRect(
           child: Listener(
+            onPointerPanZoomStart: (_) => _lastTrackpadScale = 1.0,
+            onPointerPanZoomUpdate: (event) {
+              if (!mounted) return;
+              if (event.scale != 1.0 && _lastTrackpadScale > 0) {
+                final ratio = event.scale / _lastTrackpadScale;
+                _lastTrackpadScale = event.scale;
+                if (ratio > 0 && ratio.isFinite) {
+                  final deltaZ = math.log(ratio) / math.ln2;
+                  _applyFocalZoom(
+                    zoomDelta: deltaZ.clamp(-0.6, 0.6),
+                    focalLocal: event.localPosition,
+                    viewport: Size(vw, vh),
+                  );
+                }
+              }
+              if (event.panDelta != Offset.zero) {
+                final nextCenterPx =
+                    HourglassMapProjection.lon2pixelX(_centerLng, _zoom) -
+                    event.panDelta.dx;
+                final nextCenterPy =
+                    HourglassMapProjection.lat2pixelY(_centerLat, _zoom) -
+                    event.panDelta.dy;
+                setState(() {
+                  _centerLng = HourglassMapProjection.pixelX2lon(
+                    nextCenterPx,
+                    _zoom,
+                  );
+                  _centerLat = HourglassMapProjection.pixelY2lat(
+                    nextCenterPy,
+                    _zoom,
+                  );
+                });
+              }
+            },
             onPointerSignal: (signal) {
               if (signal is PointerScrollEvent) {
                 GestureBinding.instance.pointerSignalResolver.register(signal, (
                   resolved,
                 ) {
                   if (!mounted || resolved is! PointerScrollEvent) return;
-                  if (resolved.scrollDelta.dy < -4) {
-                    _changeZoom(0.5);
-                  } else if (resolved.scrollDelta.dy > 4) {
-                    _changeZoom(-0.5);
+                  final dy = resolved.scrollDelta.dy;
+                  if (dy.abs() > 0.5) {
+                    _applyFocalZoom(
+                      zoomDelta: (-dy / 220.0).clamp(-0.65, 0.65),
+                      focalLocal: resolved.localPosition,
+                      viewport: Size(vw, vh),
+                    );
+                  }
+                });
+              } else if (signal is PointerScaleEvent) {
+                GestureBinding.instance.pointerSignalResolver.register(signal, (
+                  resolved,
+                ) {
+                  if (!mounted || resolved is! PointerScaleEvent) return;
+                  if (resolved.scale > 0 && resolved.scale.isFinite) {
+                    final deltaZ = math.log(resolved.scale) / math.ln2;
+                    _applyFocalZoom(
+                      zoomDelta: deltaZ.clamp(-0.65, 0.65),
+                      focalLocal: resolved.localPosition,
+                      viewport: Size(vw, vh),
+                    );
                   }
                 });
               }
             },
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onScaleStart: (_) => _pinchAccum = 1.0,
+              onScaleStart: (_) => _lastGestureScale = 1.0,
               onScaleUpdate: (details) {
-                if (details.pointerCount >= 2) {
-                  _pinchAccum = details.scale;
-                  final now = DateTime.now();
-                  if (_lastPinchStepAt == null ||
-                      now.difference(_lastPinchStepAt!).inMilliseconds >= 160) {
-                    if (_pinchAccum >= 1.18) {
-                      _lastPinchStepAt = now;
-                      _changeZoom(0.5);
-                    } else if (_pinchAccum <= 0.84) {
-                      _lastPinchStepAt = now;
-                      _changeZoom(-0.5);
-                    }
+                final panDelta = details.focalPointDelta;
+                if (details.pointerCount >= 2 &&
+                    details.scale > 0 &&
+                    _lastGestureScale > 0) {
+                  final ratio = details.scale / _lastGestureScale;
+                  _lastGestureScale = details.scale;
+                  final zoomDelta = (math.log(ratio) / math.ln2).clamp(
+                    -0.6,
+                    0.6,
+                  );
+                  final box = context.findRenderObject() as RenderBox?;
+                  final localFocal = box != null
+                      ? box.globalToLocal(details.focalPoint)
+                      : Offset(vw / 2, vh / 2);
+                  if (panDelta != Offset.zero) {
+                    final nextCenterPx =
+                        HourglassMapProjection.lon2pixelX(_centerLng, _zoom) -
+                        panDelta.dx;
+                    final nextCenterPy =
+                        HourglassMapProjection.lat2pixelY(_centerLat, _zoom) -
+                        panDelta.dy;
+                    _centerLng = HourglassMapProjection.pixelX2lon(
+                      nextCenterPx,
+                      _zoom,
+                    );
+                    _centerLat = HourglassMapProjection.pixelY2lat(
+                      nextCenterPy,
+                      _zoom,
+                    );
+                  }
+                  if (zoomDelta.abs() > 0.0005) {
+                    _applyFocalZoom(
+                      zoomDelta: zoomDelta,
+                      focalLocal: localFocal,
+                      viewport: Size(vw, vh),
+                    );
+                  } else if (panDelta != Offset.zero) {
+                    setState(() {});
                   }
                   return;
                 }
-                final d = details.focalPointDelta;
-                if (d == Offset.zero) return;
+                if (panDelta == Offset.zero) return;
                 final nextCenterPx =
-                    HourglassMapProjection.lon2pixelX(_centerLng, _zoom) - d.dx;
+                    HourglassMapProjection.lon2pixelX(_centerLng, _zoom) -
+                    panDelta.dx;
                 final nextCenterPy =
-                    HourglassMapProjection.lat2pixelY(_centerLat, _zoom) - d.dy;
+                    HourglassMapProjection.lat2pixelY(_centerLat, _zoom) -
+                    panDelta.dy;
                 setState(() {
                   _centerLng = HourglassMapProjection.pixelX2lon(
                     nextCenterPx,

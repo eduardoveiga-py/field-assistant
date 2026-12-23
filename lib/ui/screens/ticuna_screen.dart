@@ -13,6 +13,7 @@ import '../../ticuna/widgets/translation_workbench_tab.dart';
 import '../../ticuna/widgets/ministry_situational_phrases_sheet.dart';
 import '../providers.dart';
 import '../widgets/adaptive_ministry_sheet.dart';
+import '../widgets/collapsible_filter_header.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/screen_hero_accent_band.dart';
 import '../widgets/searchable_select.dart';
@@ -364,43 +365,44 @@ class _TicunaScreenState extends ConsumerState<TicunaScreen>
                 }
               },
             ),
-      body: Column(
-        children: [
-          ScreenHeroAccentBand.languages(),
-          // Barra de Pesquisa e Filtros (oculta na aba Traduções para maximizar área de edição)
-          if (_tabController.index != 2)
-            _buildSearchAndFilterHeader(
-              context,
-              allTags: allTags,
-              isDark: isDark,
+      body: CollapsibleFilterHeader(
+        hasActiveFilters: _searchController.text.isNotEmpty,
+        showToggleStrip: _tabController.index != 2,
+        header: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ScreenHeroAccentBand.languages(),
+            // Barra de Pesquisa e Filtros (oculta na aba Traduções para maximizar área de edição)
+            if (_tabController.index != 2)
+              _buildSearchAndFilterHeader(
+                context,
+                allTags: allTags,
+                isDark: isDark,
+                activeLang: activeLang,
+                activeDiacritics: activeDiacritics,
+              ),
+          ],
+        ),
+        child: TabBarView(
+          controller: _tabController,
+          children: [
+            // Aba 1: Dicionário
+            _buildDictionaryTab(filteredWords, isDark: isDark),
+
+            // Aba 2: Frases Úteis
+            _buildPhrasesTab(filteredPhrases, isDark: isDark),
+
+            // Aba 3: Traduções (Estúdio Interlinear estilo MEPS)
+            TranslationWorkbenchTab(
+              key: _translationTabKey,
               activeLang: activeLang,
               activeDiacritics: activeDiacritics,
+              words: langWords,
+              phrases: langPhrases,
+              externalSearchQuery: _searchController.text,
             ),
-
-          // Visualização de Conteúdo pelas Abas
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                // Aba 1: Dicionário
-                _buildDictionaryTab(filteredWords, isDark: isDark),
-
-                // Aba 2: Frases Úteis
-                _buildPhrasesTab(filteredPhrases, isDark: isDark),
-
-                // Aba 3: Traduções (Estúdio Interlinear estilo MEPS)
-                TranslationWorkbenchTab(
-                  key: _translationTabKey,
-                  activeLang: activeLang,
-                  activeDiacritics: activeDiacritics,
-                  words: langWords,
-                  phrases: langPhrases,
-                  externalSearchQuery: _searchController.text,
-                ),
-              ],
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

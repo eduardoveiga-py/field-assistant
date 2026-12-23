@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
+import '../../../core/web_page_flush.dart';
 import '../../../finance/finance_attachment_store.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../hourglass/hourglass_sc_visit_models.dart';
@@ -61,6 +62,8 @@ class _FieldScheduleWorkspaceState
 
   FieldScheduleManager get _manager => ref.read(fieldScheduleManagerProvider);
 
+  WebPageFlushUnregister? _unregisterWebFlush;
+
   @override
   void initState() {
     super.initState();
@@ -68,10 +71,21 @@ class _FieldScheduleWorkspaceState
       if (!mounted) return;
       setState(() => _customTemplates = tpls);
     });
+    _unregisterWebFlush = registerWebPageFlushCallback(_flushPendingSave);
+  }
+
+  void _flushPendingSave() {
+    if (_autoSaveTimer?.isActive == true && _editingSchedule != null) {
+      _autoSaveTimer?.cancel();
+      _autoSaveTimer = null;
+      unawaited(_manager.saveSchedule(_editingSchedule!));
+    }
   }
 
   @override
   void dispose() {
+    _unregisterWebFlush?.call();
+    _flushPendingSave();
     _customTemplatesSub?.cancel();
     _autoSaveTimer?.cancel();
     _titleCtrl.dispose();

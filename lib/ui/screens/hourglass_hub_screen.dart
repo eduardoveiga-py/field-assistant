@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
+import '../../hourglass/hourglass_export_service.dart';
 import '../../hourglass/hourglass_map_pdf_service.dart';
 import '../../hourglass/hourglass_models.dart';
 import '../../hourglass/hourglass_pdf_service.dart';
@@ -17,6 +18,7 @@ import '../providers.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 import 'hourglass/hourglass_attendance_tab.dart';
 import 'hourglass/hourglass_dashboard_tab.dart';
+import 'hourglass/hourglass_export_dialog.dart';
 import 'hourglass/hourglass_publications_tab.dart';
 import 'hourglass/hourglass_publishers_tab.dart';
 import 'hourglass/hourglass_report_attendance_dialogs.dart';
@@ -317,6 +319,79 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
     );
   }
 
+  Future<void> _openHourglassExportDialog(HourglassWorkspace ws) async {
+    final repo = ref.read(hourglassRepositoryProvider);
+    final baseline = await repo.readHourglassSyncBaseline();
+    if (!mounted) return;
+    await HourglassExportDialog.show(
+      context,
+      workspace: ws,
+      baseline: baseline,
+      onDownloadCleanJson: () => _exportCleanHourglassJson(ws),
+      onDownloadFullFaBackup: () => _exportJson(ws),
+      onDownloadChecklistTxt: (text) async {
+        final now = DateTime.now();
+        final name =
+            'atualizar_hourglass_${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}.txt';
+        await BinaryFileSaver.saveBytes(
+          fileName: name,
+          bytes: utf8.encode(text),
+          mimeType: 'text/plain; charset=utf-8',
+          dialogTitle: 'Salvar resumo para atualizar o Hourglass',
+        );
+      },
+      onMarkSynced: () async {
+        await repo.saveHourglassSyncBaseline(ws);
+        await repo.markExportedNow();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Marco de sincronização com o Hourglass atualizado!',
+              ),
+            ),
+          );
+        }
+      },
+    );
+  }
+
+  Future<void> _exportCleanHourglassJson(HourglassWorkspace ws) async {
+    setState(() => _busy = true);
+    try {
+      final jsonStr = HourglassExportService.exportCleanHourglassJson(ws);
+      final bytes = utf8.encode(jsonStr);
+      final now = DateTime.now();
+      final slug = ws.congregation.name
+          .trim()
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+          .toLowerCase();
+      final name =
+          '${slug.isEmpty ? 'congregacao' : slug}_para_hourglass_${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}.json';
+      await BinaryFileSaver.saveBytes(
+        fileName: name,
+        bytes: bytes,
+        mimeType: 'application/json',
+        dialogTitle: 'Exportar JSON Limpo para o Hourglass',
+      );
+      await ref.read(hourglassRepositoryProvider).markExportedNow();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'JSON limpo "$name" exportado (assistência apenas totais, sem Nativos/Zoom/WhatsApp).',
+            ),
+          ),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.warning('Falha ao exportar JSON limpo do Hourglass', e, st);
+      _showError('Falha ao exportar JSON para o Hourglass: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _exportJson(HourglassWorkspace ws) async {
     setState(() => _busy = true);
     try {
@@ -569,16 +644,19 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
           ),
           if (!ws.isEmpty) ...[
             IconButton(
-              tooltip: 'Exportar JSON Compatível Hourglass',
-              icon: const Icon(Icons.file_download_outlined),
-              onPressed: _busy ? null : () => _exportJson(ws),
+              key: const Key('btn_open_hg_export_dialog'),
+              tooltip: 'Exportar para o Hourglass (Totais + Resumo)',
+              icon: const Icon(Icons.sync_alt_rounded),
+              onPressed: _busy ? null : () => _openHourglassExportDialog(ws),
             ),
             PopupMenuButton<String>(
-              tooltip: 'Gerar Relatórios em PDF',
+              tooltip: 'Gerar Relatórios em PDF e Backup',
               icon: const Icon(Icons.picture_as_pdf_outlined),
               enabled: !_busy,
               onSelected: (value) {
                 switch (value) {
+                  case 'backup_fa_json':
+                    _exportJson(ws);
                   case 'sc_custom':
                     _pickAndExportCircuitOverseerPdf(ws);
                   case 'sc_6':
@@ -596,6 +674,11 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                 }
               },
               itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'backup_fa_json',
+                  child: Text('Backup Completo FA (JSON)'),
+                ),
+                PopupMenuDivider(),
                 PopupMenuItem(
                   value: 'sc_custom',
                   child: ListTile(
@@ -845,9 +928,17 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                   spacing: 10,
                   runSpacing: 10,
                   children: [
+                    FilledButton.icon(
+                      key: const Key('btn_bridge_export_to_hg'),
+                      icon: const Icon(Icons.sync_alt_rounded),
+                      label: const Text('Exportar p/ Hourglass (Resumo)'),
+                      onPressed: _busy
+                          ? null
+                          : () => _openHourglassExportDialog(ws),
+                    ),
                     FilledButton.tonalIcon(
                       icon: const Icon(Icons.download),
-                      label: const Text('Exportar JSON Hourglass'),
+                      label: const Text('Backup Completo FA (JSON)'),
                       onPressed: _busy ? null : () => _exportJson(ws),
                     ),
                     OutlinedButton.icon(

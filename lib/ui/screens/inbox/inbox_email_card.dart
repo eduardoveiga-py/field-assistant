@@ -729,6 +729,410 @@ extension _InboxEmailCard on _InboxScreenState {
     }
   }
 
+  /// Exibe menu completo de ações para qualquer anexo de e-mail:
+  /// abrir, salvar em Documentos, transformar em Tarefa/Ação, criar Nota,
+  /// enviar para Pesquisa ou baixar arquivo.
+  Future<void> _showEmailAttachmentActionsSheet(
+    BuildContext hostContext,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+    List<EmailAccount>? accounts,
+  }) async {
+    final name = att['name']?.toString().trim().isNotEmpty == true
+        ? att['name'].toString().trim()
+        : 'anexo_${index + 1}';
+    final isPdf = name.toLowerCase().endsWith('.pdf');
+    final sizeVal = att['size'];
+    final sizeNum = sizeVal is num ? sizeVal : null;
+    final sizeLabel = sizeNum != null && sizeNum > 0
+        ? '${(sizeNum / 1024).toStringAsFixed(1)} KB'
+        : null;
+
+    await showModalBottomSheet<void>(
+      context: hostContext,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                isPdf
+                    ? Icons.picture_as_pdf_rounded
+                    : Icons.attach_file_rounded,
+                color: isPdf ? Colors.redAccent : AppTheme.primaryBlue,
+              ),
+              title: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(
+                ['De: ${msg.from}', ?sizeLabel].join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              key: const Key('att_action_open'),
+              leading: const Icon(Icons.visibility_outlined),
+              title: const Text('Abrir / Visualizar'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                final accs =
+                    accounts ??
+                    await EmailAccountsManager.loadAccounts(
+                      ref.read(repositoryProvider).db,
+                    );
+                if (!hostContext.mounted) return;
+                await _openAttachment(
+                  hostContext,
+                  msg,
+                  att,
+                  accs,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
+              key: const Key('att_action_save_docs'),
+              leading: const Icon(Icons.folder_copy_outlined),
+              title: const Text('Salvar nos Documentos (Base / Drive)'),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                _archiveAttachmentToKnowledgeAndDrive(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
+              key: const Key('att_action_to_task'),
+              leading: const Icon(Icons.task_alt_rounded),
+              title: const Text('Transformar em Ação / Tarefa'),
+              subtitle: const Text(
+                'Cria uma tarefa vinculada a este e-mail e ao anexo',
+                style: TextStyle(fontSize: 12),
+              ),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                await _convertAttachmentToTask(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
+              key: const Key('att_action_to_note'),
+              leading: const Icon(Icons.note_add_outlined),
+              title: const Text('Salvar como Nota de Conhecimento'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                await _convertAttachmentToNote(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
+              key: const Key('att_action_to_research'),
+              leading: const Icon(Icons.auto_stories_outlined),
+              title: const Text('Enviar para Pesquisa'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                await _convertAttachmentToResearch(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
+              key: const Key('att_action_download'),
+              leading: const Icon(Icons.download_rounded),
+              title: const Text('Baixar / Salvar Arquivo'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                await _downloadEmailAttachment(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _convertAttachmentToTask(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+  }) async {
+    final name = att['name']?.toString().trim().isNotEmpty == true
+        ? att['name'].toString().trim()
+        : 'Anexo';
+    final titleCtrl = TextEditingController(text: 'Revisar: $name');
+    final descCtrl = TextEditingController(
+      text: 'Anexo do e-mail "${msg.subject}" (de ${msg.from}).',
+    );
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Transformar Anexo em Ação'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: titleCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Título da Tarefa / Ação',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: descCtrl,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Descrição',
+                isDense: true,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dCtx, true),
+            child: const Text('Criar Tarefa'),
+          ),
+        ],
+      ),
+    );
+    final title = titleCtrl.text.trim();
+    final desc = descCtrl.text.trim();
+    titleCtrl.dispose();
+    descCtrl.dispose();
+    if (confirmed != true || title.isEmpty) return;
+
+    try {
+      final safeAtt = JwEmailMessage.sanitizeAttachmentsForPersistence([att]);
+      await ref
+          .read(taskManagerProvider)
+          .createTask(
+            title: title,
+            description: desc,
+            priority: 'normal',
+            category: 'ministry',
+            originInboxId: _resolveEmailEntryId(msg),
+            tags: {...msg.tags, 'anexo'}.toList(),
+            attachments: safeAtt,
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Tarefa "$title" criada com o anexo!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.error('Erro ao converter anexo em tarefa: $e', st);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao criar tarefa: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _convertAttachmentToNote(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+  }) async {
+    final name = att['name']?.toString().trim().isNotEmpty == true
+        ? att['name'].toString().trim()
+        : 'Anexo';
+    try {
+      final db = ref.read(repositoryProvider).db;
+      final accounts = await EmailAccountsManager.loadAccounts(db);
+      final resolved = await _resolveAndCacheAttachmentBytes(
+        msg,
+        att,
+        accounts,
+        index: index,
+      );
+      var extracted = '';
+      if (name.toLowerCase().endsWith('.pdf') &&
+          resolved.bytes != null &&
+          resolved.bytes!.isNotEmpty) {
+        extracted = PdfTextExtractor.extractText(resolved.bytes!);
+      }
+      final body = StringBuffer()
+        ..writeln('Origem: E-mail "${msg.subject}" — de ${msg.from}')
+        ..writeln('Arquivo: $name');
+      if (extracted.trim().isNotEmpty) {
+        body
+          ..writeln()
+          ..writeln(extracted.trim());
+      }
+      await ref
+          .read(knowledgeManagerProvider)
+          .createNote(
+            title: name,
+            content: body.toString().trim(),
+            category: 'general',
+            tags: {...msg.tags, 'anexo_email'}.toList(),
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Nota criada a partir de "$name"!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.error('Erro ao criar nota do anexo: $e', st);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao criar nota: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _convertAttachmentToResearch(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+  }) async {
+    final name = att['name']?.toString().trim().isNotEmpty == true
+        ? att['name'].toString().trim()
+        : 'Anexo';
+    try {
+      final db = ref.read(repositoryProvider).db;
+      final accounts = await EmailAccountsManager.loadAccounts(db);
+      final resolved = await _resolveAndCacheAttachmentBytes(
+        msg,
+        att,
+        accounts,
+        index: index,
+      );
+      var extracted = '';
+      if (name.toLowerCase().endsWith('.pdf') &&
+          resolved.bytes != null &&
+          resolved.bytes!.isNotEmpty) {
+        extracted = PdfTextExtractor.extractText(resolved.bytes!);
+      }
+      await ref
+          .read(researchManagerProvider)
+          .addArticle(
+            title: name,
+            summary: 'Anexo do e-mail "${msg.subject}" (de ${msg.from})',
+            content: extracted.trim().isNotEmpty
+                ? extracted.trim()
+                : 'Anexo salvo a partir do e-mail "${msg.subject}".',
+            tags: {...msg.tags, 'anexo_email'}.toList(),
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('"$name" enviado para Pesquisa!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.error('Erro ao enviar anexo para Pesquisa: $e', st);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao enviar para Pesquisa: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _downloadEmailAttachment(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+  }) async {
+    try {
+      final db = ref.read(repositoryProvider).db;
+      final accounts = await EmailAccountsManager.loadAccounts(db);
+      final resolved = await _resolveAndCacheAttachmentBytes(
+        msg,
+        att,
+        accounts,
+        index: index,
+      );
+      var bytes = resolved.bytes;
+      if ((bytes == null || bytes.isEmpty) &&
+          resolved.filePath != null &&
+          resolved.filePath!.isNotEmpty) {
+        bytes = await readMediaBytes(resolved.filePath!);
+      }
+      if (bytes == null || bytes.isEmpty) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Não foi possível obter os dados deste anexo.'),
+            ),
+          );
+        }
+        return;
+      }
+      final name = att['name']?.toString().trim().isNotEmpty == true
+          ? att['name'].toString().trim()
+          : 'anexo_${index + 1}';
+      await BinaryFileSaver.saveBytes(
+        fileName: name,
+        bytes: bytes,
+        mimeType:
+            att['mimeType']?.toString() ??
+            att['contentType']?.toString() ??
+            'application/octet-stream',
+        dialogTitle: 'Salvar anexo',
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Anexo "$name" salvo!')));
+      }
+    } catch (e, st) {
+      AppLogger.error('Erro ao baixar anexo: $e', st);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao salvar anexo: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _archiveAttachmentToKnowledgeAndDrive(
     BuildContext context,
     JwEmailMessage msg,

@@ -471,9 +471,11 @@ class FinancePdfService {
                             children: [
                               _cell(
                                 sans,
-                                acc.institution.isNotEmpty
-                                    ? '${acc.name} (${acc.institution})'
-                                    : acc.name,
+                                acc.type == FinanceAccountType.wallet
+                                    ? '${acc.name} (Dinheiro em mãos)'
+                                    : (acc.institution.isNotEmpty
+                                          ? '${acc.name} (${acc.institution})'
+                                          : acc.name),
                                 bold: true,
                               ),
                               _cell(

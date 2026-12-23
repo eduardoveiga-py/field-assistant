@@ -377,7 +377,7 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                             ),
                             IconButton(
                               key: ValueKey('btn_archive_attachment_$idx'),
-                              tooltip: 'Salvar na Base / Google Drive Cifrado',
+                              tooltip: 'Salvar nos Documentos / Google Drive Cifrado',
                               icon: const Icon(
                                 Icons.cloud_upload_outlined,
                                 size: 18,
@@ -389,6 +389,22 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                                     att,
                                     index: idx,
                                   ),
+                            ),
+                            IconButton(
+                              key: ValueKey('btn_attachment_actions_$idx'),
+                              tooltip:
+                                  'Mais ações (Tarefa, Nota, Pesquisa, Baixar)',
+                              icon: const Icon(
+                                Icons.more_vert_rounded,
+                                size: 18,
+                              ),
+                              onPressed: () => _showEmailAttachmentActionsSheet(
+                                context,
+                                msg,
+                                att,
+                                index: idx,
+                                accounts: accounts,
+                              ),
                             ),
                           ],
                         );
@@ -817,8 +833,7 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   IconButton(
-                                    tooltip:
-                                        'Salvar na Base / Google Drive Cifrado',
+                                    tooltip: 'Salvar nos Documentos / Google Drive Cifrado',
                                     icon: const Icon(
                                       Icons.cloud_upload_outlined,
                                     ),
@@ -828,6 +843,18 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                                           msg,
                                           att,
                                           index: idx,
+                                        ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Mais ações (Tarefa, Nota, Pesquisa, Baixar)',
+                                    icon: const Icon(Icons.more_vert_rounded),
+                                    onPressed: () =>
+                                        _showEmailAttachmentActionsSheet(
+                                          ctx,
+                                          msg,
+                                          att,
+                                          index: idx,
+                                          accounts: accounts,
                                         ),
                                   ),
                                   IconButton(

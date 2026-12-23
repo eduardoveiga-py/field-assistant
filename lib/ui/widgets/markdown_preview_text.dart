@@ -322,47 +322,37 @@ class _MarkdownPreviewTextState extends State<MarkdownPreviewText> {
                     final sel = editableTextState.textEditingValue.selection;
                     final canHighlight =
                         canHighlightInline && sel.isValid && !sel.isCollapsed;
-                    final items = <ContextMenuButtonItem>[
-                      ...editableTextState.contextMenuButtonItems,
-                      if (canHighlight) ...[
-                        for (final c in HighlightTextHelper.colors)
-                          ContextMenuButtonItem(
-                            label: 'Marcar (${c.label})',
-                            onPressed: () {
-                              ContextMenuController.removeAny();
-                              _hlFloating.hide();
-                              _applySelectionHighlight(
-                                start,
-                                end,
-                                rawSlice,
-                                mapped,
-                                sel.start,
-                                sel.end,
-                                c.hex,
-                              );
-                            },
-                          ),
-                        ContextMenuButtonItem(
-                          label: 'Remover marcação',
-                          onPressed: () {
-                            ContextMenuController.removeAny();
-                            _hlFloating.hide();
-                            _applySelectionHighlight(
-                              start,
-                              end,
-                              rawSlice,
-                              mapped,
-                              sel.start,
-                              sel.end,
-                              null,
-                            );
-                          },
-                        ),
-                      ],
-                    ];
-                    return AdaptiveTextSelectionToolbar.buttonItems(
-                      anchors: editableTextState.contextMenuAnchors,
-                      buttonItems: items,
+                    if (canHighlight) {
+                      _hlFloating.hideDeferred();
+                    }
+                    final safeStart = sel.isValid
+                        ? sel.start.clamp(0, mapped.plainDisplayText.length)
+                        : 0;
+                    final safeEnd = sel.isValid
+                        ? sel.end.clamp(
+                            safeStart,
+                            mapped.plainDisplayText.length,
+                          )
+                        : 0;
+                    return JwHighlightFloatingController.buildUnifiedContextMenu(
+                      context: ctx,
+                      editableTextState: editableTextState,
+                      keyPrefix: 'inline',
+                      canHighlight: canHighlight,
+                      selectedText: mapped.plainDisplayText.substring(
+                        safeStart,
+                        safeEnd,
+                      ),
+                      onActionInvoked: _hlFloating.hide,
+                      onPickColor: (hex) => _applySelectionHighlight(
+                        start,
+                        end,
+                        rawSlice,
+                        mapped,
+                        sel.start,
+                        sel.end,
+                        hex,
+                      ),
                     );
                   },
                 ),
@@ -537,47 +527,34 @@ class _MarkdownPreviewTextState extends State<MarkdownPreviewText> {
             final sel = editableTextState.textEditingValue.selection;
             final canHighlight =
                 canHighlightInline && sel.isValid && !sel.isCollapsed;
-            final items = <ContextMenuButtonItem>[
-              ...editableTextState.contextMenuButtonItems,
-              if (canHighlight) ...[
-                for (final c in HighlightTextHelper.colors)
-                  ContextMenuButtonItem(
-                    label: 'Marcar (${c.label})',
-                    onPressed: () {
-                      ContextMenuController.removeAny();
-                      _hlFloating.hide();
-                      _applySelectionHighlight(
-                        0,
-                        _liveText.length,
-                        _liveText,
-                        mapped,
-                        sel.start,
-                        sel.end,
-                        c.hex,
-                      );
-                    },
-                  ),
-                ContextMenuButtonItem(
-                  label: 'Remover marcação',
-                  onPressed: () {
-                    ContextMenuController.removeAny();
-                    _hlFloating.hide();
-                    _applySelectionHighlight(
-                      0,
-                      _liveText.length,
-                      _liveText,
-                      mapped,
-                      sel.start,
-                      sel.end,
-                      null,
-                    );
-                  },
-                ),
-              ],
-            ];
-            return AdaptiveTextSelectionToolbar.buttonItems(
-              anchors: editableTextState.contextMenuAnchors,
-              buttonItems: items,
+            if (canHighlight) {
+              _hlFloating.hideDeferred();
+            }
+            final safeStart = sel.isValid
+                ? sel.start.clamp(0, mapped.plainDisplayText.length)
+                : 0;
+            final safeEnd = sel.isValid
+                ? sel.end.clamp(safeStart, mapped.plainDisplayText.length)
+                : 0;
+            return JwHighlightFloatingController.buildUnifiedContextMenu(
+              context: ctx,
+              editableTextState: editableTextState,
+              keyPrefix: 'inline',
+              canHighlight: canHighlight,
+              selectedText: mapped.plainDisplayText.substring(
+                safeStart,
+                safeEnd,
+              ),
+              onActionInvoked: _hlFloating.hide,
+              onPickColor: (hex) => _applySelectionHighlight(
+                0,
+                _liveText.length,
+                _liveText,
+                mapped,
+                sel.start,
+                sel.end,
+                hex,
+              ),
             );
           },
         ),

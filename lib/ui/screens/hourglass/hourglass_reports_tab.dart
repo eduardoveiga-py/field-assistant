@@ -6,6 +6,7 @@ import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../providers.dart';
+import '../../widgets/collapsible_filter_header.dart';
 import 'hourglass_publisher_dossier_dialog.dart';
 import 'hourglass_report_attendance_dialogs.dart';
 
@@ -309,198 +310,196 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
           pub.extraTags.any((t) => t.toLowerCase().contains(q));
     }).toList();
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: Row(
-            children: [
-              DropdownButton<String>(
-                value: activeMonth,
-                items: [
-                  for (final mk in months)
-                    DropdownMenuItem(value: mk, child: Text(mk)),
-                ],
-                onChanged: (v) => setState(() => _selectedMonthKey = v),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    hintText: 'Filtrar publicador...',
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
+    return CollapsibleFilterHeader(
+      hasActiveFilters: _searchCtrl.text.isNotEmpty || _s21Filter != 'todos',
+      header: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: Row(
+              children: [
+                DropdownButton<String>(
+                  value: activeMonth,
+                  items: [
+                    for (final mk in months)
+                      DropdownMenuItem(value: mk, child: Text(mk)),
+                  ],
+                  onChanged: (v) => setState(() => _selectedMonthKey = v),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: 'Filtrar publicador...',
+                      prefixIcon: const Icon(Icons.search, size: 18),
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          child: Row(
-            children: [
-              ChoiceChip(
-                label: Text('Enviados (${monthReports.length})'),
-                selected: _s21Filter == 'todos',
-                onSelected: (_) => setState(() => _s21Filter = 'todos'),
-              ),
-              const SizedBox(width: 6),
-              ChoiceChip(
-                label: const Text('Pioneiros'),
-                selected: _s21Filter == 'pioneiros',
-                onSelected: (_) => setState(() => _s21Filter = 'pioneiros'),
-              ),
-              const SizedBox(width: 6),
-              ChoiceChip(
-                label: const Text('Sem estudo'),
-                selected: _s21Filter == 'sem_estudo',
-                onSelected: (_) => setState(() => _s21Filter = 'sem_estudo'),
-              ),
-              const SizedBox(width: 6),
-              ChoiceChip(
-                label: Text('Pendentes (${missingPubs.length})'),
-                selected: _s21Filter == 'pendentes',
-                onSelected: (_) => setState(() => _s21Filter = 'pendentes'),
-              ),
-            ],
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: Text('Enviados (${monthReports.length})'),
+                  selected: _s21Filter == 'todos',
+                  onSelected: (_) => setState(() => _s21Filter = 'todos'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: const Text('Pioneiros'),
+                  selected: _s21Filter == 'pioneiros',
+                  onSelected: (_) => setState(() => _s21Filter = 'pioneiros'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: const Text('Sem estudo'),
+                  selected: _s21Filter == 'sem_estudo',
+                  onSelected: (_) => setState(() => _s21Filter = 'sem_estudo'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: Text('Pendentes (${missingPubs.length})'),
+                  selected: _s21Filter == 'pendentes',
+                  onSelected: (_) => setState(() => _s21Filter = 'pendentes'),
+                ),
+              ],
+            ),
           ),
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: _s21Filter == 'pendentes'
-              ? (missingPubs.isEmpty
-                    ? const Center(
-                        child: Text(
-                          'Todos os publicadores ativos já possuem relatório neste mês!',
-                        ),
-                      )
-                    : ListView.separated(
-                        itemCount: missingPubs.length,
-                        separatorBuilder: (_, _) => const Divider(height: 1),
-                        itemBuilder: (ctx, i) {
-                          final pub = missingPubs[i];
-                          return ListTile(
-                            leading: const CircleAvatar(
-                              backgroundColor: Color(0xFFD97706),
-                              child: Icon(
-                                Icons.schedule,
-                                color: Colors.white,
-                                size: 18,
-                              ),
-                            ),
-                            title: pub.extraTags.isEmpty
-                                ? Text(pub.fullName)
-                                : Wrap(
-                                    spacing: 6,
-                                    runSpacing: 3,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    children: [
-                                      Text(pub.fullName),
-                                      for (final tag in pub.extraTags)
-                                        _buildExtraTagBadge(tag),
-                                    ],
-                                  ),
-                            subtitle: Text(
-                              '${pub.statusPt} · Sem S-21 em $activeMonth',
-                            ),
-                            trailing: TextButton(
-                              onPressed: () => showHourglassEditReportDialog(
-                                context,
-                                ref,
-                                workspace: ws,
-                                preselectedPublisher: pub,
-                                initialYear: y,
-                                initialMonth: m,
-                              ),
-                              child: const Text('Lançar'),
-                            ),
-                          );
-                        },
-                      ))
-              : ListView.separated(
-                  itemCount: filteredReports.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (ctx, i) {
-                    final r = filteredReports[i];
-                    final pub = ws.publishersById[r.userId];
-                    return ListTile(
-                      onTap: pub != null
-                          ? () => HourglassPublisherDossierDialog.show(
-                              context,
-                              ws,
-                              pub,
-                            )
-                          : null,
-                      leading: CircleAvatar(
-                        backgroundColor: (r.pioneer ?? '').isNotEmpty
-                            ? const Color(0xFF7C3AED)
-                            : AppTheme.primaryBlue,
-                        child: Text(
-                          r.hours.round().toString(),
-                          style: const TextStyle(
+        ],
+      ),
+      child: _s21Filter == 'pendentes'
+          ? (missingPubs.isEmpty
+                ? const Center(
+                    child: Text(
+                      'Todos os publicadores ativos já possuem relatório neste mês!',
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: missingPubs.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (ctx, i) {
+                      final pub = missingPubs[i];
+                      return ListTile(
+                        leading: const CircleAvatar(
+                          backgroundColor: Color(0xFFD97706),
+                          child: Icon(
+                            Icons.schedule,
                             color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
+                            size: 18,
                           ),
                         ),
+                        title: pub.extraTags.isEmpty
+                            ? Text(pub.fullName)
+                            : Wrap(
+                                spacing: 6,
+                                runSpacing: 3,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(pub.fullName),
+                                  for (final tag in pub.extraTags)
+                                    _buildExtraTagBadge(tag),
+                                ],
+                              ),
+                        subtitle: Text(
+                          '${pub.statusPt} · Sem S-21 em $activeMonth',
+                        ),
+                        trailing: TextButton(
+                          onPressed: () => showHourglassEditReportDialog(
+                            context,
+                            ref,
+                            workspace: ws,
+                            preselectedPublisher: pub,
+                            initialYear: y,
+                            initialMonth: m,
+                          ),
+                          child: const Text('Lançar'),
+                        ),
+                      );
+                    },
+                  ))
+          : ListView.separated(
+              itemCount: filteredReports.length,
+              separatorBuilder: (_, _) => const Divider(height: 1),
+              itemBuilder: (ctx, i) {
+                final r = filteredReports[i];
+                final pub = ws.publishersById[r.userId];
+                return ListTile(
+                  onTap: pub != null
+                      ? () => HourglassPublisherDossierDialog.show(
+                          context,
+                          ws,
+                          pub,
+                        )
+                      : null,
+                  leading: CircleAvatar(
+                    backgroundColor: (r.pioneer ?? '').isNotEmpty
+                        ? const Color(0xFF7C3AED)
+                        : AppTheme.primaryBlue,
+                    child: Text(
+                      r.hours.round().toString(),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
                       ),
-                      title: (pub == null || pub.extraTags.isEmpty)
-                          ? Text(
+                    ),
+                  ),
+                  title: (pub == null || pub.extraTags.isEmpty)
+                      ? Text(
+                          ws.resolvePersonName(r.userId),
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        )
+                      : Wrap(
+                          spacing: 6,
+                          runSpacing: 3,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
                               ws.resolvePersonName(r.userId),
                               style: const TextStyle(
                                 fontWeight: FontWeight.w600,
                               ),
-                            )
-                          : Wrap(
-                              spacing: 6,
-                              runSpacing: 3,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(
-                                  ws.resolvePersonName(r.userId),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                for (final tag in pub.extraTags)
-                                  _buildExtraTagBadge(tag),
-                              ],
                             ),
-                      subtitle: Text(
-                        [
-                          r.pioneer ?? 'Publicador',
-                          '${r.hours.toStringAsFixed(1)}h',
-                          if ((r.creditHours ?? 0) > 0)
-                            '+${r.creditHours!.toStringAsFixed(0)}h abono',
-                          '${r.studies ?? 0} estudo(s)',
-                          if (r.remarks != null && r.remarks!.isNotEmpty)
-                            r.remarks!,
-                        ].join(' · '),
-                      ),
-                      trailing: IconButton(
-                        tooltip: 'Editar relatório S-21',
-                        icon: const Icon(Icons.edit_outlined, size: 18),
-                        onPressed: () => showHourglassEditReportDialog(
-                          context,
-                          ref,
-                          workspace: ws,
-                          preselectedPublisher: pub,
-                          existingReport: r,
+                            for (final tag in pub.extraTags)
+                              _buildExtraTagBadge(tag),
+                          ],
                         ),
-                      ),
-                    );
-                  },
-                ),
-        ),
-      ],
+                  subtitle: Text(
+                    [
+                      r.pioneer ?? 'Publicador',
+                      '${r.hours.toStringAsFixed(1)}h',
+                      if ((r.creditHours ?? 0) > 0)
+                        '+${r.creditHours!.toStringAsFixed(0)}h abono',
+                      '${r.studies ?? 0} estudo(s)',
+                      if (r.remarks != null && r.remarks!.isNotEmpty)
+                        r.remarks!,
+                    ].join(' · '),
+                  ),
+                  trailing: IconButton(
+                    tooltip: 'Editar relatório S-21',
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    onPressed: () => showHourglassEditReportDialog(
+                      context,
+                      ref,
+                      workspace: ws,
+                      preselectedPublisher: pub,
+                      existingReport: r,
+                    ),
+                  ),
+                );
+              },
+            ),
     );
   }
 

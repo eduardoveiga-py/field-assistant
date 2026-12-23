@@ -2144,6 +2144,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
 
     showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => ManagedTextControllers(
         initialTexts: [noteToEdit?['text'] ?? ''],
         customFactories: [
@@ -2151,6 +2152,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
         ],
         builder: (ctx, ctrls) {
           final textController = ctrls[0];
+          var isSaving = false;
 
           return AlertDialog(
             title: Row(
@@ -2227,41 +2229,66 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                   foregroundColor: Colors.white,
                 ),
                 onPressed: () async {
+                  if (isSaving) return;
                   final text = RichFormattedEditingController.readMarkup(
                     textController,
                   ).trim();
-                  if (text.isEmpty) return;
-
-                  final currentNotes = _parseNotes(person.generalNotes);
-                  if (isEditing) {
-                    final idx = currentNotes.indexWhere(
-                      (n) => n['id'] == noteToEdit['id'],
-                    );
-                    if (idx != -1) {
-                      currentNotes[idx] = {
-                        ...currentNotes[idx],
-                        'text': text,
-                        'updatedAt': DateTime.now().toIso8601String(),
-                      };
-                    }
-                  } else {
-                    currentNotes.insert(0, {
-                      'id': const Uuid().v4(),
-                      'text': text,
-                      'createdAt': DateTime.now().toIso8601String(),
-                    });
-                  }
-
-                  await _saveNotes(repo, person, currentNotes);
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          isEditing ? 'Anotação atualizada!' : 'Necessidade/observação registrada com data e hora!',
-                        ),
+                  if (text.isEmpty) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      const SnackBar(
+                        content: Text('Digite uma observação antes de salvar.'),
                       ),
                     );
+                    return;
+                  }
+
+                  isSaving = true;
+                  try {
+                    final currentNotes = _parseNotes(person.generalNotes);
+                    if (isEditing) {
+                      final idx = currentNotes.indexWhere(
+                        (n) => n['id'] == noteToEdit['id'],
+                      );
+                      if (idx != -1) {
+                        currentNotes[idx] = {
+                          ...currentNotes[idx],
+                          'text': text,
+                          'updatedAt': DateTime.now().toIso8601String(),
+                        };
+                      }
+                    } else {
+                      currentNotes.insert(0, {
+                        'id': const Uuid().v4(),
+                        'text': text,
+                        'createdAt': DateTime.now().toIso8601String(),
+                      });
+                    }
+
+                    await _saveNotes(repo, person, currentNotes);
+                    if (ctx.mounted) {
+                      Navigator.pop(ctx);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Observação salva com sucesso.'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    }
+                  } catch (e, st) {
+                    AppLogger.error(
+                      'Erro ao salvar observação da pessoa (${person.id}): $e',
+                      st,
+                    );
+                    if (ctx.mounted) {
+                      ScaffoldMessenger.of(ctx).showSnackBar(
+                        SnackBar(
+                          content: Text('Erro ao salvar observação: $e'),
+                          backgroundColor: Colors.redAccent,
+                        ),
+                      );
+                    }
+                  } finally {
+                    isSaving = false;
                   }
                 },
                 child: const Text('Salvar'),

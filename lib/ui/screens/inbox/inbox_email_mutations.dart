@@ -3,6 +3,9 @@ part of '../inbox_screen.dart';
 extension _InboxEmailMutations on _InboxScreenState {
   Future<void> _convertEmailToTask(JwEmailMessage msg) async {
     try {
+      final safeAttachments = JwEmailMessage.sanitizeAttachmentsForPersistence(
+        msg.attachments,
+      );
       await ref
           .read(taskManagerProvider)
           .createTask(
@@ -11,7 +14,9 @@ extension _InboxEmailMutations on _InboxScreenState {
                 'E-mail de ${msg.from}:\n\n${EmailHtmlSanitizer.stripMarkdown(msg.bodyText)}',
             priority: 'normal',
             category: 'ministry',
+            originInboxId: _resolveEmailEntryId(msg),
             tags: msg.tags,
+            attachments: safeAttachments.isNotEmpty ? safeAttachments : null,
           );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

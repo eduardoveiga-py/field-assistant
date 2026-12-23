@@ -670,8 +670,8 @@ class _RichBlockMarkdownViewState extends State<RichBlockMarkdownView> {
                                 : null,
                             color: checked
                                 ? (widget.isDark
-                                      ? const Color(0xFF64748B)
-                                      : const Color(0xFF94A3B8))
+                                      ? const Color(0xFF94A3B8)
+                                      : const Color(0xFF64748B))
                                 : widget.style?.color,
                           ),
                     ),

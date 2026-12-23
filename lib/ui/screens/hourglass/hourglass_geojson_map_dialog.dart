@@ -70,6 +70,8 @@ class _HourglassGeoJsonMapDialogState
   int? _distanceMeters;
   HourglassMapInteractionMode _mode = HourglassMapInteractionMode.browse;
   int _fitRevision = 0;
+  String _workedCycleFilter = 'all'; // 'all', 'remaining', 'worked'
+  bool _mobileMapExpanded = false;
 
   // Estado do editor de polígonos GeoJSON
   List<List<GeoPointLatLng>> _editingPolygons = [];
@@ -1732,9 +1734,31 @@ class _HourglassGeoJsonMapDialogState
         ? _addressTagFilter
         : null;
 
+    final isCity = HourglassWorkspace.isCityTerritory(territory);
+    final activeCheckout = ws.territoryRecords
+        .where((r) => r.territoryId == territory.id && r.isActiveCheckout)
+        .firstOrNull;
+    final showWorkedChecklist = isCity && activeCheckout != null;
+    final nonDncAddresses = addresses.where((a) => !a.dnc).toList();
+    final workedCount = showWorkedChecklist
+        ? nonDncAddresses
+              .where((a) => a.isWorkedInCycle(activeCheckout.id))
+              .length
+        : 0;
+    final remainingCount = nonDncAddresses.length - workedCount;
+
     final q = _searchCtrl.text.trim().toLowerCase();
     final filteredAddr = addresses.where((a) {
       if (_onlyDnc && !a.dnc) return false;
+      if (showWorkedChecklist) {
+        final worked = a.isWorkedInCycle(activeCheckout.id);
+        if (_workedCycleFilter == 'remaining' && (a.dnc || worked)) {
+          return false;
+        }
+        if (_workedCycleFilter == 'worked' && !worked) {
+          return false;
+        }
+      }
       if (effectiveAddressTagFilter != null &&
           !a.hasTag(effectiveAddressTagFilter)) {
         return false;
@@ -1843,32 +1867,69 @@ class _HourglassGeoJsonMapDialogState
                             addresses,
                             availableAddressTags,
                             effectiveAddressTagFilter,
+                            showWorkedChecklist: showWorkedChecklist,
+                            activeCheckout: activeCheckout,
+                            workedCount: workedCount,
+                            remainingCount: remainingCount,
+                            nonDncCount: nonDncAddresses.length,
                           ),
                         ),
                       ],
                     )
                   : Column(
                       children: [
-                        SizedBox(
-                          height: 290,
-                          child: _buildMapPane(
-                            territory,
-                            polygons,
-                            annotations,
-                            addresses,
+                        Expanded(
+                          flex: _mobileMapExpanded ? 9 : 4,
+                          child: Stack(
+                            children: [
+                              Positioned.fill(
+                                child: _buildMapPane(
+                                  territory,
+                                  polygons,
+                                  annotations,
+                                  addresses,
+                                ),
+                              ),
+                              Positioned(
+                                right: 8,
+                                bottom: 8,
+                                child: FloatingActionButton.small(
+                                  heroTag: null,
+                                  tooltip: _mobileMapExpanded
+                                      ? 'Mostrar lista de endereços'
+                                      : 'Expandir mapa',
+                                  onPressed: () => setState(
+                                    () => _mobileMapExpanded =
+                                        !_mobileMapExpanded,
+                                  ),
+                                  child: Icon(
+                                    _mobileMapExpanded
+                                        ? Icons.view_agenda_outlined
+                                        : Icons.open_in_full_rounded,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                         const Divider(height: 1),
-                        Expanded(
-                          child: _buildAddressListPane(
-                            context,
-                            territory,
-                            filteredAddr,
-                            addresses,
-                            availableAddressTags,
-                            effectiveAddressTagFilter,
+                        if (!_mobileMapExpanded)
+                          Expanded(
+                            flex: 5,
+                            child: _buildAddressListPane(
+                              context,
+                              territory,
+                              filteredAddr,
+                              addresses,
+                              availableAddressTags,
+                              effectiveAddressTagFilter,
+                              showWorkedChecklist: showWorkedChecklist,
+                              activeCheckout: activeCheckout,
+                              workedCount: workedCount,
+                              remainingCount: remainingCount,
+                              nonDncCount: nonDncAddresses.length,
+                            ),
                           ),
-                        ),
                       ],
                     ),
             ),
@@ -2077,8 +2138,13 @@ class _HourglassGeoJsonMapDialogState
     List<HourglassTerritoryAddress> filtered,
     List<HourglassTerritoryAddress> allAddresses,
     List<String> availableTags,
-    String? activeTagFilter,
-  ) {
+    String? activeTagFilter, {
+    bool showWorkedChecklist = false,
+    HourglassTerritoryRecord? activeCheckout,
+    int workedCount = 0,
+    int remainingCount = 0,
+    int nonDncCount = 0,
+  }) {
     final gpsNeedsLookupCount = allAddresses
         .where(
           (a) =>
@@ -2088,8 +2154,111 @@ class _HourglassGeoJsonMapDialogState
                   _looksLikeMarkerCode(a.line1)),
         )
         .length;
+    final progress = nonDncCount > 0 ? workedCount / nonDncCount : 0.0;
     return Column(
       children: [
+        if (showWorkedChecklist && activeCheckout != null)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0D9488).withValues(alpha: 0.10),
+              border: Border(
+                bottom: BorderSide(
+                  color: const Color(0xFF0D9488).withValues(alpha: 0.25),
+                ),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.checklist_rounded,
+                      size: 18,
+                      color: Color(0xFF0D9488),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Cartão em campo: $workedCount de $nonDncCount trabalhados ($remainingCount faltam)',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: 'Ações em lote',
+                      icon: const Icon(Icons.more_horiz, size: 18),
+                      onSelected: (v) async {
+                        await ref
+                            .read(hourglassRepositoryProvider)
+                            .setAllAddressesWorkedInCycle(
+                              territoryId: territory.id,
+                              recordId: activeCheckout.id,
+                              worked: v == 'all',
+                              workedByPublisherId: activeCheckout.userId,
+                            );
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'all',
+                          child: Text('Marcar todos como trabalhados'),
+                        ),
+                        PopupMenuItem(
+                          value: 'none',
+                          child: Text('Limpar marcações do ciclo'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: progress.clamp(0.0, 1.0),
+                    minHeight: 7,
+                    color: const Color(0xFF16A34A),
+                    backgroundColor: const Color(0xFF0D9488)
+                        .withValues(alpha: 0.18),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    ChoiceChip(
+                      label: Text('Todos ($nonDncCount)'),
+                      selected: _workedCycleFilter == 'all',
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) =>
+                          setState(() => _workedCycleFilter = 'all'),
+                    ),
+                    ChoiceChip(
+                      key: const Key('chip_city_filter_remaining'),
+                      label: Text('Faltam ($remainingCount)'),
+                      selected: _workedCycleFilter == 'remaining',
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) =>
+                          setState(() => _workedCycleFilter = 'remaining'),
+                    ),
+                    ChoiceChip(
+                      key: const Key('chip_city_filter_worked'),
+                      label: Text('Trabalhados ($workedCount)'),
+                      selected: _workedCycleFilter == 'worked',
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) =>
+                          setState(() => _workedCycleFilter = 'worked'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
           child: Row(
@@ -2188,6 +2357,10 @@ class _HourglassGeoJsonMapDialogState
                   itemBuilder: (ctx, i) {
                     final a = filtered[i];
                     final numIdx = allAddresses.indexWhere((x) => x.id == a.id);
+                    final isWorked =
+                        showWorkedChecklist &&
+                        activeCheckout != null &&
+                        a.isWorkedInCycle(activeCheckout.id);
                     final hasPendingStreet =
                         a.latitude != null &&
                         a.longitude != null &&
@@ -2200,23 +2373,51 @@ class _HourglassGeoJsonMapDialogState
                         existing: a,
                         allAddresses: allAddresses,
                       ),
-                      leading: CircleAvatar(
-                        radius: 14,
-                        backgroundColor: a.dnc
-                            ? Colors.redAccent
-                            : const Color(0xFF16A34A),
-                        child: Text(
-                          numIdx >= 0 ? '${numIdx + 1}' : '•',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
+                      leading:
+                          showWorkedChecklist &&
+                              !a.dnc &&
+                              activeCheckout != null
+                          ? Checkbox(
+                              key: Key('chk_addr_worked_${a.id}'),
+                              value: isWorked,
+                              activeColor: const Color(0xFF16A34A),
+                              onChanged: (val) {
+                                ref
+                                    .read(hourglassRepositoryProvider)
+                                    .toggleAddressWorkedInCycle(
+                                      addressId: a.id,
+                                      recordId: activeCheckout.id,
+                                      worked: val ?? false,
+                                      workedByPublisherId:
+                                          activeCheckout.userId,
+                                    );
+                              },
+                            )
+                          : CircleAvatar(
+                              radius: 14,
+                              backgroundColor: a.dnc
+                                  ? Colors.redAccent
+                                  : (isWorked
+                                        ? const Color(0xFF16A34A)
+                                        : const Color(0xFF2563EB)),
+                              child: Text(
+                                numIdx >= 0 ? '${numIdx + 1}' : '•',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
                       title: Text(
                         a.displayTitle,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          decoration: isWorked
+                              ? TextDecoration.lineThrough
+                              : null,
+                          color: isWorked ? Colors.grey : null,
+                        ),
                       ),
                       subtitle: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,

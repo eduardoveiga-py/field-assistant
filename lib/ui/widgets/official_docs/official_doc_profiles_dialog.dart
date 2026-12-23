@@ -1167,6 +1167,7 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
                     '#0F766E',
                     '#475569',
                     '#7C3AED',
+                    '#B4832E',
                   ])
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
@@ -1183,7 +1184,48 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
                             shape: BoxShape.circle,
                             border: Border.all(
                               color: _primaryHex == hex
-                                  ? Colors.black
+                                  ? Theme.of(context).colorScheme.onSurface
+                                  : Colors.transparent,
+                              width: 2.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  const Text(
+                    'Cor de Destaque:',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(width: 8),
+                  for (final hex in const [
+                    '#0F766E',
+                    '#B4832E',
+                    '#2563EB',
+                    '#475569',
+                    '#9333EA',
+                    '#DC2626',
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InkWell(
+                        onTap: () => setState(() => _accentHex = hex),
+                        child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: Color(
+                              0xFF000000 |
+                                  int.parse(hex.substring(1), radix: 16),
+                            ),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: _accentHex == hex
+                                  ? Theme.of(context).colorScheme.onSurface
                                   : Colors.transparent,
                               width: 2.5,
                             ),

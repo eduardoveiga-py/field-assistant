@@ -9,6 +9,7 @@ import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
 import '../database/app_database.dart';
 import 'hourglass_attendance_sheet_parser.dart';
+import 'hourglass_export_service.dart';
 import 'hourglass_models.dart';
 import 'hourglass_port_service.dart';
 import 'hourglass_publication_covers.dart';
@@ -483,6 +484,34 @@ class HourglassRepository {
     return next;
   }
 
+  static const String _syncBaselineKvKey = 'hg_sync_baseline_v1';
+
+  Future<HourglassSyncBaseline?> readHourglassSyncBaseline() async {
+    try {
+      final row = await (db.select(
+        db.appKvStore,
+      )..where((t) => t.key.equals(_syncBaselineKvKey))).getSingleOrNull();
+      if (row == null || row.value.isEmpty) return null;
+      return HourglassSyncBaseline.tryFromJson(jsonDecode(row.value));
+    } catch (e, st) {
+      AppLogger.debug('Falha ao ler baseline do Hourglass: $e', st);
+      return null;
+    }
+  }
+
+  Future<void> saveHourglassSyncBaseline(HourglassWorkspace ws) async {
+    final baseline = HourglassSyncBaseline.fromWorkspace(ws);
+    await db
+        .into(db.appKvStore)
+        .insertOnConflictUpdate(
+          AppKvStoreCompanion.insert(
+            key: _syncBaselineKvKey,
+            value: jsonEncode(baseline.toJson()),
+            updatedAt: drift.Value(DateTime.now()),
+          ),
+        );
+  }
+
   Future<void> markExportedNow() async {
     final cur = await loadWorkspace();
     if (cur.isEmpty) return;
@@ -780,6 +809,55 @@ class HourglassRepository {
     final updated = [
       for (final a in ws.territoryAddresses)
         if (a.id == addressId) a.copyWith(dnc: dnc) else a,
+    ];
+    await _saveAddressesSlice(ws.copyWith(territoryAddresses: updated));
+  }
+
+  /// Marca ou desmarca um endereço como trabalhado no ciclo S-13 atual
+  /// (usado nos cartões da cidade que estão em campo para não se perder).
+  Future<void> toggleAddressWorkedInCycle({
+    required int addressId,
+    required int? recordId,
+    required bool worked,
+    int? workedByPublisherId,
+  }) async {
+    final ws = await loadWorkspace();
+    final nowIso = DateTime.now().toIso8601String();
+    final updated = [
+      for (final a in ws.territoryAddresses)
+        if (a.id == addressId)
+          a.markWorkedInCycle(
+            recordId: recordId,
+            worked: worked,
+            isoDate: nowIso,
+            workedByPublisherId: workedByPublisherId,
+          )
+        else
+          a,
+    ];
+    await _saveAddressesSlice(ws.copyWith(territoryAddresses: updated));
+  }
+
+  /// Limpa ou marca todos os endereços (exceto Não Bater) de um território no ciclo S-13.
+  Future<void> setAllAddressesWorkedInCycle({
+    required int territoryId,
+    required int? recordId,
+    required bool worked,
+    int? workedByPublisherId,
+  }) async {
+    final ws = await loadWorkspace();
+    final nowIso = DateTime.now().toIso8601String();
+    final updated = [
+      for (final a in ws.territoryAddresses)
+        if (a.territoryId == territoryId && !a.dnc)
+          a.markWorkedInCycle(
+            recordId: recordId,
+            worked: worked,
+            isoDate: nowIso,
+            workedByPublisherId: workedByPublisherId,
+          )
+        else
+          a,
     ];
     await _saveAddressesSlice(ws.copyWith(territoryAddresses: updated));
   }

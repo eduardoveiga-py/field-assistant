@@ -10,6 +10,7 @@ import '../../projects/project_manager.dart';
 import '../../tasks/task_manager.dart';
 import '../providers.dart';
 import '../widgets/adaptive_ministry_sheet.dart';
+import '../widgets/collapsible_filter_header.dart';
 import '../widgets/emoji_picker_sheet.dart';
 import '../widgets/knowledge_item_reader_dialog.dart';
 import '../widgets/managed_text_controllers.dart';
@@ -472,22 +473,23 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
         ),
       ),
       floatingActionButton: _buildTabAwareFab(),
-      body: Column(
-        children: [
-          _buildSearchAndFilterBar(isDark),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _buildTodayAndOverdueTab(isDark),
-                _buildAllTasksTab(isDark),
-                _buildProjectsTab(isDark),
-                _buildContactActionsTab(isDark),
-                _buildCompletedTasksTab(isDark),
-              ],
-            ),
-          ),
-        ],
+      body: CollapsibleFilterHeader(
+        hasActiveFilters:
+            _searchQuery.isNotEmpty ||
+            _selectedCategory != 'todas' ||
+            _selectedPriority != 'todas' ||
+            _selectedTag != null,
+        header: _buildSearchAndFilterBar(isDark),
+        child: TabBarView(
+          controller: _tabController,
+          children: [
+            _buildTodayAndOverdueTab(isDark),
+            _buildAllTasksTab(isDark),
+            _buildProjectsTab(isDark),
+            _buildContactActionsTab(isDark),
+            _buildCompletedTasksTab(isDark),
+          ],
+        ),
       ),
     );
   }
