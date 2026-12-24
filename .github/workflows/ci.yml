@@ -1,4 +1,5 @@
 name: CI / CD Pipeline
+run-name: "${{ inputs.run_label || (github.event_name == 'workflow_dispatch' && format('BETA [{0}] #{1}', github.ref_name, github.run_number)) || (github.event_name == 'pull_request' && format('PR #{0}: {1}', github.event.pull_request.number, github.event.pull_request.title)) || format('{0} [{1}]', github.event_name, github.ref_name) }}"
 
 on:
   push:
@@ -9,6 +10,11 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
     inputs:
+      run_label:
+        description: 'Nome descritivo desta execução no Actions (opcional)'
+        type: string
+        required: false
+        default: ''
       build_native_platforms:
         description: 'Gerar builds nativos (Android APK, iOS IPA, Windows, Linux, macOS)'
         type: boolean
@@ -600,12 +606,22 @@ jobs:
 
   build_windows:
     name: Build Windows 10/11 x64
-    runs-on: windows-latest
+    runs-on: windows-2022
     needs: [ test_and_lint ]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_native_platforms == true)
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Ensure unzip is available for Flutter setup
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            Write-Host "Installing unzip via Chocolatey..."
+            choco install unzip -y --no-progress
+          } else {
+            Write-Host "unzip already available."
+          }
 
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2

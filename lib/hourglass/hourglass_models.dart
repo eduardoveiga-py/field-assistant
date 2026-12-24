@@ -2148,6 +2148,60 @@ class HourglassTerritory {
                if (t.trim().isNotEmpty) HourglassTerritoryTag(name: t.trim()),
            ];
 
+  /// Paleta curada de 20 cores distintas e acessíveis para polígonos no Mapa Geral.
+  static const List<String> distinctColorPalette = [
+    '#2563EB', // Azul royal
+    '#DC2626', // Vermelho vivo
+    '#059669', // Verde esmeralda
+    '#D97706', // Âmbar
+    '#7C3AED', // Roxo
+    '#0891B2', // Ciano
+    '#DB2777', // Rosa magenta
+    '#65A30D', // Lima
+    '#EA580C', // Laranja
+    '#4F46E5', // Índigo
+    '#0D9488', // Verde-azulado
+    '#B91C1C', // Carmesim
+    '#0284C7', // Azul céu
+    '#9333EA', // Violeta
+    '#CA8A04', // Dourado escuro
+    '#16A34A', // Verde folha
+    '#E11D48', // Framboesa
+    '#1D4ED8', // Azul cobalto
+    '#C026D3', // Fúcsia
+    '#475569', // Ardósia
+  ];
+
+  /// Retorna uma cor hexadecimal distinta determinística para qualquer índice/ID.
+  static String defaultDistinctColorHex(int seed) {
+    final safe = seed.abs();
+    // Passo coprimo (7) com 20 garante forte contraste entre IDs consecutivos (T-01, T-02, T-03...).
+    return distinctColorPalette[(safe * 7) % distinctColorPalette.length];
+  }
+
+  /// Cor personalizada do polígono armazenada em `raw['fa_polygon_color']`.
+  String? get customPolygonColorHex {
+    final v = raw['fa_polygon_color']?.toString().trim();
+    if (v == null || v.isEmpty) return null;
+    return v;
+  }
+
+  bool get hasCustomPolygonColor => customPolygonColorHex != null;
+
+  /// Cor hexadecimal efetiva do polígono (personalizada ou automática distinta).
+  String resolvedPolygonColorHex({int fallbackIndex = 0}) =>
+      customPolygonColorHex ??
+      defaultDistinctColorHex(id > 0 ? id - 1 : fallbackIndex);
+
+  /// Valor inteiro ARGB da cor efetiva do polígono.
+  int resolvedPolygonColorInt({int fallbackIndex = 0}) {
+    final hex = resolvedPolygonColorHex(fallbackIndex: fallbackIndex)
+        .replaceAll('#', '')
+        .trim();
+    final padded = hex.length == 6 ? 'FF$hex' : hex;
+    return int.tryParse(padded, radix: 16) ?? 0xFF2563EB;
+  }
+
   /// Nomes normalizados (sem espaços sobrando) das tags/filtros do território (ex.: Cidade, Betânia).
   List<String> get tags => [
     for (final t in tagObjects)
@@ -2263,12 +2317,26 @@ class HourglassTerritory {
     bool? disabled,
     List<String>? tags,
     List<HourglassTerritoryTag>? tagObjects,
+    String? polygonColorHex,
+    bool clearPolygonColor = false,
+    Map<String, dynamic>? raw,
   }) {
     final nextTagObjs =
         tagObjects ??
         (tags != null
             ? _mergeUpdatedTagNames(this.tagObjects, tags)
             : this.tagObjects);
+    final nextRaw = Map<String, dynamic>.from(raw ?? this.raw);
+    if (clearPolygonColor) {
+      nextRaw.remove('fa_polygon_color');
+    } else if (polygonColorHex != null) {
+      final clean = polygonColorHex.trim();
+      if (clean.isEmpty) {
+        nextRaw.remove('fa_polygon_color');
+      } else {
+        nextRaw['fa_polygon_color'] = clean.startsWith('#') ? clean : '#$clean';
+      }
+    }
     return HourglassTerritory(
       id: id ?? this.id,
       number: number ?? this.number,
@@ -2282,7 +2350,7 @@ class HourglassTerritory {
       meetingPointTicuna: meetingPointTicuna ?? this.meetingPointTicuna,
       disabled: disabled ?? this.disabled,
       tagObjects: nextTagObjs,
-      raw: raw,
+      raw: nextRaw,
     );
   }
 
@@ -2616,6 +2684,7 @@ class HourglassTerritoryRecord {
       (end == null || end!.trim().isEmpty) ? null : DateTime.tryParse(end!);
 
   HourglassTerritoryRecord copyWith({
+    int? territoryId,
     String? start,
     String? end,
     bool clearEnd = false,
@@ -2637,7 +2706,7 @@ class HourglassTerritoryRecord {
     return HourglassTerritoryRecord._withTagObjects(
       nextTagObjs,
       id: id,
-      territoryId: territoryId,
+      territoryId: territoryId ?? this.territoryId,
       userId: userId ?? this.userId,
       start: start ?? this.start,
       end: clearEnd ? null : (end ?? this.end),

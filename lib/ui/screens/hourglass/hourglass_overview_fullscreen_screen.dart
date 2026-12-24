@@ -6,10 +6,14 @@ import '../../../hourglass/hourglass_models.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
 import '../../providers.dart';
 import 'hourglass_geojson_map_dialog.dart';
+import 'hourglass_s13_management_dialogs.dart';
 import 'hourglass_slippy_map_widget.dart';
 
-/// Mapa Geral em Tela Cheia com zoom por pinça suave contínuo, criação direta
-/// de endereços, cartões, referências e polígonos, e inspeção de cobertura.
+/// Mapa Geral em Tela Cheia com edição COMPLETA diretamente sobre todos os territórios:
+/// - Cores distintas automáticas por padrão para cada polígono (editável individualmente ou em lote);
+/// - Clique em um polígono → botões de Ajustar Limites (vértices arrastáveis, inserir `+` e excluir vértice),
+///   alterar cor, renomear/editar dados completos, clonar, S-13, endereços, referências e excluir;
+/// - Zoom por pinça suave contínuo e cobertura em tempo real.
 class HourglassOverviewFullscreenScreen extends ConsumerStatefulWidget {
   final String? initialTagFilter;
   final MapLayerStyle initialLayerStyle;
@@ -50,13 +54,14 @@ class HourglassOverviewFullscreenScreen extends ConsumerStatefulWidget {
 class _HourglassOverviewFullscreenScreenState
     extends ConsumerState<HourglassOverviewFullscreenScreen> {
   late MapLayerStyle _layerStyle;
-  String _colorMode = 'health'; // 'health' | 'region'
+  String _colorMode = 'distinct'; // 'distinct' | 'health' | 'region'
   int? _selectedTerritoryId;
   int _fitRevision = 0;
 
   HourglassMapInteractionMode _mode = HourglassMapInteractionMode.browse;
   List<GeoPointLatLng> _draftPolygon = [];
   int? _drawingTerritoryId;
+  int? _editingPolygonIndex; // null = novo polígono; >=0 = ajustando existente
   int? _selectedDraftVertex;
 
   @override
@@ -85,6 +90,14 @@ class _HourglassOverviewFullscreenScreenState
     if (lower.contains('lago')) return const Color(0xFFD97706);
     if (lower.contains('comunidade')) return const Color(0xFF7C3AED);
     return const Color(0xFF475569);
+  }
+
+  Color _territoryColor(HourglassTerritoryHealth h, int index) {
+    return switch (_colorMode) {
+      'health' => _statusColor(h.healthStatus),
+      'region' => _regionColor(h.territory),
+      _ => Color(h.territory.resolvedPolygonColorInt(fallbackIndex: index)),
+    };
   }
 
   HourglassTerritory? _findTerritoryContainingPoint(
@@ -124,6 +137,100 @@ class _HourglassOverviewFullscreenScreenState
     );
   }
 
+  List<GeoPointLatLng> _openRing(List<GeoPointLatLng> closedRing) {
+    final pts = List<GeoPointLatLng>.from(closedRing);
+    if (pts.length >= 2) {
+      final first = pts.first;
+      final last = pts.last;
+      if ((first.latitude - last.latitude).abs() < 1e-9 &&
+          (first.longitude - last.longitude).abs() < 1e-9) {
+        pts.removeLast();
+      }
+    }
+    return pts;
+  }
+
+  void _startEditingTerritoryPolygon(HourglassTerritory t) {
+    final polys = t.extractPolygons();
+    if (polys.isEmpty) {
+      setState(() {
+        _selectedTerritoryId = t.id;
+        _drawingTerritoryId = t.id;
+        _editingPolygonIndex = null;
+        _draftPolygon = [];
+        _selectedDraftVertex = null;
+        _mode = HourglassMapInteractionMode.drawPolygon;
+      });
+      _showSnack(
+        '${t.number} ainda não tem polígono. Toque no mapa para marcar os vértices!',
+      );
+      return;
+    }
+    if (polys.length == 1) {
+      setState(() {
+        _selectedTerritoryId = t.id;
+        _drawingTerritoryId = t.id;
+        _editingPolygonIndex = 0;
+        _draftPolygon = _openRing(polys.first);
+        _selectedDraftVertex = null;
+        _mode = HourglassMapInteractionMode.drawPolygon;
+      });
+      _showSnack(
+        'Arraste os números para ajustar limites · toque "+" para inserir vértice · segure para excluir.',
+      );
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                'Polígonos de ${t.number}',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            const Divider(height: 1),
+            for (var i = 0; i < polys.length; i++)
+              ListTile(
+                leading: const Icon(Icons.polyline_rounded),
+                title: Text('Ajustar Polígono #${i + 1}'),
+                subtitle: Text('${_openRing(polys[i]).length} vértices'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() {
+                    _selectedTerritoryId = t.id;
+                    _drawingTerritoryId = t.id;
+                    _editingPolygonIndex = i;
+                    _draftPolygon = _openRing(polys[i]);
+                    _selectedDraftVertex = null;
+                    _mode = HourglassMapInteractionMode.drawPolygon;
+                  });
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.add_circle_outline),
+              title: const Text('Desenhar mais um polígono'),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() {
+                  _selectedTerritoryId = t.id;
+                  _drawingTerritoryId = t.id;
+                  _editingPolygonIndex = null;
+                  _draftPolygon = [];
+                  _selectedDraftVertex = null;
+                  _mode = HourglassMapInteractionMode.drawPolygon;
+                });
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _handleMapTap(HourglassWorkspace ws, GeoPointLatLng geo) async {
     if (_mode == HourglassMapInteractionMode.drawPolygon) {
       setState(() => _draftPolygon = [..._draftPolygon, geo]);
@@ -132,11 +239,7 @@ class _HourglassOverviewFullscreenScreenState
     if (_mode == HourglassMapInteractionMode.addAddress) {
       final detected = _findTerritoryContainingPoint(ws, geo);
       final targetId = detected?.id ?? _selectedTerritoryId;
-      await _openQuickNewAddressDialog(
-        ws,
-        geo: geo,
-        initialTerritoryId: targetId,
-      );
+      await _openQuickAddressDialog(ws, geo: geo, initialTerritoryId: targetId);
       if (mounted) {
         setState(() => _mode = HourglassMapInteractionMode.browse);
       }
@@ -153,7 +256,7 @@ class _HourglassOverviewFullscreenScreenState
         );
         return;
       }
-      await _openQuickNewAnnotationDialog(target, geo);
+      await _openQuickAnnotationDialog(target, geo);
       if (mounted) {
         setState(() => _mode = HourglassMapInteractionMode.browse);
       }
@@ -161,12 +264,14 @@ class _HourglassOverviewFullscreenScreenState
   }
 
   Future<void> _openQuickNewTerritoryDialog(HourglassWorkspace ws) async {
+    final nextNum = ws.territories.length + 1;
     final numberCtrl = TextEditingController(
-      text: 'T-${(ws.territories.length + 1).toString().padLeft(2, '0')}',
+      text: 'T-${nextNum.toString().padLeft(2, '0')}',
     );
     final localityCtrl = TextEditingController(
       text: widget.initialTagFilter ?? 'Cidade',
     );
+    var colorHex = HourglassTerritory.defaultDistinctColorHex(nextNum - 1);
     var isBusiness = false;
     var drawAfter = true;
 
@@ -175,38 +280,75 @@ class _HourglassOverviewFullscreenScreenState
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
           title: const Text('Novo Cartão no Mapa'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: numberCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Número do cartão (ex: T-12)',
-                  isDense: true,
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: numberCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nome / Número (ex: T-12)',
+                    isDense: true,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: localityCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Localidade / Região (ex: Cidade, Betânia)',
-                  isDense: true,
+                const SizedBox(height: 10),
+                TextField(
+                  controller: localityCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Localidade / Região (ex: Cidade, Betânia)',
+                    isDense: true,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Território Comercial'),
-                value: isBusiness,
-                onChanged: (v) => setD(() => isBusiness = v),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Desenhar polígono agora'),
-                value: drawAfter,
-                onChanged: (v) => setD(() => drawAfter = v),
-              ),
-            ],
+                const SizedBox(height: 10),
+                const Text(
+                  'Cor do polígono:',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final hex in HourglassTerritory.distinctColorPalette)
+                      () {
+                        final c = Color(
+                          int.parse('FF${hex.replaceAll('#', '')}', radix: 16),
+                        );
+                        final selected = colorHex == hex;
+                        return GestureDetector(
+                          onTap: () => setD(() => colorHex = hex),
+                          child: Container(
+                            width: 24,
+                            height: 24,
+                            decoration: BoxDecoration(
+                              color: c,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: selected ? Colors.white : Colors.black26,
+                                width: selected ? 2.5 : 1,
+                              ),
+                            ),
+                          ),
+                        );
+                      }(),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Território Comercial'),
+                  value: isBusiness,
+                  onChanged: (v) => setD(() => isBusiness = v),
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Desenhar polígono agora'),
+                  value: drawAfter,
+                  onChanged: (v) => setD(() => drawAfter = v),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -233,6 +375,7 @@ class _HourglassOverviewFullscreenScreenState
                           category: 'terr',
                         ),
                     ],
+                    raw: {'fa_polygon_color': colorHex},
                   ),
                 );
                 if (ctx.mounted) Navigator.pop(ctx, saved);
@@ -251,45 +394,52 @@ class _HourglassOverviewFullscreenScreenState
         _selectedTerritoryId = created.id;
         if (drawAfter) {
           _drawingTerritoryId = created.id;
+          _editingPolygonIndex = null;
           _draftPolygon = [];
           _mode = HourglassMapInteractionMode.drawPolygon;
         }
       });
       _showSnack(
         drawAfter
-            ? 'Cartão ${created.number} criado! Toque no mapa para marcar os vértices do polígono.'
+            ? 'Cartão ${created.number} criado! Toque no mapa para marcar os vértices.'
             : 'Cartão ${created.number} criado!',
       );
     }
   }
 
-  Future<void> _openQuickNewAddressDialog(
+  Future<void> _openQuickAddressDialog(
     HourglassWorkspace ws, {
-    required GeoPointLatLng geo,
+    GeoPointLatLng? geo,
     int? initialTerritoryId,
+    HourglassTerritoryAddress? existing,
   }) async {
     if (ws.territories.isEmpty) {
       _showSnack('Crie um cartão de território primeiro.');
       return;
     }
-    var selectedTid = initialTerritoryId ?? ws.territories.first.id;
-    final line1Ctrl = TextEditingController();
-    final nameCtrl = TextEditingController();
-    final notesCtrl = TextEditingController();
-    var dnc = false;
+    var selectedTid =
+        existing?.territoryId ?? initialTerritoryId ?? ws.territories.first.id;
+    final line1Ctrl = TextEditingController(text: existing?.line1 ?? '');
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final notesCtrl = TextEditingController(text: existing?.notes ?? '');
+    var dnc = existing?.dnc ?? false;
+    final lat = existing?.latitude ?? geo?.latitude ?? 0;
+    final lng = existing?.longitude ?? geo?.longitude ?? 0;
 
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          title: const Text('Novo Endereço no Mapa'),
+          title: Text(
+            existing == null ? 'Novo Endereço no Mapa' : 'Editar Endereço',
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'GPS: ${geo.latitude.toStringAsFixed(6)}, ${geo.longitude.toStringAsFixed(6)}',
+                  'GPS: ${lat.toStringAsFixed(6)}, ${lng.toStringAsFixed(6)}',
                   style: TextStyle(
                     fontSize: 12,
                     color: AppTheme.textSecondary(ctx),
@@ -348,6 +498,19 @@ class _HourglassOverviewFullscreenScreenState
             ),
           ),
           actions: [
+            if (existing != null)
+              TextButton(
+                onPressed: () async {
+                  await ref
+                      .read(hourglassRepositoryProvider)
+                      .deleteTerritoryAddress(existing.id);
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                },
+                child: const Text(
+                  'Excluir',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+              ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Cancelar'),
@@ -355,23 +518,28 @@ class _HourglassOverviewFullscreenScreenState
             FilledButton(
               onPressed: () async {
                 final repo = ref.read(hourglassRepositoryProvider);
-                await repo.upsertTerritoryAddress(
-                  HourglassTerritoryAddress(
-                    id: 0,
-                    territoryId: selectedTid,
-                    line1: line1Ctrl.text.trim().isNotEmpty
-                        ? line1Ctrl.text.trim()
-                        : 'Ponto (${geo.latitude.toStringAsFixed(4)}, ${geo.longitude.toStringAsFixed(4)})',
-                    name: nameCtrl.text.trim(),
-                    notes: notesCtrl.text.trim(),
-                    dnc: dnc,
-                    latitude: geo.latitude,
-                    longitude: geo.longitude,
-                  ),
-                );
+                final updated =
+                    (existing ??
+                            HourglassTerritoryAddress(
+                              id: 0,
+                              territoryId: selectedTid,
+                              line1: '',
+                            ))
+                        .copyWith(
+                          territoryId: selectedTid,
+                          line1: line1Ctrl.text.trim().isNotEmpty
+                              ? line1Ctrl.text.trim()
+                              : 'Ponto (${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)})',
+                          name: nameCtrl.text.trim(),
+                          notes: notesCtrl.text.trim(),
+                          dnc: dnc,
+                          latitude: lat,
+                          longitude: lng,
+                        );
+                await repo.upsertTerritoryAddress(updated);
                 if (ctx.mounted) Navigator.pop(ctx, true);
               },
-              child: const Text('Salvar Endereço'),
+              child: const Text('Salvar'),
             ),
           ],
         ),
@@ -383,56 +551,135 @@ class _HourglassOverviewFullscreenScreenState
 
     if (saved == true) {
       setState(() => _selectedTerritoryId = selectedTid);
-      _showSnack('Endereço cadastrado no mapa!');
+      _showSnack(
+        existing == null ? 'Endereço cadastrado!' : 'Endereço atualizado!',
+      );
     }
   }
 
-  Future<void> _openQuickNewAnnotationDialog(
+  Future<void> _openQuickAnnotationDialog(
     HourglassTerritory territory,
-    GeoPointLatLng geo,
-  ) async {
-    final textCtrl = TextEditingController();
-    final saved = await showDialog<bool>(
+    GeoPointLatLng geo, {
+    HourglassMapAnnotation? existing,
+  }) async {
+    final textCtrl = TextEditingController(text: existing?.label ?? '');
+    var category =
+        existing?.category ?? HourglassMapAnnotationCategory.landmark;
+    final saved = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Nova Referência (${territory.number})'),
-        content: TextField(
-          controller: textCtrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'Ex: Escola, Mercado, Ponto de encontro',
-            isDense: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(
+            existing == null
+                ? 'Nova Referência (${territory.number})'
+                : 'Editar Referência (${territory.number})',
           ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: textCtrl,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Ex: Escola, Mercado, Ponto de encontro',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<HourglassMapAnnotationCategory>(
+                initialValue: category,
+                decoration: const InputDecoration(
+                  labelText: 'Categoria',
+                  isDense: true,
+                ),
+                items: [
+                  for (final c in HourglassMapAnnotationCategory.values)
+                    DropdownMenuItem(value: c, child: Text(c.label)),
+                ],
+                onChanged: (v) {
+                  if (v != null) setD(() => category = v);
+                },
+              ),
+            ],
+          ),
+          actions: [
+            if (existing != null)
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, '__delete__'),
+                child: const Text(
+                  'Excluir',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'save'),
+              child: const Text('Salvar'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final label = textCtrl.text.trim();
-              if (label.isEmpty) return;
-              final existingAnns = territory.extractAnnotations();
-              final nextAnns = [
-                ...existingAnns,
-                HourglassMapAnnotation(label: label, point: geo),
-              ];
-              await ref
-                  .read(hourglassRepositoryProvider)
-                  .updateTerritoryGeoData(
-                    territoryId: territory.id,
-                    annotations: nextAnns,
-                  );
-              if (ctx.mounted) Navigator.pop(ctx, true);
-            },
-            child: const Text('Salvar Referência'),
-          ),
-        ],
       ),
     );
+    final label = textCtrl.text.trim();
     textCtrl.dispose();
-    if (saved == true) _showSnack('Referência salva em ${territory.number}!');
+    if (saved == null) return;
+
+    final existingAnns = territory.extractAnnotations();
+    final nextAnns = <HourglassMapAnnotation>[];
+    if (saved == '__delete__' && existing != null) {
+      for (final a in existingAnns) {
+        if (a.label == existing.label &&
+            (a.point.latitude - existing.point.latitude).abs() < 1e-7 &&
+            (a.point.longitude - existing.point.longitude).abs() < 1e-7) {
+          continue;
+        }
+        nextAnns.add(a);
+      }
+    } else if (saved == 'save' && label.isNotEmpty) {
+      if (existing != null) {
+        for (final a in existingAnns) {
+          if (a.label == existing.label &&
+              (a.point.latitude - existing.point.latitude).abs() < 1e-7 &&
+              (a.point.longitude - existing.point.longitude).abs() < 1e-7) {
+            nextAnns.add(
+              HourglassMapAnnotation(
+                label: label,
+                point: a.point,
+                hgType: category.code,
+              ),
+            );
+          } else {
+            nextAnns.add(a);
+          }
+        }
+      } else {
+        nextAnns.addAll([
+          ...existingAnns,
+          HourglassMapAnnotation(
+            label: label,
+            point: geo,
+            hgType: category.code,
+          ),
+        ]);
+      }
+    } else {
+      return;
+    }
+
+    await ref
+        .read(hourglassRepositoryProvider)
+        .updateTerritoryGeoData(
+          territoryId: territory.id,
+          annotations: nextAnns,
+        );
+    _showSnack(
+      saved == '__delete__'
+          ? 'Referência removida!'
+          : 'Referência salva em ${territory.number}!',
+    );
   }
 
   Future<void> _saveDraftPolygon(HourglassWorkspace ws) async {
@@ -448,19 +695,70 @@ class _HourglassOverviewFullscreenScreenState
         closed.first.longitude != closed.last.longitude) {
       closed.add(closed.first);
     }
-    final existingPolys = t.extractPolygons();
-    final allRings = [...existingPolys, closed];
+    final existingPolys = List<List<GeoPointLatLng>>.from(t.extractPolygons());
+    if (_editingPolygonIndex != null &&
+        _editingPolygonIndex! >= 0 &&
+        _editingPolygonIndex! < existingPolys.length) {
+      existingPolys[_editingPolygonIndex!] = closed;
+    } else {
+      existingPolys.add(closed);
+    }
     await ref
         .read(hourglassRepositoryProvider)
-        .updateTerritoryGeoData(territoryId: t.id, polygons: allRings);
+        .updateTerritoryGeoData(territoryId: t.id, polygons: existingPolys);
     if (mounted) {
       setState(() {
         _mode = HourglassMapInteractionMode.browse;
         _draftPolygon = [];
         _drawingTerritoryId = null;
+        _editingPolygonIndex = null;
         _selectedDraftVertex = null;
       });
-      _showSnack('Polígono salvo no cartão ${t.number}!');
+      _showSnack('Limites do território ${t.number} atualizados!');
+    }
+  }
+
+  Future<void> _deleteActivePolygon(HourglassWorkspace ws) async {
+    final tid = _drawingTerritoryId;
+    final idx = _editingPolygonIndex;
+    if (tid == null || idx == null) return;
+    final t = ws.territories.where((x) => x.id == tid).firstOrNull;
+    if (t == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Excluir este polígono de ${t.number}?'),
+        content: const Text('Os endereços e histórico S-13 serão preservados.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Excluir polígono'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final polys = List<List<GeoPointLatLng>>.from(t.extractPolygons());
+    if (idx >= 0 && idx < polys.length) {
+      polys.removeAt(idx);
+      await ref
+          .read(hourglassRepositoryProvider)
+          .updateTerritoryGeoData(territoryId: t.id, polygons: polys);
+    }
+    if (mounted) {
+      setState(() {
+        _mode = HourglassMapInteractionMode.browse;
+        _draftPolygon = [];
+        _drawingTerritoryId = null;
+        _editingPolygonIndex = null;
+        _selectedDraftVertex = null;
+      });
+      _showSnack('Polígono removido de ${t.number}.');
     }
   }
 
@@ -477,14 +775,17 @@ class _HourglassOverviewFullscreenScreenState
           children: [
             const ListTile(
               title: Text(
-                'Desenhar polígono em qual cartão?',
+                'Desenhar / editar polígono de qual cartão?',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
             const Divider(height: 1),
             for (final t in ws.territories)
               ListTile(
-                leading: const Icon(Icons.polyline_rounded),
+                leading: CircleAvatar(
+                  radius: 10,
+                  backgroundColor: Color(t.resolvedPolygonColorInt()),
+                ),
                 title: Text('${t.number} — ${t.locality}'),
                 subtitle: Text(
                   t.extractPolygons().isEmpty
@@ -493,12 +794,7 @@ class _HourglassOverviewFullscreenScreenState
                 ),
                 onTap: () {
                   Navigator.pop(ctx);
-                  setState(() {
-                    _selectedTerritoryId = t.id;
-                    _drawingTerritoryId = t.id;
-                    _draftPolygon = [];
-                    _mode = HourglassMapInteractionMode.drawPolygon;
-                  });
+                  _startEditingTerritoryPolygon(t);
                 },
               ),
           ],
@@ -539,8 +835,8 @@ class _HourglassOverviewFullscreenScreenState
       builder: (ctx) => SafeArea(
         child: DraggableScrollableSheet(
           expand: false,
-          initialChildSize: 0.55,
-          maxChildSize: 0.85,
+          initialChildSize: 0.6,
+          maxChildSize: 0.9,
           builder: (ctx, sc) => ListView(
             controller: sc,
             padding: const EdgeInsets.all(16),
@@ -572,7 +868,9 @@ class _HourglassOverviewFullscreenScreenState
                   dense: true,
                   leading: CircleAvatar(
                     radius: 10,
-                    backgroundColor: _statusColor(h.healthStatus),
+                    backgroundColor: Color(
+                      h.territory.resolvedPolygonColorInt(),
+                    ),
                   ),
                   title: Text(
                     '${h.territory.number} — ${h.territory.locality}',
@@ -582,9 +880,13 @@ class _HourglassOverviewFullscreenScreenState
                         ? 'Em campo com ${h.currentHolderName ?? "-"} desde ${h.activeCheckout!.start}'
                         : h.healthStatus.label,
                   ),
-                  trailing: Text(
-                    '${ws.territoryAddresses.where((a) => a.territoryId == h.territory.id).length} end.',
-                    style: const TextStyle(fontSize: 12),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.polyline_rounded, size: 18),
+                    tooltip: 'Ajustar polígono no mapa',
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _startEditingTerritoryPolygon(h.territory);
+                    },
                   ),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -624,7 +926,7 @@ class _HourglassOverviewFullscreenScreenState
           children: [
             const ListTile(
               title: Text(
-                'Criar no Mapa Geral',
+                'Criar / Gerenciar no Mapa Geral',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
@@ -661,16 +963,112 @@ class _HourglassOverviewFullscreenScreenState
             ),
             ListTile(
               leading: const Icon(Icons.polyline_rounded),
-              title: const Text('Desenhar Novo Polígono'),
+              title: const Text('Desenhar / Ajustar Polígono'),
               onTap: () {
                 Navigator.pop(ctx);
                 _showPolygonTargetPicker(ws);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.auto_awesome_rounded),
+              title: const Text('Central Avançada (Auditoria & Lote)'),
+              onTap: () {
+                Navigator.pop(ctx);
+                showTerritoryManagementCenterSheet(
+                  context,
+                  ref,
+                  ws: ws,
+                  onJumpToTerritory: (tid) =>
+                      setState(() => _selectedTerritoryId = tid),
+                );
               },
             ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _showQuickCheckoutOrReturn(
+    HourglassWorkspace ws,
+    HourglassTerritoryHealth health,
+  ) async {
+    final active = health.activeCheckout;
+    final repo = ref.read(hourglassRepositoryProvider);
+    if (active != null) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Finalizar / Devolver ${health.territory.number}?'),
+          content: Text(
+            'Retirado em ${active.start} por ${health.currentHolderName ?? "-"}. Marcar como finalizado hoje?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Devolver hoje'),
+            ),
+          ],
+        ),
+      );
+      if (ok == true) {
+        await repo.returnTerritory(
+          recordId: active.id,
+          endDate: DateTime.now(),
+        );
+        _showSnack('Território ${health.territory.number} devolvido!');
+      }
+      return;
+    }
+    final pubs = ws.publishers.where((p) => !p.isInactive).toList()
+      ..sort((a, b) => a.fullName.compareTo(b.fullName));
+    if (pubs.isEmpty) {
+      _showSnack('Cadastre um publicador primeiro.');
+      return;
+    }
+    var pubId = pubs.first.id;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text('Designar ${health.territory.number} (S-13)'),
+          content: DropdownButtonFormField<int>(
+            initialValue: pubId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Publicador'),
+            items: [
+              for (final p in pubs)
+                DropdownMenuItem(value: p.id, child: Text(p.fullName)),
+            ],
+            onChanged: (v) {
+              if (v != null) setD(() => pubId = v);
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Designar hoje'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      await repo.checkoutTerritory(
+        territoryId: health.territory.id,
+        userId: pubId,
+        startDate: DateTime.now(),
+      );
+      _showSnack('Território ${health.territory.number} designado!');
+    }
   }
 
   @override
@@ -690,7 +1088,8 @@ class _HourglassOverviewFullscreenScreenState
     }
 
     final layers = <HourglassSlippyTerritoryLayer>[];
-    for (final h in filtered) {
+    for (var i = 0; i < filtered.length; i++) {
+      final h = filtered[i];
       final t = h.territory;
       final polys = t.extractPolygons();
       final anns = t.extractAnnotations();
@@ -700,9 +1099,7 @@ class _HourglassOverviewFullscreenScreenState
           !addrs.any((a) => a.hasValidCoordinates)) {
         continue;
       }
-      final baseColor = _colorMode == 'region'
-          ? _regionColor(t)
-          : _statusColor(h.healthStatus);
+      final baseColor = _territoryColor(h, i);
       layers.add(
         HourglassSlippyTerritoryLayer(
           territory: t,
@@ -710,7 +1107,7 @@ class _HourglassOverviewFullscreenScreenState
           annotations: anns,
           addresses: addrs,
           strokeColor: baseColor,
-          fillColor: baseColor.withValues(alpha: 0.24),
+          fillColor: baseColor.withValues(alpha: 0.26),
           isSelected: _selectedTerritoryId == t.id,
         ),
       );
@@ -734,6 +1131,14 @@ class _HourglassOverviewFullscreenScreenState
                   ? _draftPolygon
                   : null,
               selectedVertexIndex: _selectedDraftVertex,
+              editingTerritoryId:
+                  _mode == HourglassMapInteractionMode.drawPolygon
+                  ? _drawingTerritoryId
+                  : null,
+              editingPolygonIndex:
+                  _mode == HourglassMapInteractionMode.drawPolygon
+                  ? _editingPolygonIndex
+                  : null,
               fitRevision: _fitRevision,
               onLayerStyleChanged: (s) => setState(() => _layerStyle = s),
               onTerritoryTap: (t) {
@@ -743,11 +1148,28 @@ class _HourglassOverviewFullscreenScreenState
               },
               onAddressTap: (addr) {
                 if (_mode == HourglassMapInteractionMode.browse) {
-                  setState(() => _selectedTerritoryId = addr.territoryId);
+                  _openQuickAddressDialog(ws, existing: addr);
                 }
               },
               onAnnotationTap: (ann) {
-                _showSnack('Referência: ${ann.label}');
+                if (_mode != HourglassMapInteractionMode.browse) return;
+                HourglassTerritory? owner;
+                for (final t in ws.territories) {
+                  if (t.extractAnnotations().any(
+                    (a) =>
+                        a.label == ann.label &&
+                        (a.point.latitude - ann.point.latitude).abs() < 1e-7 &&
+                        (a.point.longitude - ann.point.longitude).abs() < 1e-7,
+                  )) {
+                    owner = t;
+                    break;
+                  }
+                }
+                if (owner != null) {
+                  _openQuickAnnotationDialog(owner, ann.point, existing: ann);
+                } else {
+                  _showSnack('Referência: ${ann.label}');
+                }
               },
               onMapTapGeo: (geo) => _handleMapTap(ws, geo),
               onDraftVertexMoved: (idx, next) {
@@ -759,6 +1181,27 @@ class _HourglassOverviewFullscreenScreenState
               },
               onDraftVertexTap: (idx) =>
                   setState(() => _selectedDraftVertex = idx),
+              onDraftMidpointTap: (insertAfter, pt) {
+                setState(() {
+                  final copy = List<GeoPointLatLng>.from(_draftPolygon);
+                  final pos = (insertAfter + 1).clamp(0, copy.length);
+                  copy.insert(pos, pt);
+                  _draftPolygon = copy;
+                  _selectedDraftVertex = pos;
+                });
+              },
+              onDraftVertexLongPress: (idx) {
+                if (_draftPolygon.length <= 3) {
+                  _showSnack('O polígono precisa ter pelo menos 3 vértices.');
+                  return;
+                }
+                setState(() {
+                  final copy = List<GeoPointLatLng>.from(_draftPolygon);
+                  if (idx >= 0 && idx < copy.length) copy.removeAt(idx);
+                  _draftPolygon = copy;
+                  _selectedDraftVertex = null;
+                });
+              },
             ),
           ),
           // Top floating bar
@@ -793,6 +1236,10 @@ class _HourglassOverviewFullscreenScreenState
                         ),
                         child: SegmentedButton<String>(
                           segments: const [
+                            ButtonSegment(
+                              value: 'distinct',
+                              label: Text('Cores'),
+                            ),
                             ButtonSegment(value: 'health', label: Text('S-13')),
                             ButtonSegment(
                               value: 'region',
@@ -812,6 +1259,19 @@ class _HourglassOverviewFullscreenScreenState
                       onPressed: () => _showCoverageSheet(ws, filtered),
                     ),
                     IconButton.filledTonal(
+                      tooltip: 'Gerar cores distintas para todos',
+                      icon: const Icon(Icons.palette_outlined),
+                      onPressed: () async {
+                        final n = await ref
+                            .read(hourglassRepositoryProvider)
+                            .assignDistinctColorsToAllTerritories();
+                        setState(() => _colorMode = 'distinct');
+                        _showSnack(
+                          'Cores distintas aplicadas a $n territórios!',
+                        );
+                      },
+                    ),
+                    IconButton.filledTonal(
                       tooltip: 'Enquadrar todos os territórios',
                       icon: const Icon(Icons.fit_screen_rounded),
                       onPressed: () => setState(() => _fitRevision++),
@@ -821,26 +1281,32 @@ class _HourglassOverviewFullscreenScreenState
               ),
             ),
           ),
-          // Active drawing / add mode banner
+          // Active drawing / polygon editing banner
           if (_mode != HourglassMapInteractionMode.browse)
             Positioned(
               left: 12,
               right: 12,
-              bottom: 92,
-              child: Card(
-                color: const Color(0xFF0F172A),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
+              bottom: 24,
+              child: SafeArea(
+                child: Card(
+                  color: const Color(0xFF0F172A),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.spaceBetween,
+                      children: [
+                        Text(
                           switch (_mode) {
                             HourglassMapInteractionMode.drawPolygon =>
-                              'Desenhando polígono (${_draftPolygon.length} pts)',
+                              _editingPolygonIndex != null
+                                  ? 'Ajustando limites (${_draftPolygon.length} vértices) · arraste ou toque "+"'
+                                  : 'Novo polígono (${_draftPolygon.length} pts)',
                             HourglassMapInteractionMode.addAddress =>
                               'Toque no mapa para cadastrar novo endereço',
                             HourglassMapInteractionMode.addAnnotation =>
@@ -850,45 +1316,89 @@ class _HourglassOverviewFullscreenScreenState
                           style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w600,
+                            fontSize: 12.5,
                           ),
                         ),
-                      ),
-                      if (_mode == HourglassMapInteractionMode.drawPolygon &&
-                          _draftPolygon.isNotEmpty)
-                        IconButton(
-                          tooltip: 'Desfazer último ponto',
-                          icon: const Icon(
-                            Icons.undo_rounded,
-                            color: Colors.white,
-                          ),
-                          onPressed: () => setState(() {
-                            _draftPolygon = _draftPolygon.sublist(
-                              0,
-                              _draftPolygon.length - 1,
-                            );
-                          }),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_mode ==
+                                    HourglassMapInteractionMode.drawPolygon &&
+                                _selectedDraftVertex != null &&
+                                _draftPolygon.length > 3)
+                              IconButton(
+                                tooltip: 'Remover vértice selecionado',
+                                icon: const Icon(
+                                  Icons.delete_forever_rounded,
+                                  color: Colors.redAccent,
+                                ),
+                                onPressed: () => setState(() {
+                                  final copy = List<GeoPointLatLng>.from(
+                                    _draftPolygon,
+                                  );
+                                  copy.removeAt(_selectedDraftVertex!);
+                                  _draftPolygon = copy;
+                                  _selectedDraftVertex = null;
+                                }),
+                              ),
+                            if (_mode ==
+                                    HourglassMapInteractionMode.drawPolygon &&
+                                _editingPolygonIndex != null)
+                              IconButton(
+                                tooltip: 'Excluir polígono inteiro',
+                                icon: const Icon(
+                                  Icons.layers_clear_rounded,
+                                  color: Colors.amberAccent,
+                                ),
+                                onPressed: () => _deleteActivePolygon(ws),
+                              ),
+                            if (_mode ==
+                                    HourglassMapInteractionMode.drawPolygon &&
+                                _draftPolygon.isNotEmpty)
+                              IconButton(
+                                tooltip: 'Desfazer último ponto',
+                                icon: const Icon(
+                                  Icons.undo_rounded,
+                                  color: Colors.white,
+                                ),
+                                onPressed: () => setState(() {
+                                  _draftPolygon = _draftPolygon.sublist(
+                                    0,
+                                    _draftPolygon.length - 1,
+                                  );
+                                  _selectedDraftVertex = null;
+                                }),
+                              ),
+                            if (_mode ==
+                                    HourglassMapInteractionMode.drawPolygon &&
+                                _draftPolygon.length >= 3)
+                              FilledButton(
+                                onPressed: () => _saveDraftPolygon(ws),
+                                child: const Text('Salvar Limites'),
+                              ),
+                            IconButton(
+                              tooltip: 'Cancelar modo',
+                              icon: const Icon(
+                                Icons.close,
+                                color: Colors.white70,
+                              ),
+                              onPressed: () => setState(() {
+                                _mode = HourglassMapInteractionMode.browse;
+                                _draftPolygon = [];
+                                _drawingTerritoryId = null;
+                                _editingPolygonIndex = null;
+                                _selectedDraftVertex = null;
+                              }),
+                            ),
+                          ],
                         ),
-                      if (_mode == HourglassMapInteractionMode.drawPolygon &&
-                          _draftPolygon.length >= 3)
-                        FilledButton(
-                          onPressed: () => _saveDraftPolygon(ws),
-                          child: const Text('Salvar'),
-                        ),
-                      IconButton(
-                        tooltip: 'Cancelar modo',
-                        icon: const Icon(Icons.close, color: Colors.white70),
-                        onPressed: () => setState(() {
-                          _mode = HourglassMapInteractionMode.browse;
-                          _draftPolygon = [];
-                          _drawingTerritoryId = null;
-                        }),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          // Selected territory coverage & action card
+          // Selected territory full-editing panel directly on Mapa Geral
           if (selectedHealth != null &&
               _mode == HourglassMapInteractionMode.browse)
             Positioned(
@@ -906,6 +1416,18 @@ class _HourglassOverviewFullscreenScreenState
                       children: [
                         Row(
                           children: [
+                            Container(
+                              width: 14,
+                              height: 14,
+                              margin: const EdgeInsets.only(right: 8),
+                              decoration: BoxDecoration(
+                                color: Color(
+                                  selectedHealth.territory
+                                      .resolvedPolygonColorInt(),
+                                ),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
                             Expanded(
                               child: Text(
                                 '${selectedHealth.territory.number} · ${selectedHealth.territory.locality}',
@@ -955,37 +1477,185 @@ class _HourglassOverviewFullscreenScreenState
                           runSpacing: 6,
                           children: [
                             FilledButton.icon(
+                              key: const Key('btn_overview_adjust_polygon'),
                               icon: const Icon(
-                                Icons.edit_location_alt,
+                                Icons.polyline_rounded,
                                 size: 16,
                               ),
-                              label: const Text('Entrar / Editar'),
+                              label: Text(
+                                selectedHealth.territory
+                                        .extractPolygons()
+                                        .isEmpty
+                                    ? 'Desenhar Polígono'
+                                    : 'Ajustar Limites',
+                              ),
+                              onPressed: () => _startEditingTerritoryPolygon(
+                                selectedHealth.territory,
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('btn_overview_change_color'),
+                              icon: const Icon(
+                                Icons.palette_outlined,
+                                size: 16,
+                              ),
+                              label: const Text('Cor'),
+                              onPressed: () => showTerritoryColorPickerDialog(
+                                context,
+                                ref,
+                                territory: selectedHealth.territory,
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('btn_overview_edit_details'),
+                              icon: const Icon(Icons.edit_outlined, size: 16),
+                              label: const Text('Nome / Dados'),
+                              onPressed: () => showTerritoryDetailsEditorDialog(
+                                context,
+                                ref,
+                                territory: selectedHealth.territory,
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              icon: const Icon(
+                                Icons.assignment_turned_in_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                selectedHealth.activeCheckout != null
+                                    ? 'Devolver S-13'
+                                    : 'Designar S-13',
+                              ),
+                              onPressed: () => _showQuickCheckoutOrReturn(
+                                ws,
+                                selectedHealth,
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              icon: const Icon(
+                                Icons.copy_all_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('Clonar'),
+                              onPressed: () async {
+                                final cloned = await showCloneTerritoryDialog(
+                                  context,
+                                  ref,
+                                  source: selectedHealth.territory,
+                                );
+                                if (cloned != null && mounted) {
+                                  setState(
+                                    () => _selectedTerritoryId = cloned.id,
+                                  );
+                                }
+                              },
+                            ),
+                            OutlinedButton.icon(
+                              icon: const Icon(
+                                Icons.list_alt_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('Endereços'),
                               onPressed: () => HourglassGeoJsonMapDialog.show(
                                 context,
                                 selectedHealth.territory.id,
                               ),
                             ),
-                            OutlinedButton.icon(
-                              icon: const Icon(Icons.polyline, size: 16),
-                              label: const Text('Polígono'),
-                              onPressed: () => setState(() {
-                                _drawingTerritoryId =
-                                    selectedHealth.territory.id;
-                                _draftPolygon = [];
-                                _mode = HourglassMapInteractionMode.drawPolygon;
-                              }),
-                            ),
-                            if (widget.onExportMapsPdf != null)
-                              OutlinedButton.icon(
-                                icon: const Icon(
-                                  Icons.picture_as_pdf_outlined,
-                                  size: 16,
+                            PopupMenuButton<String>(
+                              icon: const Icon(Icons.more_horiz_rounded),
+                              tooltip: 'Mais ações',
+                              onSelected: (act) async {
+                                final t = selectedHealth.territory;
+                                if (act == 'add_poly') {
+                                  setState(() {
+                                    _drawingTerritoryId = t.id;
+                                    _editingPolygonIndex = null;
+                                    _draftPolygon = [];
+                                    _mode =
+                                        HourglassMapInteractionMode.drawPolygon;
+                                  });
+                                } else if (act == 'add_addr') {
+                                  setState(() {
+                                    _mode =
+                                        HourglassMapInteractionMode.addAddress;
+                                  });
+                                } else if (act == 'add_ann') {
+                                  setState(() {
+                                    _mode = HourglassMapInteractionMode
+                                        .addAnnotation;
+                                  });
+                                } else if (act == 'pdf' &&
+                                    widget.onExportMapsPdf != null) {
+                                  await widget.onExportMapsPdf!([t]);
+                                } else if (act == 'delete') {
+                                  final ok = await showDialog<bool>(
+                                    context: context,
+                                    builder: (ctx) => AlertDialog(
+                                      title: Text('Excluir ${t.number}?'),
+                                      content: const Text(
+                                        'Remove o cartão, endereços e histórico S-13 vinculados.',
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () =>
+                                              Navigator.pop(ctx, false),
+                                          child: const Text('Cancelar'),
+                                        ),
+                                        FilledButton(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: Colors.redAccent,
+                                          ),
+                                          onPressed: () =>
+                                              Navigator.pop(ctx, true),
+                                          child: const Text('Excluir'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (ok == true) {
+                                    await ref
+                                        .read(hourglassRepositoryProvider)
+                                        .deleteTerritory(t.id);
+                                    if (mounted) {
+                                      setState(
+                                        () => _selectedTerritoryId = null,
+                                      );
+                                      _showSnack(
+                                        'Território ${t.number} excluído.',
+                                      );
+                                    }
+                                  }
+                                }
+                              },
+                              itemBuilder: (_) => [
+                                const PopupMenuItem(
+                                  value: 'add_poly',
+                                  child: Text('Adicionar outro polígono'),
                                 ),
-                                label: const Text('PDF'),
-                                onPressed: () => widget.onExportMapsPdf!([
-                                  selectedHealth.territory,
-                                ]),
-                              ),
+                                const PopupMenuItem(
+                                  value: 'add_addr',
+                                  child: Text('Adicionar endereço neste mapa'),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'add_ann',
+                                  child: Text(
+                                    'Adicionar referência neste mapa',
+                                  ),
+                                ),
+                                if (widget.onExportMapsPdf != null)
+                                  const PopupMenuItem(
+                                    value: 'pdf',
+                                    child: Text('Exportar PDF do cartão'),
+                                  ),
+                                const PopupMenuItem(
+                                  value: 'delete',
+                                  child: Text(
+                                    'Excluir território',
+                                    style: TextStyle(color: Colors.redAccent),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ],
                         ),
                       ],

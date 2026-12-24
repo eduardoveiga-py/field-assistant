@@ -19,6 +19,7 @@ import '../../providers.dart';
 import '../../widgets/collapsible_filter_header.dart';
 import 'hourglass_geojson_map_dialog.dart';
 import 'hourglass_overview_fullscreen_screen.dart';
+import 'hourglass_s13_management_dialogs.dart';
 import 'hourglass_slippy_map_widget.dart';
 
 /// Aba 4 — Territórios, Filtros do Hourglass (Cidade/Lago Grande/Betânia/Comunidades),
@@ -60,7 +61,7 @@ class _HourglassTerritoriesTabState
   bool _onlyMissingPolygon = false;
   bool _onlyWithAddresses = false;
   String _subView = 'cards'; // 'cards', 's13', 'map'
-  String _mapColorMode = 'health'; // 'health', 'region'
+  String _mapColorMode = 'distinct'; // 'distinct', 'health', 'region'
   int? _closingServiceYear; // null = janela móvel 180d
   int? _s13ServiceYear; // null = ano de serviço corrente (quando !_s13AllYears)
   bool _s13AllYears = false;
@@ -3309,6 +3310,61 @@ class _HourglassTerritoriesTabState
                   style: TextStyle(fontSize: 12, color: Colors.grey),
                 ),
                 const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    OutlinedButton.icon(
+                      key: const Key('btn_s13_copy_all'),
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('Copiar S-13'),
+                      onPressed: () => showS13CopySheet(
+                        context,
+                        ws: ws,
+                        filteredTerritoryIds: {
+                          for (final r in sheetRows) r.health.territory.id,
+                        },
+                        serviceYear: activeS13Sy,
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('btn_s13_paste'),
+                      icon: const Icon(
+                        Icons.content_paste_go_rounded,
+                        size: 16,
+                      ),
+                      label: const Text('Colar Marcações'),
+                      onPressed: () => showS13PasteDialog(context, ref, ws: ws),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('btn_s13_clear_all'),
+                      icon: const Icon(
+                        Icons.delete_sweep_outlined,
+                        size: 16,
+                        color: Colors.redAccent,
+                      ),
+                      label: const Text(
+                        'Apagar Tudo',
+                        style: TextStyle(color: Colors.redAccent),
+                      ),
+                      onPressed: () =>
+                          showS13ClearConfirmDialog(context, ref, ws: ws),
+                    ),
+                    FilledButton.tonalIcon(
+                      key: const Key('btn_s13_management_center'),
+                      icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                      label: const Text('Gestão Avançada'),
+                      onPressed: () => showTerritoryManagementCenterSheet(
+                        context,
+                        ref,
+                        ws: ws,
+                        onJumpToTerritory: (tid) =>
+                            HourglassGeoJsonMapDialog.show(context, tid),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
                 if (sheetRows.isEmpty)
                   const Padding(
                     padding: EdgeInsets.all(16),
@@ -3475,6 +3531,19 @@ class _HourglassTerritoriesTabState
                                           row.health,
                                         ),
                                       ),
+                                      IconButton(
+                                        tooltip: 'Clonar território',
+                                        icon: const Icon(
+                                          Icons.copy_all_rounded,
+                                          size: 18,
+                                        ),
+                                        onPressed: () =>
+                                            showCloneTerritoryDialog(
+                                              context,
+                                              ref,
+                                              source: row.health.territory,
+                                            ),
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -3498,7 +3567,8 @@ class _HourglassTerritoriesTabState
     Map<int, List<HourglassTerritoryAddress>> addrsByTid,
   ) {
     final layers = <HourglassSlippyTerritoryLayer>[];
-    for (final h in filteredHealth) {
+    for (var i = 0; i < filteredHealth.length; i++) {
+      final h = filteredHealth[i];
       final t = h.territory;
       final polys = t.extractPolygons();
       final anns = t.extractAnnotations();
@@ -3508,9 +3578,11 @@ class _HourglassTerritoriesTabState
           anns.isNotEmpty ||
           addrs.any((a) => a.latitude != null && a.longitude != null);
       if (!hasAnyGeo) continue;
-      final baseColor = _mapColorMode == 'region'
-          ? _regionColor(t)
-          : _statusColor(h.healthStatus);
+      final baseColor = switch (_mapColorMode) {
+        'health' => _statusColor(h.healthStatus),
+        'region' => _regionColor(t),
+        _ => Color(t.resolvedPolygonColorInt(fallbackIndex: i)),
+      };
       layers.add(
         HourglassSlippyTerritoryLayer(
           territory: t,
@@ -3583,8 +3655,9 @@ class _HourglassTerritoriesTabState
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               child: SegmentedButton<String>(
                 segments: const [
-                  ButtonSegment(value: 'health', label: Text('Cor S-13')),
-                  ButtonSegment(value: 'region', label: Text('Cor Região')),
+                  ButtonSegment(value: 'distinct', label: Text('Cores')),
+                  ButtonSegment(value: 'health', label: Text('S-13')),
+                  ButtonSegment(value: 'region', label: Text('Região')),
                 ],
                 selected: {_mapColorMode},
                 onSelectionChanged: (s) =>

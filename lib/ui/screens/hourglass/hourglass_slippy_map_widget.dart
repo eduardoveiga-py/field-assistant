@@ -44,6 +44,8 @@ class HourglassSlippyMapWidget extends StatefulWidget {
   final HourglassMapInteractionMode mode;
   final List<GeoPointLatLng>? draftPolygonRing;
   final int? selectedVertexIndex;
+  final int? editingTerritoryId;
+  final int? editingPolygonIndex;
   final MapLayerStyle initialLayerStyle;
   final ValueChanged<MapLayerStyle>? onLayerStyleChanged;
   final int? selectedDistanceMeters;
@@ -51,6 +53,9 @@ class HourglassSlippyMapWidget extends StatefulWidget {
   final ValueChanged<GeoPointLatLng>? onMapTapGeo;
   final void Function(int index, GeoPointLatLng nextPoint)? onDraftVertexMoved;
   final ValueChanged<int>? onDraftVertexTap;
+  final void Function(int insertAfterIndex, GeoPointLatLng point)?
+  onDraftMidpointTap;
+  final ValueChanged<int>? onDraftVertexLongPress;
   final ValueChanged<HourglassTerritory>? onTerritoryTap;
   final ValueChanged<HourglassTerritoryAddress>? onAddressTap;
   final ValueChanged<HourglassMapAnnotation>? onAnnotationTap;
@@ -62,6 +67,8 @@ class HourglassSlippyMapWidget extends StatefulWidget {
     this.mode = HourglassMapInteractionMode.browse,
     this.draftPolygonRing,
     this.selectedVertexIndex,
+    this.editingTerritoryId,
+    this.editingPolygonIndex,
     this.initialLayerStyle = MapLayerStyle.standard,
     this.onLayerStyleChanged,
     this.selectedDistanceMeters,
@@ -69,6 +76,8 @@ class HourglassSlippyMapWidget extends StatefulWidget {
     this.onMapTapGeo,
     this.onDraftVertexMoved,
     this.onDraftVertexTap,
+    this.onDraftMidpointTap,
+    this.onDraftVertexLongPress,
     this.onTerritoryTap,
     this.onAddressTap,
     this.onAnnotationTap,
@@ -557,6 +566,8 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                           painter: _SlippyPolygonPainter(
                             layers: widget.layers,
                             draftRing: draftPts,
+                            editingTerritoryId: widget.editingTerritoryId,
+                            editingPolygonIndex: widget.editingPolygonIndex,
                             project: toScreen,
                             displacedPins: [
                               for (final p in singleLayerPins)
@@ -806,7 +817,69 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                             );
                           }(),
 
-                    // 6. Alças arrastáveis dos vértices quando em modo Desenhar/Ajustar Polígono
+                    // 6. Pontos médios (+) para inserir vértices entre marcações + alças arrastáveis
+                    if (widget.mode ==
+                            HourglassMapInteractionMode.drawPolygon &&
+                        draftPts.length >= 2 &&
+                        widget.onDraftMidpointTap != null)
+                      for (
+                        var i = 0;
+                        i <
+                            (draftPts.length >= 3
+                                ? draftPts.length
+                                : draftPts.length - 1);
+                        i++
+                      )
+                        () {
+                          final a = draftPts[i];
+                          final b = draftPts[(i + 1) % draftPts.length];
+                          final mid = GeoPointLatLng(
+                            (a.latitude + b.latitude) / 2.0,
+                            (a.longitude + b.longitude) / 2.0,
+                          );
+                          final sp = toScreen(mid);
+                          if (sp.dx < -20 ||
+                              sp.dy < -20 ||
+                              sp.dx > vw + 20 ||
+                              sp.dy > vh + 20) {
+                            return const SizedBox.shrink();
+                          }
+                          return Positioned(
+                            left: sp.dx - 10,
+                            top: sp.dy - 10,
+                            child: Tooltip(
+                              message: 'Inserir novo vértice aqui',
+                              child: GestureDetector(
+                                onTap: () =>
+                                    widget.onDraftMidpointTap?.call(i, mid),
+                                child: Container(
+                                  width: 20,
+                                  height: 20,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.92),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: const Color(0xFFD97706),
+                                      width: 1.6,
+                                    ),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Colors.black26,
+                                        blurRadius: 2,
+                                      ),
+                                    ],
+                                  ),
+                                  child: const Icon(
+                                    Icons.add,
+                                    size: 13,
+                                    color: Color(0xFFD97706),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }(),
                     if (widget.mode == HourglassMapInteractionMode.drawPolygon)
                       for (var i = 0; i < draftPts.length; i++)
                         () {
@@ -819,10 +892,12 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                           }
                           final selected = widget.selectedVertexIndex == i;
                           return Positioned(
-                            left: sp.dx - 13,
-                            top: sp.dy - 13,
+                            left: sp.dx - 14,
+                            top: sp.dy - 14,
                             child: GestureDetector(
                               onTap: () => widget.onDraftVertexTap?.call(i),
+                              onLongPress: () =>
+                                  widget.onDraftVertexLongPress?.call(i),
                               onPanUpdate: (details) {
                                 final curScreen = toScreen(draftPts[i]);
                                 final movedGeo = toGeo(
@@ -831,17 +906,17 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                                 widget.onDraftVertexMoved?.call(i, movedGeo);
                               },
                               child: Container(
-                                width: 26,
-                                height: 26,
+                                width: 28,
+                                height: 28,
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
                                   color: selected
-                                      ? const Color(0xFFF59E0B)
+                                      ? const Color(0xFFDC2626)
                                       : const Color(0xFF0284C7),
                                   shape: BoxShape.circle,
                                   border: Border.all(
                                     color: Colors.white,
-                                    width: 2,
+                                    width: 2.2,
                                   ),
                                   boxShadow: const [
                                     BoxShadow(
@@ -854,7 +929,7 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                                   '${i + 1}',
                                   style: const TextStyle(
                                     color: Colors.white,
-                                    fontSize: 9.5,
+                                    fontSize: 10,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
@@ -1179,12 +1254,16 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
 class _SlippyPolygonPainter extends CustomPainter {
   final List<HourglassSlippyTerritoryLayer> layers;
   final List<GeoPointLatLng> draftRing;
+  final int? editingTerritoryId;
+  final int? editingPolygonIndex;
   final Offset Function(GeoPointLatLng pt) project;
   final List<({Offset exact, Offset pin})> displacedPins;
 
   _SlippyPolygonPainter({
     required this.layers,
     required this.draftRing,
+    this.editingTerritoryId,
+    this.editingPolygonIndex,
     required this.project,
     this.displacedPins = const [],
   });
@@ -1197,11 +1276,19 @@ class _SlippyPolygonPainter extends CustomPainter {
         ..style = PaintingStyle.fill;
       final strokePaint = Paint()
         ..color = l.strokeColor
-        ..strokeWidth = l.isSelected ? 3.0 : 2.2
+        ..strokeWidth = l.isSelected ? 3.2 : 2.2
         ..strokeJoin = StrokeJoin.round
         ..style = PaintingStyle.stroke;
 
-      for (final ring in l.polygons) {
+      for (var ri = 0; ri < l.polygons.length; ri++) {
+        // Quando editando um polígono específico no Mapa Geral, oculta a cópia estática dele
+        // mantendo TODOS os demais territórios visíveis ao redor como referência.
+        if (editingTerritoryId == l.territory.id &&
+            editingPolygonIndex == ri &&
+            draftRing.isNotEmpty) {
+          continue;
+        }
+        final ring = l.polygons[ri];
         if (ring.length < 3) continue;
         final path = Path();
         final first = project(ring.first);

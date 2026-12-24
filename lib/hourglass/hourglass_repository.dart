@@ -616,6 +616,372 @@ class HourglassRepository {
     await _saveTerritoriesSlice(ws.copyWith(territoryRecords: updated));
   }
 
+  static const String _s13UndoBackupKey = 'hourglass_s13_undo_backup_v1';
+
+  Future<void> _saveS13UndoSnapshot(
+    List<HourglassTerritoryRecord> records,
+  ) async {
+    final payload = jsonEncode({
+      'savedAt': DateTime.now().toUtc().toIso8601String(),
+      'records': records.map((r) => r.toJson()).toList(),
+    });
+    await db
+        .into(db.appKvStore)
+        .insertOnConflictUpdate(
+          AppKvStoreCompanion.insert(
+            key: _s13UndoBackupKey,
+            value: payload,
+            updatedAt: drift.Value(DateTime.now().toUtc()),
+          ),
+        );
+  }
+
+  Future<bool> hasLastS13Backup() async {
+    final row = await (db.select(
+      db.appKvStore,
+    )..where((t) => t.key.equals(_s13UndoBackupKey))).getSingleOrNull();
+    return row != null && row.value.trim().isNotEmpty;
+  }
+
+  /// Apaga todos os registros S-13 salvando backup automático para desfazer.
+  Future<int> clearAllTerritoryRecords() async {
+    final ws = await loadWorkspace();
+    final previousCount = ws.territoryRecords.length;
+    await _saveS13UndoSnapshot(ws.territoryRecords);
+    await _saveTerritoriesSlice(ws.copyWith(territoryRecords: const []));
+    return previousCount;
+  }
+
+  /// Substitui ou mescla registros S-13 salvando backup automático para desfazer.
+  Future<void> applyImportedTerritoryRecords({
+    required List<HourglassTerritoryRecord> records,
+    required bool replaceExisting,
+  }) async {
+    final ws = await loadWorkspace();
+    await _saveS13UndoSnapshot(ws.territoryRecords);
+    var nextId = replaceExisting
+        ? 1
+        : (ws.territoryRecords.fold<int>(0, (m, r) => r.id > m ? r.id : m) + 1);
+    final prepared = <HourglassTerritoryRecord>[
+      for (final r in records)
+        HourglassTerritoryRecord(
+          id: nextId++,
+          territoryId: r.territoryId,
+          userId: r.userId,
+          start: r.start,
+          end: r.end,
+          tags: r.tags,
+          raw: r.raw,
+        ),
+    ];
+    final finalList = replaceExisting
+        ? prepared
+        : [...ws.territoryRecords, ...prepared];
+    await _saveTerritoriesSlice(ws.copyWith(territoryRecords: finalList));
+  }
+
+  /// Restaura o último snapshot S-13 salvo antes de limpar ou colar em lote.
+  Future<int> restoreLastS13Backup() async {
+    final row = await (db.select(
+      db.appKvStore,
+    )..where((t) => t.key.equals(_s13UndoBackupKey))).getSingleOrNull();
+    if (row == null || row.value.trim().isEmpty) return 0;
+    final decoded = jsonDecode(row.value) as Map<String, dynamic>;
+    final rawList = decoded['records'] as List<dynamic>? ?? const [];
+    final restored = rawList
+        .whereType<Map>()
+        .map(
+          (m) =>
+              HourglassTerritoryRecord.fromJson(Map<String, dynamic>.from(m)),
+        )
+        .toList();
+    final ws = await loadWorkspace();
+    await _saveTerritoriesSlice(ws.copyWith(territoryRecords: restored));
+    return restored.length;
+  }
+
+  /// Clona um território com opções granulares (polígono, referências, endereços, tags e S-13).
+  Future<HourglassTerritory> cloneTerritory({
+    required int sourceTerritoryId,
+    String? newNumber,
+    bool clonePolygon = true,
+    bool cloneAnnotations = true,
+    bool cloneAddresses = true,
+    bool cloneTags = true,
+    bool cloneRecords = false,
+  }) async {
+    final ws = await loadWorkspace();
+    final src = ws.territories
+        .where((t) => t.id == sourceTerritoryId)
+        .firstOrNull;
+    if (src == null) {
+      throw ArgumentError('Território #$sourceTerritoryId não encontrado.');
+    }
+    final nextTerrId =
+        ws.territories.fold<int>(0, (m, t) => t.id > m ? t.id : m) + 1;
+    final clonedNumber = (newNumber != null && newNumber.trim().isNotEmpty)
+        ? newNumber.trim()
+        : '${src.number}-COPIA';
+    final cloned = src.copyWith(
+      id: nextTerrId,
+      number: clonedNumber,
+      boundariesJson: clonePolygon ? src.boundariesJson : '',
+      annotationsJson: cloneAnnotations ? src.annotationsJson : '',
+      tagObjects: cloneTags ? List.from(src.tagObjects) : const [],
+      polygonColorHex: HourglassTerritory.defaultDistinctColorHex(
+        nextTerrId - 1,
+      ),
+    );
+    final nextTerrs = [...ws.territories, cloned];
+    final nextAddrs = List<HourglassTerritoryAddress>.from(
+      ws.territoryAddresses,
+    );
+    if (cloneAddresses) {
+      var nextAddrId =
+          nextAddrs.fold<int>(0, (m, a) => a.id > m ? a.id : m) + 1;
+      for (final a in ws.territoryAddresses.where(
+        (x) => x.territoryId == sourceTerritoryId,
+      )) {
+        nextAddrs.add(
+          HourglassTerritoryAddress(
+            id: nextAddrId++,
+            territoryId: nextTerrId,
+            sortOrder: a.sortOrder,
+            line1: a.line1,
+            line2: a.line2,
+            city: a.city,
+            state: a.state,
+            postalcode: a.postalcode,
+            notes: a.notes,
+            name: a.name,
+            phone: a.phone,
+            dnc: a.dnc,
+            lang: a.lang,
+            status: a.status,
+            longitude: a.longitude,
+            latitude: a.latitude,
+            hideOnMap: a.hideOnMap,
+            tagObjects: List.from(a.tagObjects),
+            raw: Map<String, dynamic>.from(a.raw)
+              ..remove('fa_worked_record_id')
+              ..remove('fa_worked_at')
+              ..remove('fa_worked_by'),
+          ),
+        );
+      }
+    }
+    final nextRecs = List<HourglassTerritoryRecord>.from(ws.territoryRecords);
+    if (cloneRecords) {
+      var nextRecId = nextRecs.fold<int>(0, (m, r) => r.id > m ? r.id : m) + 1;
+      for (final r in ws.territoryRecords.where(
+        (x) => x.territoryId == sourceTerritoryId,
+      )) {
+        nextRecs.add(
+          HourglassTerritoryRecord(
+            id: nextRecId++,
+            territoryId: nextTerrId,
+            userId: r.userId,
+            start: r.start,
+            end: r.end,
+            tags: List.from(r.tags),
+            raw: Map<String, dynamic>.from(r.raw),
+          ),
+        );
+      }
+    }
+    await _saveTerritoriesSlice(
+      ws.copyWith(territories: nextTerrs, territoryRecords: nextRecs),
+    );
+    await _saveAddressesSlice(
+      (await loadWorkspace()).copyWith(territoryAddresses: nextAddrs),
+    );
+    return cloned;
+  }
+
+  /// Exclui um território junto com seus endereços e registros S-13.
+  Future<void> deleteTerritory(int territoryId) async {
+    await bulkDeleteTerritories([territoryId]);
+  }
+
+  Future<void> bulkDeleteTerritories(List<int> territoryIds) async {
+    if (territoryIds.isEmpty) return;
+    final idSet = territoryIds.toSet();
+    final ws = await loadWorkspace();
+    await _saveS13UndoSnapshot(ws.territoryRecords);
+    await _saveTerritoriesSlice(
+      ws.copyWith(
+        territories: ws.territories
+            .where((t) => !idSet.contains(t.id))
+            .toList(),
+        territoryRecords: ws.territoryRecords
+            .where((r) => !idSet.contains(r.territoryId))
+            .toList(),
+      ),
+    );
+    final refreshed = await loadWorkspace();
+    await _saveAddressesSlice(
+      refreshed.copyWith(
+        territoryAddresses: refreshed.territoryAddresses
+            .where((a) => !idSet.contains(a.territoryId))
+            .toList(),
+      ),
+    );
+  }
+
+  /// Mescla territórios secundários dentro do principal (polígonos, referências, endereços, tags e S-13).
+  Future<HourglassTerritory> mergeTerritories({
+    required int primaryTerritoryId,
+    required List<int> secondaryTerritoryIds,
+  }) async {
+    final secSet = secondaryTerritoryIds
+        .where((id) => id != primaryTerritoryId)
+        .toSet();
+    if (secSet.isEmpty) {
+      final ws = await loadWorkspace();
+      return ws.territories.firstWhere((t) => t.id == primaryTerritoryId);
+    }
+    final ws = await loadWorkspace();
+    await _saveS13UndoSnapshot(ws.territoryRecords);
+    final primary = ws.territories.firstWhere(
+      (t) => t.id == primaryTerritoryId,
+    );
+    final secondaries = ws.territories
+        .where((t) => secSet.contains(t.id))
+        .toList();
+
+    final mergedPolys = <List<GeoPointLatLng>>[...primary.extractPolygons()];
+    final mergedAnns = <HourglassMapAnnotation>[
+      ...primary.extractAnnotations(),
+    ];
+    final tagByLower = <String, HourglassTerritoryTag>{
+      for (final tg in primary.tagObjects) tg.displayName.toLowerCase(): tg,
+    };
+    for (final s in secondaries) {
+      mergedPolys.addAll(s.extractPolygons());
+      mergedAnns.addAll(s.extractAnnotations());
+      for (final tg in s.tagObjects) {
+        tagByLower.putIfAbsent(tg.displayName.toLowerCase(), () => tg);
+      }
+    }
+    final updatedPrimary = primary.copyWith(
+      boundariesJson: HourglassTerritory.encodeMultiPolygonJson(mergedPolys),
+      annotationsJson: HourglassTerritory.encodeAnnotationsJson(mergedAnns),
+      tagObjects: tagByLower.values.toList(),
+    );
+
+    final nextTerrs = [
+      for (final t in ws.territories)
+        if (t.id == primaryTerritoryId)
+          updatedPrimary
+        else if (!secSet.contains(t.id))
+          t,
+    ];
+    final nextRecs = [
+      for (final r in ws.territoryRecords)
+        secSet.contains(r.territoryId)
+            ? r.copyWith(territoryId: primaryTerritoryId)
+            : r,
+    ];
+    final nextAddrs = [
+      for (final a in ws.territoryAddresses)
+        secSet.contains(a.territoryId)
+            ? a.copyWith(territoryId: primaryTerritoryId)
+            : a,
+    ];
+    await _saveTerritoriesSlice(
+      ws.copyWith(territories: nextTerrs, territoryRecords: nextRecs),
+    );
+    await _saveAddressesSlice(
+      (await loadWorkspace()).copyWith(territoryAddresses: nextAddrs),
+    );
+    return updatedPrimary;
+  }
+
+  /// Atribui cores fortemente distintas para todos os territórios (ou subset informado).
+  Future<int> assignDistinctColorsToAllTerritories({
+    List<int>? territoryIds,
+  }) async {
+    final ws = await loadWorkspace();
+    final filter = territoryIds?.toSet();
+    final sorted = List<HourglassTerritory>.from(ws.territories)
+      ..sort((a, b) => a.number.compareTo(b.number));
+    final colorById = <int, String>{};
+    for (var i = 0; i < sorted.length; i++) {
+      if (filter == null || filter.contains(sorted[i].id)) {
+        colorById[sorted[i].id] = HourglassTerritory.defaultDistinctColorHex(i);
+      }
+    }
+    final updated = [
+      for (final t in ws.territories)
+        if (colorById.containsKey(t.id))
+          t.copyWith(polygonColorHex: colorById[t.id])
+        else
+          t,
+    ];
+    await _saveTerritoriesSlice(ws.copyWith(territories: updated));
+    return colorById.length;
+  }
+
+  Future<void> bulkUpdateTerritoryTags({
+    required List<int> territoryIds,
+    String? addTag,
+    String? removeTag,
+  }) async {
+    final idSet = territoryIds.toSet();
+    final addClean = addTag?.trim() ?? '';
+    final remLower = removeTag?.trim().toLowerCase() ?? '';
+    if (idSet.isEmpty || (addClean.isEmpty && remLower.isEmpty)) return;
+    final ws = await loadWorkspace();
+    final updated = [
+      for (final t in ws.territories)
+        if (!idSet.contains(t.id))
+          t
+        else
+          () {
+            var tags = List<HourglassTerritoryTag>.from(t.tagObjects);
+            if (remLower.isNotEmpty) {
+              tags.removeWhere(
+                (tg) => tg.displayName.toLowerCase() == remLower,
+              );
+            }
+            if (addClean.isNotEmpty &&
+                !tags.any(
+                  (tg) =>
+                      tg.displayName.toLowerCase() == addClean.toLowerCase(),
+                )) {
+              tags.add(HourglassTerritoryTag(name: addClean, category: 'terr'));
+            }
+            return t.copyWith(tagObjects: tags);
+          }(),
+    ];
+    await _saveTerritoriesSlice(ws.copyWith(territories: updated));
+  }
+
+  Future<int> bulkReturnActiveTerritories({
+    required List<int> territoryIds,
+    required DateTime endDate,
+  }) async {
+    final idSet = territoryIds.toSet();
+    final dateStr =
+        '${endDate.year}-${endDate.month.toString().padLeft(2, '0')}-${endDate.day.toString().padLeft(2, '0')}';
+    final ws = await loadWorkspace();
+    var count = 0;
+    final updated = [
+      for (final r in ws.territoryRecords)
+        if (idSet.contains(r.territoryId) && (r.end == null || r.end!.isEmpty))
+          () {
+            count++;
+            return r.copyWith(end: dateStr);
+          }()
+        else
+          r,
+    ];
+    if (count > 0) {
+      await _saveTerritoriesSlice(ws.copyWith(territoryRecords: updated));
+    }
+    return count;
+  }
+
   Future<HourglassTerritory> updateTerritoryGeoData({
     required int territoryId,
     List<List<GeoPointLatLng>>? polygons,
