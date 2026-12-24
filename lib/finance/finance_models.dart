@@ -1598,16 +1598,22 @@ class FinanceLedger {
       nextDue = DateTime(nm.year, nm.month, card.dueDay.clamp(1, maxD));
     }
     final pendingByCycle = <(int, int), int>{};
+    final settledByCycle = <(int, int), int>{};
     for (final t in transactions) {
       if (t.creditCardId != card.id ||
           t.isCreditCardPayment ||
-          t.type != FinanceTransactionType.expense ||
-          t.status != FinanceTransactionStatus.pending) {
+          t.type != FinanceTransactionType.expense) {
         continue;
       }
       final dt = t.parsedDate;
       if (dt == null) continue;
       final due = cardDueDateForPurchase(card, dt);
+      final k = (due.year, due.month);
+      if (t.status == FinanceTransactionStatus.paid) {
+        settledByCycle[k] = (settledByCycle[k] ?? 0) + t.amountCents;
+        continue;
+      }
+      if (t.status != FinanceTransactionStatus.pending) continue;
       // Assinaturas recorrentes de meses futuros ainda não faturados não consomem
       // limite hoje; parcelamentos (12x), compras avulsas e assinaturas do ciclo
       // aberto atual consomem o limite normalmente.
@@ -1616,14 +1622,17 @@ class FinanceLedger {
           !t.isInstallment &&
           due.isAfter(currentCycleDue);
       if (isFutureSubscription) continue;
-      final k = (due.year, due.month);
       pendingByCycle[k] = (pendingByCycle[k] ?? 0) + t.amountCents;
     }
 
-    // Abate pagamentos parciais já lançados na conta para faturas que ainda possuem itens pending.
-    // Faturas já quitadas (sem itens pending) não entram em excessCredits para não haver dupla contagem
-    // com as compras que já saíram de pendingByCycle ao serem marcadas como paid.
+    // Abate pagamentos parciais já lançados na conta para faturas em aberto.
+    // Quando o pagamento foi lançado em um mês sem compras pendentes (ex.: adiantamento
+    // em Dez/26 enquanto as compras estão em Jan/27), desconta primeiro eventuais compras
+    // já marcadas como paid naquele mês para não duplicar; o excedente real vira crédito
+    // imediato abatendo o limite ocupado!
     final partialCreditsByCycle = <(int, int), int>{};
+    final remainingSettledByCycle = Map<(int, int), int>.from(settledByCycle);
+    var excessCredits = 0;
     for (final t in transactions) {
       if (t.creditCardId != card.id ||
           !t.isCreditCardPayment ||
@@ -1638,12 +1647,20 @@ class FinanceLedger {
       if ((pendingByCycle[k] ?? 0) > 0) {
         partialCreditsByCycle[k] =
             (partialCreditsByCycle[k] ?? 0) + t.amountCents;
+      } else {
+        final settledAvail = remainingSettledByCycle[k] ?? 0;
+        if (settledAvail >= t.amountCents) {
+          remainingSettledByCycle[k] = settledAvail - t.amountCents;
+        } else {
+          final trueAdvance = t.amountCents - settledAvail;
+          remainingSettledByCycle[k] = 0;
+          excessCredits += trueAdvance;
+        }
       }
     }
 
     var currentCycle = 0;
     var futureCycles = 0;
-    var excessCredits = 0;
     for (final entry in pendingByCycle.entries) {
       final rawOpen = entry.value - (partialCreditsByCycle[entry.key] ?? 0);
       final cycleOpen = rawOpen < 0 ? 0 : rawOpen;

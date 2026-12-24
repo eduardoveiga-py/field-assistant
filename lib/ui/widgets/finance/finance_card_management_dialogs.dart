@@ -165,11 +165,30 @@ Future<bool> showFinanceCardPaymentDialog(
 
   final now = DateTime.now();
   final summary = ledger.cardStatement(card, now);
-  final bill = ledger
+  final selectedBill = ledger
       .buildMonthBalanceSheet(invoiceYear, invoiceMonth, anchorNow: now)
       .cardBills
       .where((b) => b.card.id == card.id)
       .firstOrNull;
+  // Se o mês selecionado está vazio (ex.: Dez/26 já fechado) mas há fatura ativa em
+  // aberto (ex.: Jan/27), direciona automaticamente para o ciclo ativo aberto para
+  // evitar que o abatimento caia num mês vazio!
+  final activeCycleDue = FinanceLedger.cardDueDateForPurchase(card, now);
+  final activeBill = ledger
+      .buildMonthBalanceSheet(
+        activeCycleDue.year,
+        activeCycleDue.month,
+        anchorNow: now,
+      )
+      .cardBills
+      .where((b) => b.card.id == card.id)
+      .firstOrNull;
+  final useActiveInstead =
+      (selectedBill?.pendingCents ?? 0) <= 0 &&
+      (activeBill?.pendingCents ?? 0) > 0;
+  var targetYear = useActiveInstead ? activeCycleDue.year : invoiceYear;
+  var targetMonth = useActiveInstead ? activeCycleDue.month : invoiceMonth;
+  final bill = useActiveInstead ? activeBill : selectedBill;
 
   final openCycleCents = bill?.pendingCents ?? summary.currentCycleCents;
   final suggestedCents = openCycleCents > 0
@@ -182,14 +201,11 @@ Future<bool> showFinanceCardPaymentDialog(
       ? card.linkedAccountId!
       : ledger.accounts.first.id;
   var isPartialMode = openCycleCents <= 0;
-  var partialStrategy = CardPartialPaymentStrategy.revolving;
+  var partialStrategy = CardPartialPaymentStrategy.advanceOnly;
   var installments = 3;
   var includeLateFees = false;
   var daysLate = 1;
-  final monthLabel = FinanceFormatters.monthYearShort(
-    invoiceYear,
-    invoiceMonth,
-  );
+  final monthLabel = FinanceFormatters.monthYearShort(targetYear, targetMonth);
 
   final ok = await showDialog<bool>(
     context: context,
@@ -554,8 +570,8 @@ Future<bool> showFinanceCardPaymentDialog(
                           cardId: card.id,
                           paymentAccountId: accId,
                           referenceDate: now,
-                          invoiceYear: invoiceYear,
-                          invoiceMonth: invoiceMonth,
+                          invoiceYear: targetYear,
+                          invoiceMonth: targetMonth,
                           partialAmountCents: effectivePay,
                           financingPlan: plan,
                         );
@@ -591,6 +607,34 @@ Future<void> showFinanceCardStatementDialog(
   onEditTx,
   required Future<void> Function(FinanceTransaction tx) onDeleteTx,
 }) async {
+  final nowInit = DateTime.now();
+  final activeCycleDueInit = FinanceLedger.cardDueDateForPurchase(
+    card,
+    nowInit,
+  );
+  final selectedBillInit = initialLedger
+      .buildMonthBalanceSheet(selectedYear, selectedMonth, anchorNow: nowInit)
+      .cardBills
+      .where((b) => b.card.id == card.id)
+      .firstOrNull;
+  final activeBillInit = initialLedger
+      .buildMonthBalanceSheet(
+        activeCycleDueInit.year,
+        activeCycleDueInit.month,
+        anchorNow: nowInit,
+      )
+      .cardBills
+      .where((b) => b.card.id == card.id)
+      .firstOrNull;
+  // Se o mês visualizado está vazio (ex.: Dez/26 fechado) mas há compras no ciclo aberto
+  // atual (ex.: Jan/27), já abre automaticamente a fatura ativa em aberto!
+  var effYear = selectedYear;
+  var effMonth = selectedMonth;
+  if ((selectedBillInit?.items.isEmpty ?? true) &&
+      (activeBillInit?.items.isNotEmpty ?? false)) {
+    effYear = activeCycleDueInit.year;
+    effMonth = activeCycleDueInit.month;
+  }
   var viewFilter = 'month'; // 'month', 'all', 'open', 'paid'
   var showFutureRecurring = false;
 
@@ -607,9 +651,23 @@ Future<void> showFinanceCardStatementDialog(
               card;
           final now = DateTime.now();
           final st = ledger.cardStatement(currentCard, now);
+          final activeDue = FinanceLedger.cardDueDateForPurchase(
+            currentCard,
+            now,
+          );
+          final isBeforeClosing = now.day <= currentCard.closingDay;
+          final nextMonthDue = DateTime(activeDue.year, activeDue.month + 1, 1);
+          final closedInvoiceMonth = DateTime(
+            activeDue.year,
+            activeDue.month - 1,
+            1,
+          );
+          final cycleExplainer = isBeforeClosing
+              ? 'Hoje (${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}): compras até dia ${currentCard.closingDay} entram em ${FinanceFormatters.monthYearShort(activeDue.year, activeDue.month)} (vence ${currentCard.dueDay.toString().padLeft(2, '0')}/${activeDue.month.toString().padLeft(2, '0')}). Após dia ${currentCard.closingDay}, vão para ${FinanceFormatters.monthYearShort(nextMonthDue.year, nextMonthDue.month)}.'
+              : 'Hoje (${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}): a fatura ${FinanceFormatters.monthYearShort(closedInvoiceMonth.year, closedInvoiceMonth.month)} já fechou (dia ${currentCard.closingDay}). Compras agora entram em ${FinanceFormatters.monthYearShort(activeDue.year, activeDue.month)} (vence ${currentCard.dueDay.toString().padLeft(2, '0')}/${activeDue.month.toString().padLeft(2, '0')}).';
           final sheet = ledger.buildMonthBalanceSheet(
-            selectedYear,
-            selectedMonth,
+            effYear,
+            effMonth,
             anchorNow: now,
           );
           final monthBill = sheet.cardBills
@@ -659,7 +717,7 @@ Future<void> showFinanceCardStatementDialog(
               final dt = t.parsedDate;
               final iy = t.invoiceYear ?? dt?.year;
               final im = t.invoiceMonth ?? dt?.month;
-              return iy == selectedYear && im == selectedMonth;
+              return iy == effYear && im == effMonth;
             }
             return true;
           }).toList()..sort((a, b) => b.dateIso.compareTo(a.dateIso));
@@ -797,6 +855,16 @@ Future<void> showFinanceCardStatementDialog(
                               style: const TextStyle(fontSize: 11),
                             ),
                           ],
+                          const SizedBox(height: 4),
+                          Text(
+                            cycleExplainer,
+                            style: TextStyle(
+                              fontSize: 10.8,
+                              color: Theme.of(dCtx)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -1016,8 +1084,8 @@ Future<void> showFinanceCardStatementDialog(
                   ledger: ledger,
                   card: currentCard,
                   repo: repo,
-                  invoiceYear: selectedYear,
-                  invoiceMonth: selectedMonth,
+                  invoiceYear: effYear,
+                  invoiceMonth: effMonth,
                   maskValues: maskValues,
                 ),
               ),

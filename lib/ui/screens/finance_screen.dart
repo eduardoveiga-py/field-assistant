@@ -4465,6 +4465,45 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                     );
                     return;
                   }
+                  if (useCard && creditCardId != null) {
+                    final targetCard = cardsList
+                        .where((c) => c.id == creditCardId)
+                        .firstOrNull;
+                    if (targetCard != null && targetCard.limitCents > 0) {
+                      final st = ledger.cardStatement(
+                        targetCard,
+                        DateTime.now(),
+                      );
+                      final effInst = installments == -1
+                          ? (int.tryParse(ctrls[5].text.trim()) ?? 1).clamp(
+                              1,
+                              99,
+                            )
+                          : installments;
+                      final totalChargeCents =
+                          (existing == null &&
+                              effInst > 1 &&
+                              amountIsPerInstallment)
+                          ? cents * effInst
+                          : cents;
+                      final creditBack =
+                          (existing != null &&
+                              existing.creditCardId == targetCard.id &&
+                              existing.status ==
+                                  FinanceTransactionStatus.pending)
+                          ? existing.amountCents
+                          : 0;
+                      final effectiveAvailable =
+                          st.availableLimitCents + creditBack;
+                      if (totalChargeCents > effectiveAvailable) {
+                        setDState(() {
+                          cardError =
+                              'Compra (${FinanceFormatters.brl(totalChargeCents)}) excede o limite disponível de ${targetCard.name} (${FinanceFormatters.brl(effectiveAvailable)}). Abata a fatura ou reduza o valor.';
+                        });
+                        return;
+                      }
+                    }
+                  }
                   final iso =
                       '${selectedDate.year}-${selectedDate.month.toString().padLeft(2, '0')}-${selectedDate.day.toString().padLeft(2, '0')}';
                   final tags = ctrls[3].text

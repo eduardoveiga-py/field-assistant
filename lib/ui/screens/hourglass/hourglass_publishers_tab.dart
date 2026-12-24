@@ -6,6 +6,7 @@ import '../../../core/app_theme.dart';
 import '../../../core/date_utils.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../providers.dart';
+import 'hourglass_group_manager_dialog.dart';
 import 'hourglass_publisher_dossier_dialog.dart';
 import 'hourglass_publisher_editor_dialog.dart';
 
@@ -179,12 +180,34 @@ class _HourglassPublishersTabState
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    FilledButton.icon(
-                      key: const Key('btn_new_publisher'),
-                      icon: const Icon(Icons.person_add_alt_1, size: 18),
-                      label: const Text('Novo Publicador'),
-                      onPressed: () =>
-                          HourglassPublisherEditorDialog.show(context, ws),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          key: const Key('btn_manage_groups'),
+                          icon: const Icon(Icons.groups_rounded, size: 17),
+                          label: const Text('Grupos'),
+                          onPressed: () => showGroupManagerDialog(context),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('btn_publishers_pdf'),
+                          icon: const Icon(
+                            Icons.picture_as_pdf_outlined,
+                            size: 17,
+                          ),
+                          label: const Text('PDF Publicadores'),
+                          onPressed: () =>
+                              showPublishersPdfExportDialog(context, ws),
+                        ),
+                        FilledButton.icon(
+                          key: const Key('btn_new_publisher'),
+                          icon: const Icon(Icons.person_add_alt_1, size: 18),
+                          label: const Text('Novo Publicador'),
+                          onPressed: () =>
+                              HourglassPublisherEditorDialog.show(context, ws),
+                        ),
+                      ],
                     ),
                   ],
                 ),
