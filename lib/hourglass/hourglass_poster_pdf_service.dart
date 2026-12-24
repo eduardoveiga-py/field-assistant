@@ -395,23 +395,26 @@ class HourglassPosterPdfService {
         final chunk = coords.skip(i).take(batchSize).toList();
         await Future.wait(
           chunk.map((c) async {
+            final tx = c.$1;
+            final ty = c.$2;
             try {
-              final bytes = await fetcher(
-                c.$1,
-                c.$2,
-                activeTileZoom,
-                tileStyle,
-              );
+              // Assinatura obrigatória: fetcher(z, x, y, style)
+              var bytes = await fetcher(activeTileZoom, tx, ty, tileStyle);
+              if (!HourglassMapPdfService.isValidRasterImage(bytes) &&
+                  activeTileZoom > 16) {
+                bytes = await fetcher(
+                  activeTileZoom - 1,
+                  tx >> 1,
+                  ty >> 1,
+                  tileStyle,
+                );
+              }
               if (HourglassMapPdfService.isValidRasterImage(bytes)) {
-                loadedTiles.add((
-                  tx: c.$1,
-                  ty: c.$2,
-                  img: pw.MemoryImage(bytes!),
-                ));
+                loadedTiles.add((tx: tx, ty: ty, img: pw.MemoryImage(bytes!)));
               }
             } catch (e, st) {
               AppLogger.debug(
-                'Tile poster indisponível z=$activeTileZoom x=${c.$1} y=${c.$2}: $e',
+                'Tile poster indisponível z=$activeTileZoom x=$tx y=$ty: $e',
                 st,
               );
             } finally {
@@ -620,26 +623,24 @@ class HourglassPosterPdfService {
                         ),
                       ),
 
-                    // 2. Polígonos vetoriais nítidos (qualquer zoom no PDF!)
+                    // 2. Polígonos vetoriais nítidos e TRANSLÚCIDOS (ruas, rios e detalhes 100% visíveis!)
                     pw.Positioned.fill(
                       child: pw.CustomPaint(
                         size: PdfPoint(mapW, mapH),
                         painter: (canvas, size) {
-                          canvas.saveContext();
                           for (var i = 0; i < territories.length; i++) {
                             final t = territories[i];
                             final color = resolveColor(t, i);
-                            final fill = PdfColor(
-                              color.red,
-                              color.green,
-                              color.blue,
-                              0.22,
-                            );
                             for (final ring in t.extractPolygons()) {
                               if (ring.length < 3) continue;
                               final first = project(
                                 ring.first.latitude,
                                 ring.first.longitude,
+                              );
+                              // Preenchimento translúcido real via PdfGraphicState (compatível com PDF 1.4+)
+                              canvas.saveContext();
+                              canvas.setGraphicState(
+                                const PdfGraphicState(fillOpacity: 0.24),
                               );
                               canvas.moveTo(first.x, mapH - first.y);
                               for (var p = 1; p < ring.length; p++) {
@@ -650,9 +651,15 @@ class HourglassPosterPdfService {
                                 canvas.lineTo(pt.x, mapH - pt.y);
                               }
                               canvas.closePath();
-                              canvas.setFillColor(fill);
+                              canvas.setFillColor(color);
                               canvas.fillPath();
+                              canvas.restoreContext();
 
+                              // Borda opaca nítida
+                              canvas.saveContext();
+                              canvas.setGraphicState(
+                                const PdfGraphicState(strokeOpacity: 0.92),
+                              );
                               canvas.moveTo(first.x, mapH - first.y);
                               for (var p = 1; p < ring.length; p++) {
                                 final pt = project(
@@ -665,9 +672,9 @@ class HourglassPosterPdfService {
                               canvas.setStrokeColor(color);
                               canvas.setLineWidth(strokeW);
                               canvas.strokePath();
+                              canvas.restoreContext();
                             }
                           }
-                          canvas.restoreContext();
                         },
                       ),
                     ),
@@ -682,24 +689,27 @@ class HourglassPosterPdfService {
                           if (c == null) return pw.SizedBox();
                           final p = project(c.latitude, c.longitude);
                           final color = resolveColor(t, i);
+                          final badgeFont = territories.length == 1
+                              ? 13.0
+                              : (mapW > 1800 ? 11.5 : 9.5);
                           return pw.Positioned(
-                            left: (p.x - 24).clamp(2.0, mapW - 52),
-                            top: (p.y - 10).clamp(2.0, mapH - 22),
+                            left: (p.x - 24).clamp(2.0, mapW - 56),
+                            top: (p.y - 11).clamp(2.0, mapH - 26),
                             child: pw.Container(
                               padding: const pw.EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 2,
+                                horizontal: 7,
+                                vertical: 3,
                               ),
                               decoration: pw.BoxDecoration(
-                                color: PdfColor(0.06, 0.09, 0.16, 0.85),
-                                borderRadius: pw.BorderRadius.circular(4),
-                                border: pw.Border.all(color: color, width: 1.2),
+                                color: PdfColor.fromInt(0xFF0F172A),
+                                borderRadius: pw.BorderRadius.circular(10),
+                                border: pw.Border.all(color: color, width: 1.5),
                               ),
                               child: pw.Text(
                                 t.number,
                                 style: pw.TextStyle(
                                   color: PdfColors.white,
-                                  fontSize: territories.length == 1 ? 10 : 8.5,
+                                  fontSize: badgeFont,
                                   fontWeight: pw.FontWeight.bold,
                                 ),
                               ),

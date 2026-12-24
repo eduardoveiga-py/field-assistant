@@ -10,6 +10,7 @@ import '../../../core/date_utils.dart';
 import '../../../hourglass/hourglass_map_pdf_service.dart';
 import '../../../hourglass/hourglass_map_projection.dart';
 import '../../../hourglass/hourglass_models.dart';
+import '../../../hourglass/hourglass_official_s13_pdf_service.dart';
 import '../../../reports/binary_file_saver.dart';
 import '../../../territory/geocoding_service.dart';
 import '../../../territory/geolocation_helper.dart';
@@ -160,6 +161,37 @@ class _HourglassTerritoriesTabState
     return avail.contains(candidate) ? candidate : avail.first;
   }
 
+  Future<void> _exportOfficialS13Pdf(HourglassWorkspace ws) async {
+    setState(() => _busyPdf = true);
+    try {
+      final sy = _resolveS13ServiceYear(ws);
+      final bytes =
+          await HourglassOfficialS13PdfService.generateOfficialS13Bytes(
+            ws,
+            tagFilter: _selectedTag,
+            excludedTags: _excludedTags,
+            serviceYear: sy,
+          );
+      final syPart = sy != null ? '_AS$sy' : '_todos_anos';
+      final suffix = _selectedTag != null && _selectedTag!.isNotEmpty
+          ? '_${_selectedTag!.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}'
+          : '';
+      final fileName = 'S-13-T_oficial$syPart$suffix.pdf';
+      await BinaryFileSaver.saveBytes(
+        fileName: fileName,
+        bytes: bytes,
+        mimeType: 'application/pdf',
+        dialogTitle: 'Salvar Formulário Oficial S-13-T 01/22',
+      );
+      _showSnack('S-13-T Oficial "$fileName" gerado com sucesso!');
+    } catch (e, st) {
+      AppLogger.warning('Falha ao gerar S-13-T Oficial PDF', e, st);
+      _showSnack('Erro ao gerar S-13-T Oficial PDF: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busyPdf = false);
+    }
+  }
+
   Future<void> _exportS13Pdf(HourglassWorkspace ws) async {
     setState(() => _busyPdf = true);
     try {
@@ -283,6 +315,7 @@ class _HourglassTerritoriesTabState
 
     var selectedUserId = activePubs.first.id;
     var startDate = DateTime.now();
+    DateTime? endDate;
     final selectedTags = <String>{};
     final customTagCtrl = TextEditingController();
     final tagOptions = <String>{
@@ -333,9 +366,7 @@ class _HourglassTerritoriesTabState
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.date_range),
                       title: const Text('Data de retirada'),
-                      subtitle: Text(
-                        '${startDate.day.toString().padLeft(2, '0')}/${startDate.month.toString().padLeft(2, '0')}/${startDate.year}',
-                      ),
+                      subtitle: Text(AppDateUtils.formatDate(startDate)),
                       onTap: () async {
                         final picked = await showDatePicker(
                           context: dCtx,
@@ -344,6 +375,32 @@ class _HourglassTerritoriesTabState
                           lastDate: DateTime(2035),
                         );
                         if (picked != null) setDState(() => startDate = picked);
+                      },
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.event_available_outlined),
+                      title: const Text('Data de finalização (opcional)'),
+                      subtitle: Text(
+                        endDate != null
+                            ? AppDateUtils.formatDate(endDate)
+                            : 'Em campo (deixar em aberto)',
+                      ),
+                      trailing: endDate != null
+                          ? IconButton(
+                              tooltip: 'Limpar data de finalização',
+                              icon: const Icon(Icons.clear, size: 18),
+                              onPressed: () => setDState(() => endDate = null),
+                            )
+                          : null,
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: dCtx,
+                          initialDate: endDate ?? startDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (picked != null) setDState(() => endDate = picked);
                       },
                     ),
                     const SizedBox(height: 8),
@@ -419,6 +476,7 @@ class _HourglassTerritoriesTabState
             territoryId: health.territory.id,
             userId: selectedUserId,
             startDate: startDate,
+            endDate: endDate,
             tags: selectedTags.toList(),
           );
     }
@@ -2600,6 +2658,14 @@ class _HourglassTerritoriesTabState
                       icon: const Icon(Icons.assignment_outlined, size: 16),
                       label: const Text('PDF S-13'),
                       onPressed: _busyPdf ? null : () => _exportS13Pdf(ws),
+                    ),
+                    FilledButton.tonalIcon(
+                      key: const Key('btn_export_s13_official'),
+                      icon: const Icon(Icons.description_outlined, size: 16),
+                      label: const Text('S-13 Oficial'),
+                      onPressed: _busyPdf
+                          ? null
+                          : () => _exportOfficialS13Pdf(ws),
                     ),
                     Container(
                       padding: const EdgeInsets.symmetric(

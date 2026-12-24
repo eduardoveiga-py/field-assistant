@@ -19,19 +19,31 @@ Future<void> showPosterPdfExportDialog(
   MapLayerStyle initialLayerStyle = MapLayerStyle.standard,
   PosterColorMode initialColorMode = PosterColorMode.distinct,
 }) async {
-  // Constrói escopos disponíveis (Cartão/Filtro atual + localidades + Todos)
+  // Constrói escopos disponíveis (Cartão/Filtro atual + localidades + Todos), sem duplicar!
   final scopes =
       <({String key, String label, List<HourglassTerritory> list})>[];
+  final seenSignatures = <String>{};
+  String signatureOf(List<HourglassTerritory> list) {
+    final ids = list.map((t) => t.id).toList()..sort();
+    return ids.join(',');
+  }
+
+  void addScope(String key, String label, List<HourglassTerritory> list) {
+    if (list.isEmpty) return;
+    final sig = signatureOf(list);
+    if (!seenSignatures.add(sig)) return;
+    scopes.add((key: key, label: label, list: list));
+  }
+
   if (initialTargets != null && initialTargets.isNotEmpty) {
-    scopes.add((
-      key: 'initial',
-      label:
-          initialScopeLabel ??
+    addScope(
+      'initial',
+      initialScopeLabel ??
           (initialTargets.length == 1
               ? 'Cartão ${initialTargets.first.number}'
               : 'Filtro atual (${initialTargets.length})'),
-      list: initialTargets,
-    ));
+      initialTargets,
+    );
   }
   final regions = <String>{
     for (final t in ws.territories)
@@ -47,20 +59,14 @@ Future<void> showPosterPdfExportDialog(
                 t.primaryRegionTagName.toLowerCase() == reg.toLowerCase(),
           )
           .toList();
-      if (list.isNotEmpty) {
-        scopes.add((
-          key: 'region_$reg',
-          label: '$reg (${list.length})',
-          list: list,
-        ));
-      }
+      addScope('region_$reg', '$reg (${list.length})', list);
     }
     if (ws.territories.isNotEmpty) {
-      scopes.add((
-        key: 'all',
-        label: 'Todos os territórios (${ws.territories.length})',
-        list: ws.territories,
-      ));
+      addScope(
+        'all',
+        'Todos os territórios (${ws.territories.length})',
+        ws.territories,
+      );
     }
   }
   if (scopes.isEmpty) {

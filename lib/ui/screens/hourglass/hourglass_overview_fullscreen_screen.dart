@@ -999,30 +999,52 @@ class _HourglassOverviewFullscreenScreenState
     final active = health.activeCheckout;
     final repo = ref.read(hourglassRepositoryProvider);
     if (active != null) {
+      var returnDate = DateTime.now();
       final ok = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Finalizar / Devolver ${health.territory.number}?'),
-          content: Text(
-            'Retirado em ${AppDateUtils.formatIsoToBr(active.start)} por ${health.currentHolderName ?? "-"}. Marcar como finalizado hoje?',
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setD) => AlertDialog(
+            title: Text('Finalizar / Devolver ${health.territory.number}?'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Retirado em ${AppDateUtils.formatIsoToBr(active.start)} por ${health.currentHolderName ?? "-"}.',
+                ),
+                const SizedBox(height: 10),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.event_available_outlined),
+                  title: const Text('Data de finalização'),
+                  subtitle: Text(AppDateUtils.formatDate(returnDate)),
+                  onTap: () async {
+                    final picked = await showDatePicker(
+                      context: ctx,
+                      initialDate: returnDate,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2035),
+                    );
+                    if (picked != null) setD(() => returnDate = picked);
+                  },
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Confirmar devolução'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Devolver hoje'),
-            ),
-          ],
         ),
       );
       if (ok == true) {
-        await repo.returnTerritory(
-          recordId: active.id,
-          endDate: DateTime.now(),
-        );
+        await repo.returnTerritory(recordId: active.id, endDate: returnDate);
         _showSnack('Território ${health.territory.number} devolvido!');
       }
       return;
@@ -1034,22 +1056,73 @@ class _HourglassOverviewFullscreenScreenState
       return;
     }
     var pubId = pubs.first.id;
+    var startDate = DateTime.now();
+    DateTime? endDate;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
           title: Text('Designar ${health.territory.number} (S-13)'),
-          content: DropdownButtonFormField<int>(
-            initialValue: pubId,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Publicador'),
-            items: [
-              for (final p in pubs)
-                DropdownMenuItem(value: p.id, child: Text(p.fullName)),
-            ],
-            onChanged: (v) {
-              if (v != null) setD(() => pubId = v);
-            },
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<int>(
+                  initialValue: pubId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Publicador'),
+                  items: [
+                    for (final p in pubs)
+                      DropdownMenuItem(value: p.id, child: Text(p.fullName)),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setD(() => pubId = v);
+                  },
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.date_range),
+                  title: const Text('Data de retirada'),
+                  subtitle: Text(AppDateUtils.formatDate(startDate)),
+                  onTap: () async {
+                    final picked = await showDatePicker(
+                      context: ctx,
+                      initialDate: startDate,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2035),
+                    );
+                    if (picked != null) setD(() => startDate = picked);
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.event_available_outlined),
+                  title: const Text('Data de finalização (opcional)'),
+                  subtitle: Text(
+                    endDate != null
+                        ? AppDateUtils.formatDate(endDate)
+                        : 'Em campo (deixar em aberto)',
+                  ),
+                  trailing: endDate != null
+                      ? IconButton(
+                          tooltip: 'Limpar data de finalização',
+                          icon: const Icon(Icons.clear, size: 18),
+                          onPressed: () => setD(() => endDate = null),
+                        )
+                      : null,
+                  onTap: () async {
+                    final picked = await showDatePicker(
+                      context: ctx,
+                      initialDate: endDate ?? startDate,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2035),
+                    );
+                    if (picked != null) setD(() => endDate = picked);
+                  },
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -1058,7 +1131,7 @@ class _HourglassOverviewFullscreenScreenState
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Designar hoje'),
+              child: const Text('Confirmar S-13'),
             ),
           ],
         ),
@@ -1068,9 +1141,10 @@ class _HourglassOverviewFullscreenScreenState
       await repo.checkoutTerritory(
         territoryId: health.territory.id,
         userId: pubId,
-        startDate: DateTime.now(),
+        startDate: startDate,
+        endDate: endDate,
       );
-      _showSnack('Território ${health.territory.number} designado!');
+      _showSnack('Território ${health.territory.number} salvo no S-13!');
     }
   }
 

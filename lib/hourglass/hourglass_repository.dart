@@ -538,6 +538,7 @@ class HourglassRepository {
     required int territoryId,
     required int userId,
     required DateTime startDate,
+    DateTime? endDate,
     List<String> tags = const [],
   }) async {
     final ws = await loadWorkspace();
@@ -545,8 +546,10 @@ class HourglassRepository {
       0,
       (prev, e) => e.id > prev ? e.id : prev,
     );
-    final dateStr =
-        '${startDate.year}-${startDate.month.toString().padLeft(2, '0')}-${startDate.day.toString().padLeft(2, '0')}';
+    String fmt(DateTime d) =>
+        '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final dateStr = fmt(startDate);
+    final endStr = endDate != null ? fmt(endDate) : null;
 
     // Fecha automaticamente eventual S-13 pendente aberto neste território para evitar duas saídas simultâneas
     final updatedRecords = [
@@ -560,7 +563,7 @@ class HourglassRepository {
         territoryId: territoryId,
         userId: userId,
         start: dateStr,
-        end: null,
+        end: endStr,
         tags: tags,
       ),
     ];
