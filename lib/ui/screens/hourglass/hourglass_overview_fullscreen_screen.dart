@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/app_theme.dart';
+import '../../../core/date_utils.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
 import '../../providers.dart';
@@ -757,6 +758,7 @@ class _HourglassOverviewFullscreenScreenState
         _drawingTerritoryId = null;
         _editingPolygonIndex = null;
         _selectedDraftVertex = null;
+        _fitRevision++;
       });
       _showSnack('Polígono removido de ${t.number}.');
     }
@@ -877,7 +879,7 @@ class _HourglassOverviewFullscreenScreenState
                   ),
                   subtitle: Text(
                     h.activeCheckout != null
-                        ? 'Em campo com ${h.currentHolderName ?? "-"} desde ${h.activeCheckout!.start}'
+                        ? 'Em campo com ${h.currentHolderName ?? "-"} desde ${AppDateUtils.formatIsoToBr(h.activeCheckout!.start)}'
                         : h.healthStatus.label,
                   ),
                   trailing: IconButton(
@@ -1001,7 +1003,7 @@ class _HourglassOverviewFullscreenScreenState
         builder: (ctx) => AlertDialog(
           title: Text('Finalizar / Devolver ${health.territory.number}?'),
           content: Text(
-            'Retirado em ${active.start} por ${health.currentHolderName ?? "-"}. Marcar como finalizado hoje?',
+            'Retirado em ${AppDateUtils.formatIsoToBr(active.start)} por ${health.currentHolderName ?? "-"}. Marcar como finalizado hoje?',
           ),
           actions: [
             TextButton(
@@ -1456,7 +1458,7 @@ class _HourglassOverviewFullscreenScreenState
                                     .length
                               : 0;
                           final statusText = active != null
-                              ? 'Em campo com ${selectedHealth.currentHolderName ?? "-"} desde ${active.start}'
+                              ? 'Em campo com ${selectedHealth.currentHolderName ?? "-"} desde ${AppDateUtils.formatIsoToBr(active.start)}'
                               : selectedHealth.healthStatus.label;
                           final extra =
                               HourglassWorkspace.isCityTerritory(t) &&
@@ -1556,10 +1558,15 @@ class _HourglassOverviewFullscreenScreenState
                                 size: 16,
                               ),
                               label: const Text('Endereços'),
-                              onPressed: () => HourglassGeoJsonMapDialog.show(
-                                context,
-                                selectedHealth.territory.id,
-                              ),
+                              onPressed: () async {
+                                await HourglassGeoJsonMapDialog.show(
+                                  context,
+                                  selectedHealth.territory.id,
+                                );
+                                if (mounted) {
+                                  setState(() => _fitRevision++);
+                                }
+                              },
                             ),
                             PopupMenuButton<String>(
                               icon: const Icon(Icons.more_horiz_rounded),
@@ -1587,6 +1594,26 @@ class _HourglassOverviewFullscreenScreenState
                                 } else if (act == 'pdf' &&
                                     widget.onExportMapsPdf != null) {
                                   await widget.onExportMapsPdf!([t]);
+                                } else if (act == 'copy_s13') {
+                                  await showS13CopySheet(
+                                    context,
+                                    ws: ws,
+                                    singleTerritory: t,
+                                  );
+                                } else if (act == 'paste_s13') {
+                                  await showS13PasteDialog(
+                                    context,
+                                    ref,
+                                    ws: ws,
+                                    singleTerritory: t,
+                                  );
+                                } else if (act == 'clear_s13') {
+                                  await showS13ClearConfirmDialog(
+                                    context,
+                                    ref,
+                                    ws: ws,
+                                    singleTerritory: t,
+                                  );
                                 } else if (act == 'delete') {
                                   final ok = await showDialog<bool>(
                                     context: context,
@@ -1640,6 +1667,22 @@ class _HourglassOverviewFullscreenScreenState
                                   value: 'add_ann',
                                   child: Text(
                                     'Adicionar referência neste mapa',
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'copy_s13',
+                                  child: Text(
+                                    'Copiar entradas/saídas deste cartão',
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'paste_s13',
+                                  child: Text('Colar marcações neste cartão'),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'clear_s13',
+                                  child: Text(
+                                    'Apagar histórico S-13 deste cartão',
                                   ),
                                 ),
                                 if (widget.onExportMapsPdf != null)

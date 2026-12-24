@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
+import '../../../core/date_utils.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../providers.dart';
 
@@ -165,8 +166,12 @@ class _HourglassPublisherEditorDialogState
     _firstCtrl = TextEditingController(text: p?.firstname ?? '');
     _middleCtrl = TextEditingController(text: p?.middlename ?? '');
     _lastCtrl = TextEditingController(text: p?.lastname ?? '');
-    _birthCtrl = TextEditingController(text: p?.birth ?? '');
-    _baptismCtrl = TextEditingController(text: p?.baptism ?? '');
+    _birthCtrl = TextEditingController(
+      text: AppDateUtils.formatIsoToBr(p?.birth),
+    );
+    _baptismCtrl = TextEditingController(
+      text: AppDateUtils.formatIsoToBr(p?.baptism),
+    );
     _firstMonthCtrl = TextEditingController(text: p?.firstMonth ?? '');
     _cellCtrl = TextEditingController(text: p?.cellphone ?? '');
     _homePhoneCtrl = TextEditingController(text: p?.homephone ?? '');
@@ -227,7 +232,9 @@ class _HourglassPublisherEditorDialogState
   }
 
   Future<void> _pickIsoDate(TextEditingController ctrl, String title) async {
-    final parsed = DateTime.tryParse(ctrl.text.trim());
+    final parsed =
+        AppDateUtils.parseDate(ctrl.text.trim()) ??
+        DateTime.tryParse(ctrl.text.trim());
     final initial = parsed ?? DateTime(1995, 1, 1);
     final picked = await showDatePicker(
       context: context,
@@ -237,8 +244,7 @@ class _HourglassPublisherEditorDialogState
       helpText: title,
     );
     if (picked != null && mounted) {
-      ctrl.text =
-          '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+      ctrl.text = AppDateUtils.formatDate(picked);
       setState(() {});
     }
   }
@@ -369,8 +375,8 @@ class _HourglassPublisherEditorDialogState
         middlename: _middleCtrl.text.trim(),
         lastname: _lastCtrl.text.trim(),
         sex: _sex,
-        birth: _birthCtrl.text.trim(),
-        baptism: _baptismCtrl.text.trim(),
+        birth: AppDateUtils.brToIso(_birthCtrl.text),
+        baptism: AppDateUtils.brToIso(_baptismCtrl.text),
         firstMonth: _firstMonthCtrl.text.trim(),
         appt: _appt,
         clearAppt: _appt == null,
@@ -571,7 +577,7 @@ class _HourglassPublisherEditorDialogState
                           child: TextFormField(
                             controller: _birthCtrl,
                             decoration: InputDecoration(
-                              labelText: 'Nascimento (AAAA-MM-DD)',
+                              labelText: 'Nascimento (DD/MM/AAAA)',
                               border: const OutlineInputBorder(),
                               isDense: true,
                               suffixIcon: IconButton(
@@ -592,7 +598,7 @@ class _HourglassPublisherEditorDialogState
                           child: TextFormField(
                             controller: _baptismCtrl,
                             decoration: InputDecoration(
-                              labelText: 'Batismo (AAAA-MM-DD)',
+                              labelText: 'Batismo (DD/MM/AAAA)',
                               border: const OutlineInputBorder(),
                               isDense: true,
                               suffixIcon: IconButton(

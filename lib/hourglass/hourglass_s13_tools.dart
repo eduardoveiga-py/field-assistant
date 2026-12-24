@@ -481,6 +481,195 @@ class HourglassS13Tools {
     );
   }
 
+  /// Faz o parsing inteligente de marcações S-13 para UM único cartão.
+  /// Aceita JSON, TSV/Excel, ou linhas simples com ou sem o número do cartão:
+  /// - `João Silva | 01/12/2026 | 20/12/2026 | Campanha`
+  /// - `T-01 | João Silva | 01/12/2026 | 20/12/2026 | Campanha`
+  /// - `01/12/2026 | 20/12/2026`
+  static S13PastePreview parseS13PasteTextForCard(
+    HourglassWorkspace ws,
+    HourglassTerritory card,
+    String rawText,
+  ) {
+    final text = rawText.trim();
+    if (text.isEmpty) {
+      return const S13PastePreview(
+        detectedFormat: 'delimited',
+        matchedEntries: [],
+        warnings: ['Nenhum texto colado.'],
+      );
+    }
+
+    final matched = <S13ParsedEntry>[];
+    final newPubs = <String>{};
+    final warnings = <String>[];
+
+    // 1) JSON
+    if (text.startsWith('{') || text.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(text);
+        final list = decoded is List
+            ? decoded
+            : (decoded is Map && decoded['records'] is List
+                  ? decoded['records'] as List
+                  : <dynamic>[]);
+        for (var i = 0; i < list.length; i++) {
+          final item = list[i];
+          if (item is! Map) continue;
+          final startIso = normalizeToIso(item['start']?.toString());
+          if (startIso == null) {
+            warnings.add('Linha ${i + 1}: data de retirada inválida.');
+            continue;
+          }
+          final endIso = normalizeToIso(item['end']?.toString());
+          final pubName = (item['publisherName'] ?? item['publisher'] ?? '')
+              .toString()
+              .trim();
+          final pub = _matchPublisher(ws.publishers, pubName);
+          if (pub == null && pubName.isNotEmpty) newPubs.add(pubName);
+          final rawTags = item['tags'];
+          final tags = rawTags is List
+              ? rawTags
+                    .map((e) => e.toString().trim())
+                    .where((e) => e.isNotEmpty)
+                    .toList()
+              : (rawTags is String
+                    ? rawTags
+                          .split(',')
+                          .map((e) => e.trim())
+                          .where((e) => e.isNotEmpty)
+                          .toList()
+                    : const <String>[]);
+          matched.add(
+            S13ParsedEntry(
+              lineNumber: i + 1,
+              territoryId: card.id,
+              territoryNumber: card.number,
+              publisherId: pub?.id,
+              publisherName: pub?.fullName ?? pubName,
+              startIso: startIso,
+              endIso: endIso,
+              tags: tags,
+            ),
+          );
+        }
+        return S13PastePreview(
+          detectedFormat: 'json',
+          matchedEntries: matched,
+          newPublisherNames: newPubs.toList()..sort(),
+          warnings: warnings,
+        );
+      } catch (e) {
+        warnings.add('JSON inválido, tentando leitura por linhas: $e');
+      }
+    }
+
+    // 2) TSV ou delimitado (| ou ;)
+    final lines = text
+        .split(RegExp(r'\r?\n'))
+        .map((l) => l.trimRight())
+        .where((l) => l.trim().isNotEmpty)
+        .toList();
+    final isTsv = lines.any((l) => l.contains('\t'));
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      final cols = isTsv
+          ? line.split('\t').map((c) => c.trim()).toList()
+          : (line.contains('|')
+                ? line.split('|').map((c) => c.trim()).toList()
+                : line.split(';').map((c) => c.trim()).toList());
+      if (cols.isEmpty) continue;
+      final firstLower = cols.first.toLowerCase();
+      if (i == 0 &&
+          (firstLower.contains('territ') ||
+              firstLower.contains('publicador') ||
+              firstLower.contains('retirada'))) {
+        continue;
+      }
+
+      String pubName = '';
+      String? startIso;
+      String? endIso;
+      List<String> tags = const [];
+
+      if (cols.length >= 6) {
+        // Formato exportação TSV completo
+        pubName = cols[3];
+        startIso = normalizeToIso(cols[4]);
+        endIso = normalizeToIso(cols[5]);
+        if (cols.length >= 7 && cols[6].isNotEmpty) {
+          tags = cols[6]
+              .split(',')
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
+      } else if (normalizeToIso(cols[0]) != null) {
+        // Somente datas: "01/12/2026 | 20/12/2026 | [Tag]"
+        startIso = normalizeToIso(cols[0]);
+        if (cols.length >= 2) endIso = normalizeToIso(cols[1]);
+        if (cols.length >= 3 && cols[2].isNotEmpty) {
+          tags = cols[2]
+              .split(',')
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
+      } else if (cols.length >= 2 && normalizeToIso(cols[1]) != null) {
+        // "João Silva | 01/12/2026 | 20/12/2026 | [Tag]"
+        pubName = cols[0];
+        startIso = normalizeToIso(cols[1]);
+        if (cols.length >= 3) endIso = normalizeToIso(cols[2]);
+        if (cols.length >= 4 && cols[3].isNotEmpty) {
+          tags = cols[3]
+              .split(',')
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
+      } else {
+        // "T-01 | João Silva | 01/12/2026 | 20/12/2026 | [Tag]"
+        if (cols.length >= 2) pubName = cols[1];
+        if (cols.length >= 3) startIso = normalizeToIso(cols[2]);
+        if (cols.length >= 4) endIso = normalizeToIso(cols[3]);
+        if (cols.length >= 5 && cols[4].isNotEmpty) {
+          tags = cols[4]
+              .split(',')
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
+      }
+
+      if (startIso == null) {
+        warnings.add('Linha ${i + 1}: data de retirada não reconhecida.');
+        continue;
+      }
+      final pub = _matchPublisher(ws.publishers, pubName);
+      if (pub == null && pubName.isNotEmpty) newPubs.add(pubName);
+
+      matched.add(
+        S13ParsedEntry(
+          lineNumber: i + 1,
+          territoryId: card.id,
+          territoryNumber: card.number,
+          publisherId: pub?.id,
+          publisherName: pub?.fullName ?? pubName,
+          startIso: startIso,
+          endIso: endIso,
+          tags: tags,
+        ),
+      );
+    }
+
+    return S13PastePreview(
+      detectedFormat: isTsv ? 'tsv' : 'delimited',
+      matchedEntries: matched,
+      newPublisherNames: newPubs.toList()..sort(),
+      warnings: warnings,
+    );
+  }
+
   /// Constrói relatório completo de auditoria, gargalos e oportunidades de melhoria.
   static TerritoryAuditReport buildTerritoryAudit(
     HourglassWorkspace ws, {

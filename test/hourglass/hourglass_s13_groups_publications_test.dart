@@ -1474,7 +1474,7 @@ void main() {
             (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
           ),
         );
-        final recCell2024 = find.textContaining('2024-03-10');
+        final recCell2024 = find.textContaining('10/03/2024');
         await tester.scrollUntilVisible(
           recCell2024,
           250,

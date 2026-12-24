@@ -5,6 +5,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../core/app_logger.dart';
+import '../core/date_utils.dart';
 import '../official_docs/official_doc_fonts.dart';
 import '../territory/tile_cache/tile_cache_service.dart';
 import 'hourglass_map_projection.dart';
@@ -396,7 +397,7 @@ class HourglassMapPdfService {
                         health?.activeCheckout != null
                             ? 'Em campo: ${health!.currentHolderName ?? '-'}'
                             : (health?.lastWorkedDate != null
-                                  ? 'Últ. fim: ${health!.lastRecord?.end ?? ''}'
+                                  ? 'Últ. fim: ${AppDateUtils.formatIsoToBr(health!.lastRecord?.end)}'
                                   : 'Disponível / Novo'),
                         style: pw.TextStyle(
                           fontSize: 9,
@@ -651,8 +652,13 @@ class HourglassMapPdfService {
                                         (addrs[i].latitude == 0 &&
                                             addrs[i].longitude == 0))
                                     ? 'Sem GPS'
-                                    : (addrs[i].lastWorked?.split('T').first ??
-                                          'Ativo')),
+                                    : (AppDateUtils.formatIsoToBr(
+                                            addrs[i].lastWorked,
+                                          ).isNotEmpty
+                                          ? AppDateUtils.formatIsoToBr(
+                                              addrs[i].lastWorked,
+                                            )
+                                          : 'Ativo')),
                           bold: addrs[i].dnc,
                           color: addrs[i].dnc
                               ? PdfColor.fromInt(0xFFB91C1C)
@@ -683,8 +689,8 @@ class HourglassMapPdfService {
                     .map((r) {
                       final endTxt = r.isActiveCheckout
                           ? 'EM CAMPO'
-                          : (r.end ?? '');
-                      return '${ws.resolvePersonName(r.userId)} (${r.start} → $endTxt)';
+                          : AppDateUtils.formatIsoToBr(r.end);
+                      return '${ws.resolvePersonName(r.userId)} (${AppDateUtils.formatIsoToBr(r.start)} → $endTxt)';
                     })
                     .join('   |   '),
                 style: pw.TextStyle(fontSize: 8, color: slate),
@@ -1376,7 +1382,9 @@ class HourglassMapPdfService {
         return _cell('—', fontSize: 7.4, color: slate);
       }
       final holder = ws.resolvePersonName(rec.userId);
-      final endTxt = rec.isActiveCheckout ? 'EM CAMPO' : (rec.end ?? '');
+      final endTxt = rec.isActiveCheckout
+          ? 'EM CAMPO'
+          : AppDateUtils.formatIsoToBr(rec.end);
       final prefix = cycleIndex != null ? '[C$cycleIndex] ' : '';
       return pw.Padding(
         padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 3.5),
@@ -1394,7 +1402,7 @@ class HourglassMapPdfService {
             ),
             pw.SizedBox(height: 1),
             pw.Text(
-              '${rec.start} → $endTxt',
+              '${AppDateUtils.formatIsoToBr(rec.start)} → $endTxt',
               style: pw.TextStyle(
                 fontSize: 6.9,
                 fontWeight: rec.isActiveCheckout

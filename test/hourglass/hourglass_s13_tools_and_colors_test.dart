@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ministerio_pessoal/core/date_utils.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
 import 'package:ministerio_pessoal/hourglass/hourglass_models.dart';
 import 'package:ministerio_pessoal/hourglass/hourglass_repository.dart';
@@ -168,4 +169,96 @@ void main() {
     expect(audit.duplicateAddressGroups, hasLength(1));
     expect(audit.missingPolygon, isEmpty);
   });
+
+  test(
+    'AppDateUtils.formatIsoToBr formats ISO dates to dd/MM/yyyy app-wide',
+    () {
+      expect(AppDateUtils.formatIsoToBr('2026-12-24'), '24/12/2026');
+      expect(AppDateUtils.formatIsoToBr('2026-12-24T14:30:00Z'), '24/12/2026');
+      expect(AppDateUtils.formatIsoToBr('24/12/2026'), '24/12/2026');
+      expect(AppDateUtils.formatIsoToBr(''), '');
+      expect(AppDateUtils.formatIsoToBr(null), '');
+    },
+  );
+
+  test(
+    'per-card S-13 copy, paste (with or without card code), clear and restore',
+    () async {
+      final t1 = await repo.upsertTerritory(
+        HourglassTerritory(id: 0, number: 'T-01', locality: 'Cidade'),
+      );
+      final t2 = await repo.upsertTerritory(
+        HourglassTerritory(id: 0, number: 'T-02', locality: 'Betânia'),
+      );
+      await repo.checkoutTerritory(
+        territoryId: t1.id,
+        userId: 1,
+        startDate: DateTime(2026, 10, 1),
+      );
+      await repo.checkoutTerritory(
+        territoryId: t2.id,
+        userId: 2,
+        startDate: DateTime(2026, 11, 1),
+      );
+
+      final ws = await repo.loadWorkspace();
+      final preview = HourglassS13Tools.parseS13PasteTextForCard(
+        ws,
+        t1,
+        'João Silva | 01/12/2026 | 20/12/2026 | Campanha\n05/12/2026 | 18/12/2026',
+      );
+      expect(preview.matchedEntries, hasLength(2));
+      expect(
+        preview.matchedEntries.every((e) => e.territoryId == t1.id),
+        isTrue,
+      );
+      expect(preview.matchedEntries.first.startIso, '2026-12-01');
+      expect(preview.matchedEntries.first.endIso, '2026-12-20');
+
+      await repo.applyImportedRecordsForCard(
+        territoryId: t1.id,
+        records: [
+          for (final e in preview.matchedEntries)
+            HourglassTerritoryRecord(
+              id: 0,
+              territoryId: t1.id,
+              userId: e.publisherId ?? 0,
+              start: e.startIso,
+              end: e.endIso,
+              tags: e.tags,
+            ),
+        ],
+        replaceExisting: true,
+      );
+      final afterPaste = await repo.loadWorkspace();
+      expect(
+        afterPaste.territoryRecords.where((r) => r.territoryId == t1.id),
+        hasLength(2),
+      );
+      // T-02 untouched!
+      expect(
+        afterPaste.territoryRecords.where((r) => r.territoryId == t2.id),
+        hasLength(1),
+      );
+
+      final removed = await repo.clearTerritoryRecordsForCard(t1.id);
+      expect(removed, 2);
+      final afterClear = await repo.loadWorkspace();
+      expect(
+        afterClear.territoryRecords.where((r) => r.territoryId == t1.id),
+        isEmpty,
+      );
+      expect(
+        afterClear.territoryRecords.where((r) => r.territoryId == t2.id),
+        hasLength(1),
+      );
+
+      await repo.restoreLastS13Backup();
+      final afterUndo = await repo.loadWorkspace();
+      expect(
+        afterUndo.territoryRecords.where((r) => r.territoryId == t1.id),
+        hasLength(2),
+      );
+    },
+  );
 }

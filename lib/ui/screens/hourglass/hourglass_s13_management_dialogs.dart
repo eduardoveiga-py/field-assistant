@@ -412,42 +412,57 @@ Future<void> showS13CopySheet(
   required HourglassWorkspace ws,
   Set<int>? filteredTerritoryIds,
   int? serviceYear,
+  HourglassTerritory? singleTerritory,
 }) async {
+  final effectiveIds = singleTerritory != null
+      ? {singleTerritory.id}
+      : filteredTerritoryIds;
+  final titleLabel = singleTerritory != null
+      ? 'Copiar Entradas e Saídas · ${singleTerritory.number}'
+      : 'Copiar Dados do S-13 & Territórios';
   await showModalBottomSheet<void>(
     context: context,
     builder: (ctx) => SafeArea(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const ListTile(
+          ListTile(
             title: Text(
-              'Copiar Dados do S-13 & Territórios',
-              style: TextStyle(fontWeight: FontWeight.bold),
+              titleLabel,
+              style: const TextStyle(fontWeight: FontWeight.bold),
             ),
-            subtitle: Text(
-              'Inclui datas de retirada/finalização, nomes, etiquetas e dirigentes.',
+            subtitle: const Text(
+              'Inclui datas (DD/MM/AAAA), responsáveis, nomes e etiquetas.',
               style: TextStyle(fontSize: 12),
             ),
           ),
           const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.data_object_rounded),
-            title: const Text('Copiar S-13 Completo (JSON)'),
+            title: Text(
+              singleTerritory != null
+                  ? 'Copiar Histórico JSON (${singleTerritory.number})'
+                  : 'Copiar S-13 Completo (JSON)',
+            ),
             subtitle: const Text(
               'Ideal para backup ou colar novamente no app sem perder nada',
             ),
             onTap: () async {
               final txt = HourglassS13Tools.exportS13ToJson(
                 ws,
-                territoryIds: filteredTerritoryIds,
-                serviceYear: serviceYear,
+                territoryIds: effectiveIds,
+                serviceYear: singleTerritory != null ? null : serviceYear,
               );
               await Clipboard.setData(ClipboardData(text: txt));
               if (ctx.mounted) Navigator.pop(ctx);
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('S-13 completo copiado em JSON!'),
+                  SnackBar(
+                    content: Text(
+                      singleTerritory != null
+                          ? 'Histórico de ${singleTerritory.number} copiado em JSON!'
+                          : 'S-13 completo copiado em JSON!',
+                    ),
                   ),
                 );
               }
@@ -455,15 +470,19 @@ Future<void> showS13CopySheet(
           ),
           ListTile(
             leading: const Icon(Icons.table_chart_outlined),
-            title: const Text('Copiar Planilha S-13 (Excel / Google Sheets)'),
+            title: Text(
+              singleTerritory != null
+                  ? 'Copiar Planilha (${singleTerritory.number} · Excel / Sheets)'
+                  : 'Copiar Planilha S-13 (Excel / Google Sheets)',
+            ),
             subtitle: const Text(
               'Colunas separadas por Tab: Território, Local, Etiquetas, Publicador, Retirada, Finalização',
             ),
             onTap: () async {
               final txt = HourglassS13Tools.exportS13ToTsv(
                 ws,
-                territoryIds: filteredTerritoryIds,
-                serviceYear: serviceYear,
+                territoryIds: effectiveIds,
+                serviceYear: singleTerritory != null ? null : serviceYear,
               );
               await Clipboard.setData(ClipboardData(text: txt));
               if (ctx.mounted) Navigator.pop(ctx);
@@ -478,25 +497,26 @@ Future<void> showS13CopySheet(
               }
             },
           ),
-          ListTile(
-            leading: const Icon(Icons.summarize_outlined),
-            title: const Text('Copiar Resumo Geral de Territórios'),
-            subtitle: const Text(
-              'Inclui cor, status, dirigente atual, últimas datas, ciclos, endereços e polígono',
+          if (singleTerritory == null)
+            ListTile(
+              leading: const Icon(Icons.summarize_outlined),
+              title: const Text('Copiar Resumo Geral de Territórios'),
+              subtitle: const Text(
+                'Inclui cor, status, dirigente atual, últimas datas, ciclos, endereços e polígono',
+              ),
+              onTap: () async {
+                final txt = HourglassS13Tools.exportTerritoriesSummaryTsv(ws);
+                await Clipboard.setData(ClipboardData(text: txt));
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Resumo geral dos territórios copiado!'),
+                    ),
+                  );
+                }
+              },
             ),
-            onTap: () async {
-              final txt = HourglassS13Tools.exportTerritoriesSummaryTsv(ws);
-              await Clipboard.setData(ClipboardData(text: txt));
-              if (ctx.mounted) Navigator.pop(ctx);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Resumo geral dos territórios copiado!'),
-                  ),
-                );
-              }
-            },
-          ),
         ],
       ),
     ),
@@ -508,20 +528,31 @@ Future<void> showS13PasteDialog(
   BuildContext context,
   WidgetRef ref, {
   required HourglassWorkspace ws,
+  HourglassTerritory? singleTerritory,
 }) async {
   final textCtrl = TextEditingController();
   var replaceExisting = false;
   S13PastePreview? preview;
 
   void runParse() {
-    preview = HourglassS13Tools.parseS13PasteText(ws, textCtrl.text);
+    preview = singleTerritory != null
+        ? HourglassS13Tools.parseS13PasteTextForCard(
+            ws,
+            singleTerritory,
+            textCtrl.text,
+          )
+        : HourglassS13Tools.parseS13PasteText(ws, textCtrl.text);
   }
 
   await showDialog<void>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setD) => AlertDialog(
-        title: const Text('Colar Marcações S-13'),
+        title: Text(
+          singleTerritory != null
+              ? 'Colar Entradas e Saídas · ${singleTerritory.number}'
+              : 'Colar Marcações S-13',
+        ),
         content: SizedBox(
           width: 560,
           child: SingleChildScrollView(
@@ -529,10 +560,14 @@ Future<void> showS13PasteDialog(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Cole JSON do próprio app, linhas do Excel/Google Sheets (Tab) ou texto simples:\n'
-                  'T-01 | João Silva | 01/12/2026 | 20/12/2026 | Campanha',
-                  style: TextStyle(fontSize: 12),
+                Text(
+                  singleTerritory != null
+                      ? 'Cole JSON, Excel/Sheets (Tab) ou texto simples para ${singleTerritory.number}:\n'
+                            'João Silva | 01/12/2026 | 20/12/2026 | Campanha\n'
+                            'ou apenas: 01/12/2026 | 20/12/2026'
+                      : 'Cole JSON do próprio app, linhas do Excel/Google Sheets (Tab) ou texto simples:\n'
+                            'T-01 | João Silva | 01/12/2026 | 20/12/2026 | Campanha',
+                  style: const TextStyle(fontSize: 12),
                 ),
                 const SizedBox(height: 8),
                 Row(
@@ -571,7 +606,11 @@ Future<void> showS13PasteDialog(
                 const SizedBox(height: 8),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Substituir todo o histórico S-13 atual'),
+                  title: Text(
+                    singleTerritory != null
+                        ? 'Substituir todo o histórico de ${singleTerritory.number}'
+                        : 'Substituir todo o histórico S-13 atual',
+                  ),
                   subtitle: const Text(
                     'Desativado = adiciona às marcações existentes. Backup automático é salvo antes!',
                     style: TextStyle(fontSize: 11.5),
@@ -647,12 +686,22 @@ Future<void> showS13PasteDialog(
                           tags: e.tags,
                         ),
                     ];
-                    await ref
-                        .read(hourglassRepositoryProvider)
-                        .applyImportedTerritoryRecords(
-                          records: records,
-                          replaceExisting: replaceExisting,
-                        );
+                    if (singleTerritory != null) {
+                      await ref
+                          .read(hourglassRepositoryProvider)
+                          .applyImportedRecordsForCard(
+                            territoryId: singleTerritory.id,
+                            records: records,
+                            replaceExisting: replaceExisting,
+                          );
+                    } else {
+                      await ref
+                          .read(hourglassRepositoryProvider)
+                          .applyImportedTerritoryRecords(
+                            records: records,
+                            replaceExisting: replaceExisting,
+                          );
+                    }
                     if (ctx.mounted) Navigator.pop(ctx);
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -672,26 +721,44 @@ Future<void> showS13PasteDialog(
   textCtrl.dispose();
 }
 
-/// Apagar tudo (S-13) com confirmação dupla e snapshot automático para desfazer.
+/// Apagar tudo (S-13 global ou de um cartão específico) com confirmação e undo.
 Future<void> showS13ClearConfirmDialog(
   BuildContext context,
   WidgetRef ref, {
   required HourglassWorkspace ws,
+  HourglassTerritory? singleTerritory,
 }) async {
-  final count = ws.territoryRecords.length;
+  final count = singleTerritory != null
+      ? ws.territoryRecords
+            .where((r) => r.territoryId == singleTerritory.id)
+            .length
+      : ws.territoryRecords.length;
   if (count == 0) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Não há registros S-13 para apagar.')),
+      SnackBar(
+        content: Text(
+          singleTerritory != null
+              ? 'Não há registros S-13 em ${singleTerritory.number} para apagar.'
+              : 'Não há registros S-13 para apagar.',
+        ),
+      ),
     );
     return;
   }
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: const Text('Apagar TODO o histórico S-13?'),
+      title: Text(
+        singleTerritory != null
+            ? 'Apagar histórico S-13 de ${singleTerritory.number}?'
+            : 'Apagar TODO o histórico S-13?',
+      ),
       content: Text(
-        'Isso removerá todas as $count marcações de retirada e finalização (os cartões, polígonos e endereços NÃO serão apagados).\n\n'
-        'Um backup automático será salvo para você poder restaurar com 1 toque se mudar de ideia.',
+        singleTerritory != null
+            ? 'Isso removerá as $count marcações de retirada e finalização de ${singleTerritory.number} (o cartão, polígonos e endereços NÃO serão apagados).\n\n'
+                  'Um backup automático será salvo para você poder restaurar com 1 toque se mudar de ideia.'
+            : 'Isso removerá todas as $count marcações de retirada e finalização (os cartões, polígonos e endereços NÃO serão apagados).\n\n'
+                  'Um backup automático será salvo para você poder restaurar com 1 toque se mudar de ideia.',
       ),
       actions: [
         TextButton(
@@ -707,14 +774,17 @@ Future<void> showS13ClearConfirmDialog(
     ),
   );
   if (ok != true) return;
-  final removed = await ref
-      .read(hourglassRepositoryProvider)
-      .clearAllTerritoryRecords();
+  final repo = ref.read(hourglassRepositoryProvider);
+  final removed = singleTerritory != null
+      ? await repo.clearTerritoryRecordsForCard(singleTerritory.id)
+      : await repo.clearAllTerritoryRecords();
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '$removed registros S-13 apagados. Backup salvo para restaurar.',
+          singleTerritory != null
+              ? '$removed registros de ${singleTerritory.number} apagados. Backup salvo para restaurar.'
+              : '$removed registros S-13 apagados. Backup salvo para restaurar.',
         ),
         action: SnackBarAction(
           label: 'DESFAZER',

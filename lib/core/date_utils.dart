@@ -25,6 +25,37 @@ class AppDateUtils {
     return _dateTimeFormat.format(date);
   }
 
+  /// Converte string ISO (YYYY-MM-DD ou timestamp ISO-8601) para o formato brasileiro DD/MM/AAAA.
+  /// Se já estiver em DD/MM/AAAA ou não for data válida, devolve o texto original limpo.
+  static String formatIsoToBr(String? raw) {
+    if (raw == null) return '';
+    final clean = raw.trim();
+    if (clean.isEmpty) return '';
+    if (RegExp(r'^\d{2}/\d{2}/\d{4}$').hasMatch(clean)) return clean;
+    final isoMatch = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})').firstMatch(clean);
+    if (isoMatch != null) {
+      final y = isoMatch.group(1)!;
+      final m = isoMatch.group(2)!.padLeft(2, '0');
+      final d = isoMatch.group(3)!.padLeft(2, '0');
+      return '$d/$m/$y';
+    }
+    final dt = DateTime.tryParse(clean);
+    if (dt != null) return formatDate(dt);
+    return clean;
+  }
+
+  /// Converte data brasileira DD/MM/AAAA para ISO YYYY-MM-DD (armazenamento compatível com Hourglass).
+  static String brToIso(String? raw) {
+    if (raw == null) return '';
+    final clean = raw.trim();
+    if (clean.isEmpty) return '';
+    final br = parseDate(clean);
+    if (br != null) {
+      return '${br.year.toString().padLeft(4, '0')}-${br.month.toString().padLeft(2, '0')}-${br.day.toString().padLeft(2, '0')}';
+    }
+    return clean;
+  }
+
   /// Formata data e hora no formato brasileiro com 'às' (DD/MM/AAAA às HH:mm)
   static String formatDateTimeWithAt(DateTime? date) {
     if (date == null) return '';

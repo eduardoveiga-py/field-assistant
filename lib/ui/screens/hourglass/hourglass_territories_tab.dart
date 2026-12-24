@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
+import '../../../core/date_utils.dart';
 import '../../../hourglass/hourglass_map_pdf_service.dart';
 import '../../../hourglass/hourglass_map_projection.dart';
 import '../../../hourglass/hourglass_models.dart';
@@ -69,6 +70,7 @@ class _HourglassTerritoriesTabState
   bool _busyPdf = false;
   MapLayerStyle _overviewMapStyle = TileCacheService.instance.activeStyle;
   int? _mapDistanceMeters;
+  int _overviewFitRevision = 0;
 
   @override
   void initState() {
@@ -646,7 +648,7 @@ class _HourglassTerritoriesTabState
         builder: (cCtx) => AlertDialog(
           title: const Text('Excluir registro S-13?'),
           content: Text(
-            'Remover a saída de ${ws.resolvePersonName(rec.userId)} (${rec.start}) do cartão ${territory.number}?',
+            'Remover a saída de ${ws.resolvePersonName(rec.userId)} (${AppDateUtils.formatIsoToBr(rec.start)}) do cartão ${territory.number}?',
           ),
           actions: [
             TextButton(
@@ -722,8 +724,60 @@ class _HourglassTerritoriesTabState
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Toque no lápis para alterar dirigente, datas, status ou etiquetas, ou na lixeira para excluir.',
+                  'Toque no lápis para alterar dirigente, datas, status ou etiquetas, ou use os atalhos abaixo para copiar, colar ou apagar este cartão.',
                   style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.copy_rounded, size: 15),
+                      label: const Text('Copiar'),
+                      onPressed: () => showS13CopySheet(
+                        dCtx,
+                        ws: ws,
+                        singleTerritory: health.territory,
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(
+                        Icons.content_paste_go_rounded,
+                        size: 15,
+                      ),
+                      label: const Text('Colar'),
+                      onPressed: () async {
+                        Navigator.pop(dCtx);
+                        await showS13PasteDialog(
+                          context,
+                          ref,
+                          ws: ws,
+                          singleTerritory: health.territory,
+                        );
+                      },
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(
+                        Icons.delete_sweep_outlined,
+                        size: 15,
+                        color: Colors.redAccent,
+                      ),
+                      label: const Text(
+                        'Apagar tudo',
+                        style: TextStyle(color: Colors.redAccent),
+                      ),
+                      onPressed: () async {
+                        Navigator.pop(dCtx);
+                        await showS13ClearConfirmDialog(
+                          context,
+                          ref,
+                          ws: ws,
+                          singleTerritory: health.territory,
+                        );
+                      },
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 10),
                 if (recs.isEmpty)
@@ -747,7 +801,7 @@ class _HourglassTerritoriesTabState
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${r.start} → ${r.isActiveCheckout ? 'Em campo (aberto)' : (r.end ?? '')}',
+                              '${AppDateUtils.formatIsoToBr(r.start)} → ${r.isActiveCheckout ? 'Em campo (aberto)' : AppDateUtils.formatIsoToBr(r.end)}',
                               style: TextStyle(
                                 fontSize: 12,
                                 color: r.isActiveCheckout
@@ -2778,7 +2832,7 @@ class _HourglassTerritoriesTabState
                                       ],
                                       Text(
                                         h.activeCheckout != null
-                                            ? 'Em campo com ${h.currentHolderName ?? '-'} desde ${h.activeCheckout!.start}'
+                                            ? 'Em campo com ${h.currentHolderName ?? '-'} desde ${AppDateUtils.formatIsoToBr(h.activeCheckout!.start)}'
                                             : (h.daysSinceLastWorked != null
                                                   ? '${h.healthStatus.label} · Últ. fim ${h.lastRecord?.end ?? ''} (${h.daysSinceLastWorked}d)${h.lastHolderName != null ? ' · ${h.lastHolderName}' : ''}'
                                                   : h.healthStatus.label),
@@ -2911,11 +2965,78 @@ class _HourglassTerritoriesTabState
                                     size: 16,
                                   ),
                                   label: const Text('Mapa Real & GeoJSON'),
-                                  onPressed: () =>
-                                      HourglassGeoJsonMapDialog.show(
+                                  onPressed: () async {
+                                    await HourglassGeoJsonMapDialog.show(
+                                      context,
+                                      h.territory.id,
+                                    );
+                                    if (mounted) {
+                                      setState(() => _overviewFitRevision++);
+                                    }
+                                  },
+                                ),
+                                PopupMenuButton<String>(
+                                  tooltip: 'Entradas/Saídas e ações do cartão',
+                                  icon: const Icon(
+                                    Icons.more_horiz_rounded,
+                                    size: 20,
+                                  ),
+                                  onSelected: (act) async {
+                                    if (act == 'copy') {
+                                      await showS13CopySheet(
                                         context,
-                                        h.territory.id,
+                                        ws: ws,
+                                        singleTerritory: h.territory,
+                                      );
+                                    } else if (act == 'paste') {
+                                      await showS13PasteDialog(
+                                        context,
+                                        ref,
+                                        ws: ws,
+                                        singleTerritory: h.territory,
+                                      );
+                                    } else if (act == 'clear') {
+                                      await showS13ClearConfirmDialog(
+                                        context,
+                                        ref,
+                                        ws: ws,
+                                        singleTerritory: h.territory,
+                                      );
+                                    } else if (act == 'clone') {
+                                      await showCloneTerritoryDialog(
+                                        context,
+                                        ref,
+                                        source: h.territory,
+                                      );
+                                    }
+                                  },
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                      value: 'copy',
+                                      child: Text(
+                                        'Copiar entradas/saídas deste cartão',
                                       ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'paste',
+                                      child: Text(
+                                        'Colar marcações neste cartão',
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'clone',
+                                      child: Text('Clonar território'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'clear',
+                                      child: Text(
+                                        'Apagar histórico S-13 deste cartão',
+                                        style: TextStyle(
+                                          color: Colors.redAccent,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                                 OutlinedButton.icon(
                                   icon: const Icon(
@@ -3469,7 +3590,7 @@ class _HourglassTerritoriesTabState
                                                   ],
                                                 ),
                                                 Text(
-                                                  '${recs[slot].start} → ${recs[slot].isActiveCheckout ? 'EM CAMPO' : (recs[slot].end ?? '')}',
+                                                  '${AppDateUtils.formatIsoToBr(recs[slot].start)} → ${recs[slot].isActiveCheckout ? 'EM CAMPO' : AppDateUtils.formatIsoToBr(recs[slot].end)}',
                                                   style: TextStyle(
                                                     fontSize: 10.5,
                                                     color:
@@ -3576,7 +3697,7 @@ class _HourglassTerritoriesTabState
       final hasAnyGeo =
           polys.isNotEmpty ||
           anns.isNotEmpty ||
-          addrs.any((a) => a.latitude != null && a.longitude != null);
+          addrs.any((a) => a.hasValidCoordinates);
       if (!hasAnyGeo) continue;
       final baseColor = switch (_mapColorMode) {
         'health' => _statusColor(h.healthStatus),
@@ -3615,6 +3736,7 @@ class _HourglassTerritoriesTabState
             layers: layers,
             initialLayerStyle: _overviewMapStyle,
             selectedDistanceMeters: _mapDistanceMeters,
+            fitRevision: _overviewFitRevision,
             onLayerStyleChanged: (s) => setState(() => _overviewMapStyle = s),
             onDistanceMetersChanged: (d) =>
                 setState(() => _mapDistanceMeters = d),
@@ -3638,12 +3760,17 @@ class _HourglassTerritoriesTabState
             key: const Key('btn_open_overview_fullscreen'),
             icon: const Icon(Icons.open_in_full_rounded, size: 16),
             label: const Text('Tela Cheia & Criar'),
-            onPressed: () => HourglassOverviewFullscreenScreen.open(
-              context,
-              initialTagFilter: _selectedTag,
-              initialLayerStyle: _overviewMapStyle,
-              onExportMapsPdf: (terrs) => _exportMapsBookletPdf(ws, terrs),
-            ),
+            onPressed: () async {
+              await HourglassOverviewFullscreenScreen.open(
+                context,
+                initialTagFilter: _selectedTag,
+                initialLayerStyle: _overviewMapStyle,
+                onExportMapsPdf: (terrs) => _exportMapsBookletPdf(ws, terrs),
+              );
+              if (mounted) {
+                setState(() => _overviewFitRevision++);
+              }
+            },
           ),
         ),
         Positioned(
@@ -3693,7 +3820,7 @@ class _HourglassTerritoriesTabState
                         ),
                         Text(
                           selectedHealth.activeCheckout != null
-                              ? 'Com ${selectedHealth.currentHolderName ?? '-'} desde ${selectedHealth.activeCheckout!.start}'
+                              ? 'Com ${selectedHealth.currentHolderName ?? '-'} desde ${AppDateUtils.formatIsoToBr(selectedHealth.activeCheckout!.start)}'
                               : selectedHealth.healthStatus.label,
                           style: TextStyle(
                             fontSize: 12,
@@ -3708,10 +3835,15 @@ class _HourglassTerritoriesTabState
                         FilledButton.icon(
                           icon: const Icon(Icons.edit_location_alt, size: 16),
                           label: const Text('Abrir & Editar Mapa'),
-                          onPressed: () => HourglassGeoJsonMapDialog.show(
-                            context,
-                            selectedHealth.territory.id,
-                          ),
+                          onPressed: () async {
+                            await HourglassGeoJsonMapDialog.show(
+                              context,
+                              selectedHealth.territory.id,
+                            );
+                            if (mounted) {
+                              setState(() => _overviewFitRevision++);
+                            }
+                          },
                         ),
                         OutlinedButton.icon(
                           icon: const Icon(

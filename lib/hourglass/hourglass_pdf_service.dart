@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import '../core/date_utils.dart';
 import '../official_docs/official_doc_fonts.dart';
 import 'hourglass_models.dart';
 
@@ -482,7 +483,7 @@ class HourglassPdfService {
                     _cell(health[i].territory.locality),
                     _cell(
                       health[i].activeCheckout != null
-                          ? 'Com ${health[i].currentHolderName ?? '-'} (${health[i].activeCheckout!.start})${health[i].activeCheckout!.tags.isNotEmpty ? ' · [${health[i].activeCheckout!.tags.join(', ')}]' : ''}'
+                          ? 'Com ${health[i].currentHolderName ?? '-'} (${AppDateUtils.formatIsoToBr(health[i].activeCheckout!.start)})${health[i].activeCheckout!.tags.isNotEmpty ? ' · [${health[i].activeCheckout!.tags.join(', ')}]' : ''}'
                           : (health[i].daysSinceLastWorked != null
                                 ? '${health[i].healthStatus.label} (${health[i].daysSinceLastWorked}d)${health[i].lastRecord != null && health[i].lastRecord!.tags.isNotEmpty ? ' · [${health[i].lastRecord!.tags.join(', ')}]' : ''}'
                                 : health[i].healthStatus.label),

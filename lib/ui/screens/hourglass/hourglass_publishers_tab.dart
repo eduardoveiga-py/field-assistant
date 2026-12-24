@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
+import '../../../core/date_utils.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../providers.dart';
 import 'hourglass_publisher_dossier_dialog.dart';
@@ -410,7 +411,7 @@ class _HourglassPublishersTabState
                         p.statusPt,
                         grp != null ? grp.name : 'Sem grupo',
                         if (p.baptism.isNotEmpty)
-                          'Bat.: ${p.baptism}'
+                          'Bat.: ${AppDateUtils.formatIsoToBr(p.baptism)}'
                         else if (!p.isBaptized)
                           'Não batizado',
                         if (privs.isNotEmpty) '${privs.length} privilégio(s)',

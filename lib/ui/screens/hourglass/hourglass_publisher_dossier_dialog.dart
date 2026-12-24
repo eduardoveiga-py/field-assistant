@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
+import '../../../core/date_utils.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../providers.dart';
 import 'hourglass_publisher_editor_dialog.dart';
@@ -430,8 +431,8 @@ class HourglassPublisherDossierDialog extends ConsumerWidget {
                     }()),
                     subtitle: Text(
                       rec.isActiveCheckout
-                          ? 'Retirado em ${rec.start} · EM CAMPO'
-                          : '${rec.start} → ${rec.end ?? ''}',
+                          ? 'Retirado em ${AppDateUtils.formatIsoToBr(rec.start)} · EM CAMPO'
+                          : '${AppDateUtils.formatIsoToBr(rec.start)} → ${AppDateUtils.formatIsoToBr(rec.end)}',
                     ),
                   ),
               ],

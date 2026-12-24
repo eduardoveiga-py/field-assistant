@@ -652,6 +652,49 @@ class HourglassRepository {
     return previousCount;
   }
 
+  /// Apaga todos os registros S-13 de UM cartão específico salvando backup automático.
+  Future<int> clearTerritoryRecordsForCard(int territoryId) async {
+    final ws = await loadWorkspace();
+    await _saveS13UndoSnapshot(ws.territoryRecords);
+    final remaining = ws.territoryRecords
+        .where((r) => r.territoryId != territoryId)
+        .toList();
+    final removed = ws.territoryRecords.length - remaining.length;
+    await _saveTerritoriesSlice(ws.copyWith(territoryRecords: remaining));
+    return removed;
+  }
+
+  /// Aplica marcações S-13 importadas apenas para UM cartão (adicionando ou substituindo).
+  Future<void> applyImportedRecordsForCard({
+    required int territoryId,
+    required List<HourglassTerritoryRecord> records,
+    required bool replaceExisting,
+  }) async {
+    final ws = await loadWorkspace();
+    await _saveS13UndoSnapshot(ws.territoryRecords);
+    final baseList = replaceExisting
+        ? ws.territoryRecords
+              .where((r) => r.territoryId != territoryId)
+              .toList()
+        : List<HourglassTerritoryRecord>.from(ws.territoryRecords);
+    var nextId = baseList.fold<int>(0, (m, r) => r.id > m ? r.id : m) + 1;
+    final prepared = <HourglassTerritoryRecord>[
+      for (final r in records)
+        HourglassTerritoryRecord(
+          id: nextId++,
+          territoryId: territoryId,
+          userId: r.userId,
+          start: r.start,
+          end: r.end,
+          tags: r.tags,
+          raw: r.raw,
+        ),
+    ];
+    await _saveTerritoriesSlice(
+      ws.copyWith(territoryRecords: [...baseList, ...prepared]),
+    );
+  }
+
   /// Substitui ou mescla registros S-13 salvando backup automático para desfazer.
   Future<void> applyImportedTerritoryRecords({
     required List<HourglassTerritoryRecord> records,

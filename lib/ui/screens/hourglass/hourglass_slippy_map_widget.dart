@@ -125,6 +125,24 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
     }
     if (oldWidget.fitRevision != widget.fitRevision) {
       _fitToBounds(_lastViewportSize);
+      return;
+    }
+    final nextBounds = _combinedBounds();
+    final centerInvalid =
+        !_centerLat.isFinite ||
+        !_centerLng.isFinite ||
+        !_zoom.isFinite ||
+        (_centerLat.abs() < 0.001 && _centerLng.abs() < 0.001);
+    if (nextBounds != null && centerInvalid) {
+      _centerLat = nextBounds.center.latitude;
+      _centerLng = nextBounds.center.longitude;
+      _zoom = _bestZoomFor(nextBounds, _lastViewportSize);
+    } else if (oldWidget.layers.isEmpty && widget.layers.isNotEmpty) {
+      if (nextBounds != null) {
+        _centerLat = nextBounds.center.latitude;
+        _centerLng = nextBounds.center.longitude;
+        _zoom = _bestZoomFor(nextBounds, _lastViewportSize);
+      }
     }
   }
 
@@ -563,6 +581,9 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                     Positioned.fill(
                       child: IgnorePointer(
                         child: CustomPaint(
+                          key: ValueKey(
+                            'hg_poly_${widget.layers.length}_${widget.layers.fold<int>(0, (s, l) => s + l.polygons.fold<int>(0, (ps, r) => ps + r.length))}_${draftPts.length}_${widget.editingTerritoryId ?? -1}_${widget.editingPolygonIndex ?? -1}',
+                          ),
                           painter: _SlippyPolygonPainter(
                             layers: widget.layers,
                             draftRing: draftPts,
@@ -759,9 +780,7 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                         for (var i = 0; i < l.addresses.length; i++)
                           () {
                             final addr = l.addresses[i];
-                            if (addr.hideOnMap ||
-                                addr.latitude == null ||
-                                addr.longitude == null) {
+                            if (addr.hideOnMap || !addr.hasValidCoordinates) {
                               return const SizedBox.shrink();
                             }
                             final sp = toScreen(

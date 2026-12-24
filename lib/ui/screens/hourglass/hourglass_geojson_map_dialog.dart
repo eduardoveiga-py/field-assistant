@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/app_logger.dart';
+import '../../../core/date_utils.dart';
 import '../../../hourglass/hourglass_map_pdf_service.dart';
 import '../../../hourglass/hourglass_map_projection.dart';
 import '../../../hourglass/hourglass_models.dart';
@@ -2471,7 +2472,7 @@ class _HourglassGeoJsonMapDialogState
                                   if (a.city.isNotEmpty) a.city,
                                   if (a.lastWorked != null &&
                                       a.lastWorked!.isNotEmpty)
-                                    'Últ. visita: ${a.lastWorked!.split('T').first}',
+                                    'Últ. visita: ${AppDateUtils.formatIsoToBr(a.lastWorked)}',
                                   if (hasPendingStreet) 'GPS sem rua',
                                 ].join(' · '),
                                 maxLines: 2,
