@@ -1,0 +1,429 @@
+import 'package:flutter/material.dart';
+
+import '../../../core/app_logger.dart';
+import '../../../core/app_theme.dart';
+import '../../../hourglass/hourglass_models.dart';
+import '../../../hourglass/hourglass_poster_pdf_service.dart';
+import '../../../reports/binary_file_saver.dart';
+import '../../../territory/tile_cache/tile_cache_service.dart';
+
+/// Diálogo interativo para exportar um **Mapa Poster PDF em Alta Definição (50m padrão)**:
+/// - Tamanho da página dinâmico para caber 100% do território / localidade / base sem cortar nada;
+/// - Zoom travado em 50m (ou outro preset escolhido) preservando nomes de ruas e detalhes;
+/// - Funciona tanto para 1 cartão individual quanto para Cidade, Betânia, Lago Grande ou Todos.
+Future<void> showPosterPdfExportDialog(
+  BuildContext context, {
+  required HourglassWorkspace ws,
+  List<HourglassTerritory>? initialTargets,
+  String? initialScopeLabel,
+  MapLayerStyle initialLayerStyle = MapLayerStyle.standard,
+  PosterColorMode initialColorMode = PosterColorMode.distinct,
+}) async {
+  // Constrói escopos disponíveis (Cartão/Filtro atual + localidades + Todos)
+  final scopes =
+      <({String key, String label, List<HourglassTerritory> list})>[];
+  if (initialTargets != null && initialTargets.isNotEmpty) {
+    scopes.add((
+      key: 'initial',
+      label:
+          initialScopeLabel ??
+          (initialTargets.length == 1
+              ? 'Cartão ${initialTargets.first.number}'
+              : 'Filtro atual (${initialTargets.length})'),
+      list: initialTargets,
+    ));
+  }
+  final regions = <String>{
+    for (final t in ws.territories)
+      if (t.primaryRegionTagName.trim().isNotEmpty)
+        t.primaryRegionTagName.trim(),
+  }.toList()..sort();
+  if (initialTargets == null || initialTargets.length != 1) {
+    for (final reg in regions) {
+      final list = ws.territories
+          .where(
+            (t) =>
+                t.hasTag(reg) ||
+                t.primaryRegionTagName.toLowerCase() == reg.toLowerCase(),
+          )
+          .toList();
+      if (list.isNotEmpty) {
+        scopes.add((
+          key: 'region_$reg',
+          label: '$reg (${list.length})',
+          list: list,
+        ));
+      }
+    }
+    if (ws.territories.isNotEmpty) {
+      scopes.add((
+        key: 'all',
+        label: 'Todos os territórios (${ws.territories.length})',
+        list: ws.territories,
+      ));
+    }
+  }
+  if (scopes.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Nenhum território disponível para exportar.'),
+      ),
+    );
+    return;
+  }
+
+  var selectedScopeKey = scopes.first.key;
+  var distanceMeters = 50;
+  var layerStyle = initialLayerStyle;
+  var colorMode = initialColorMode;
+  var includeTiles = true;
+  var includeLabels = true;
+  var includeAddresses = true;
+  var includeAnnotations = true;
+
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setD) {
+        final activeScope = scopes.firstWhere(
+          (s) => s.key == selectedScopeKey,
+          orElse: () => scopes.first,
+        );
+        final est = HourglassPosterPdfService.estimatePoster(
+          ws,
+          activeScope.list,
+          distanceMeters: distanceMeters,
+          includeAddresses: includeAddresses,
+          includeAnnotations: includeAnnotations,
+        );
+
+        return AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.map_rounded, color: AppTheme.primaryBlue),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Exportar Mapa Poster PDF (50m)',
+                  style: TextStyle(fontSize: 16.5),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'A página do PDF é ajustada automaticamente ao tamanho real do mapa selecionado, mantendo nomes de ruas e detalhes sem cortar nada.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(height: 12),
+                  if (scopes.length > 1) ...[
+                    DropdownButtonFormField<String>(
+                      initialValue: selectedScopeKey,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'O que exportar',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        for (final sc in scopes)
+                          DropdownMenuItem(
+                            value: sc.key,
+                            child: Text(sc.label),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setD(() => selectedScopeKey = v);
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          initialValue: distanceMeters,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Zoom de detalhe',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 50,
+                              child: Text('50m (Máximo detalhe)'),
+                            ),
+                            DropdownMenuItem(value: 100, child: Text('100m')),
+                            DropdownMenuItem(value: 150, child: Text('150m')),
+                            DropdownMenuItem(value: 200, child: Text('200m')),
+                            DropdownMenuItem(value: 400, child: Text('400m')),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setD(() => distanceMeters = v);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<MapLayerStyle>(
+                          initialValue: layerStyle,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Camada base',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          items: [
+                            for (final st in MapLayerStyle.values)
+                              DropdownMenuItem(
+                                value: st,
+                                child: Text(st.label.split(' ').first),
+                              ),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setD(() => layerStyle = v);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<PosterColorMode>(
+                    initialValue: colorMode,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Cores dos polígonos',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: PosterColorMode.distinct,
+                        child: Text('Cores distintas (padrão)'),
+                      ),
+                      DropdownMenuItem(
+                        value: PosterColorMode.health,
+                        child: Text('Status S-13'),
+                      ),
+                      DropdownMenuItem(
+                        value: PosterColorMode.region,
+                        child: Text('Por região / etiqueta'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setD(() => colorMode = v);
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 4,
+                    children: [
+                      FilterChip(
+                        label: const Text('Ruas / Tiles'),
+                        selected: includeTiles,
+                        onSelected: (v) => setD(() => includeTiles = v),
+                      ),
+                      FilterChip(
+                        label: const Text('Rótulos'),
+                        selected: includeLabels,
+                        onSelected: (v) => setD(() => includeLabels = v),
+                      ),
+                      FilterChip(
+                        label: const Text('Endereços / DNC'),
+                        selected: includeAddresses,
+                        onSelected: (v) => setD(() => includeAddresses = v),
+                      ),
+                      FilterChip(
+                        label: const Text('Referências'),
+                        selected: includeAnnotations,
+                        onSelected: (v) => setD(() => includeAnnotations = v),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: est.hasGeometry
+                          ? (est.exceedsHardTileCap
+                                ? Colors.amber.withValues(alpha: 0.16)
+                                : AppTheme.primaryBlue.withValues(alpha: 0.08))
+                          : Colors.red.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: est.hasGeometry
+                            ? (est.exceedsHardTileCap
+                                  ? Colors.amber.shade700
+                                  : AppTheme.primaryBlue.withValues(alpha: 0.3))
+                            : Colors.redAccent,
+                      ),
+                    ),
+                    child: est.hasGeometry
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Folha estimada: ${est.widthCm.toStringAsFixed(0)} × ${est.heightCm.toStringAsFixed(0)} cm · Zoom Z${est.tileZoom} (${est.distanceMeters}m)',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                '${est.territoryCount} cartão(ões) · ${est.polygonCount} polígono(s) · ${est.addressCount} end. (${est.dncCount} DNC) · ${est.tileCount} azulejos',
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                              if (est.exceedsHardTileCap) ...[
+                                const SizedBox(height: 4),
+                                const Text(
+                                  'Área muito extensa: para evitar falta de memória, o nível de azulejo será ajustado automaticamente mantendo polígonos, rótulos e pinos em vetor nítido.',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ] else if (est.isLargeTileGrid) ...[
+                                const SizedBox(height: 4),
+                                const Text(
+                                  'Mapa grande — o download dos azulejos pode levar alguns segundos.',
+                                  style: TextStyle(fontSize: 11),
+                                ),
+                              ],
+                              if (est.pageScaledToPdfLimit) ...[
+                                const SizedBox(height: 4),
+                                const Text(
+                                  'Dimensão física limitada a ~500 cm (teto oficial PDF) preservando 100% do mapa sem cortes.',
+                                  style: TextStyle(fontSize: 11),
+                                ),
+                              ],
+                            ],
+                          )
+                        : const Text(
+                            'Nenhum território deste escopo possui polígonos ou GPS válidos.',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.picture_as_pdf_rounded, size: 17),
+              label: const Text('Gerar Poster PDF'),
+              onPressed: est.hasGeometry
+                  ? () => Navigator.pop(ctx, true)
+                  : null,
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  if (confirmed != true || !context.mounted) return;
+
+  final activeScope = scopes.firstWhere(
+    (s) => s.key == selectedScopeKey,
+    orElse: () => scopes.first,
+  );
+  final progressNotifier = ValueNotifier<({int done, int total, String stage})>(
+    (done: 0, total: 1, stage: 'Preparando azulejos...'),
+  );
+
+  var dialogOpen = true;
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (pCtx) => PopScope(
+      canPop: false,
+      child: AlertDialog(
+        title: const Text('Gerando Mapa Poster PDF...'),
+        content: ValueListenableBuilder<({int done, int total, String stage})>(
+          valueListenable: progressNotifier,
+          builder: (_, p, _) {
+            final ratio = p.total > 0
+                ? (p.done / p.total).clamp(0.0, 1.0)
+                : 0.0;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(p.stage, style: const TextStyle(fontSize: 12.5)),
+                const SizedBox(height: 10),
+                LinearProgressIndicator(value: p.done > 0 ? ratio : null),
+              ],
+            );
+          },
+        ),
+      ),
+    ),
+  ).then((_) => dialogOpen = false);
+
+  try {
+    final safeName = activeScope.label
+        .replaceAll(RegExp(r'\s*\([^)]*\)'), '')
+        .trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final bytes = await HourglassPosterPdfService.generatePosterPdfBytes(
+      ws,
+      activeScope.list,
+      documentTitle: 'Mapa Poster ${distanceMeters}m — ${activeScope.label}',
+      distanceMeters: distanceMeters,
+      tileStyle: layerStyle,
+      colorMode: colorMode,
+      includeTiles: includeTiles,
+      includeTerritoryLabels: includeLabels,
+      includeAddresses: includeAddresses,
+      includeAnnotations: includeAnnotations,
+      onProgress: (done, total, stage) {
+        progressNotifier.value = (done: done, total: total, stage: stage);
+      },
+    );
+    if (dialogOpen && context.mounted) {
+      Navigator.of(context, rootNavigator: true).pop();
+      dialogOpen = false;
+    }
+    final fileName = 'mapa_poster_${distanceMeters}m_$safeName.pdf';
+    await BinaryFileSaver.saveBytes(
+      fileName: fileName,
+      bytes: bytes,
+      mimeType: 'application/pdf',
+      dialogTitle: 'Salvar Mapa Poster PDF',
+    );
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Poster PDF "$fileName" gerado com sucesso!')),
+      );
+    }
+  } catch (e, st) {
+    AppLogger.warning('Falha ao gerar Mapa Poster PDF', e, st);
+    if (dialogOpen && context.mounted) {
+      Navigator.of(context, rootNavigator: true).pop();
+      dialogOpen = false;
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Erro ao gerar Poster PDF: $e'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  } finally {
+    progressNotifier.dispose();
+  }
+}

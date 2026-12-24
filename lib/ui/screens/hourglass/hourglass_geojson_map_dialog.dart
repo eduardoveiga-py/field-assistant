@@ -16,6 +16,7 @@ import '../../../territory/geolocation_helper.dart';
 import '../../../territory/routing/external_navigation_launcher.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
 import '../../providers.dart';
+import 'hourglass_poster_export_dialog.dart';
 import 'hourglass_slippy_map_widget.dart';
 
 /// Provedor testável para geocodificação reversa (OSM Nominatim + cache local Drift 30d).
@@ -1673,6 +1674,22 @@ class _HourglassGeoJsonMapDialogState
               : const Icon(Icons.picture_as_pdf_outlined, size: 16),
           label: const Text('PDF Mapa'),
           onPressed: _busyPdf ? null : () => _exportTerritoryPdf(ws, territory),
+        ),
+        FilledButton.tonalIcon(
+          key: const Key('btn_card_poster_pdf_50m'),
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.white.withValues(alpha: 0.22),
+            foregroundColor: Colors.white,
+          ),
+          icon: const Icon(Icons.zoom_out_map_rounded, size: 16),
+          label: const Text('Poster 50m'),
+          onPressed: () => showPosterPdfExportDialog(
+            context,
+            ws: ws,
+            initialTargets: [territory],
+            initialScopeLabel: 'Cartão ${territory.number}',
+            initialLayerStyle: _mapStyle,
+          ),
         ),
         if (centroid != null)
           IconButton(

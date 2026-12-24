@@ -7,6 +7,7 @@ import '../../../hourglass/hourglass_models.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
 import '../../providers.dart';
 import 'hourglass_geojson_map_dialog.dart';
+import 'hourglass_poster_export_dialog.dart';
 import 'hourglass_s13_management_dialogs.dart';
 import 'hourglass_slippy_map_widget.dart';
 
@@ -1260,6 +1261,20 @@ class _HourglassOverviewFullscreenScreenState
                       label: const Text('Cobertura'),
                       onPressed: () => _showCoverageSheet(ws, filtered),
                     ),
+                    FilledButton.tonalIcon(
+                      key: const Key('btn_fullscreen_poster_pdf'),
+                      icon: const Icon(Icons.picture_as_pdf_rounded, size: 17),
+                      label: const Text('Poster 50m'),
+                      onPressed: () => showPosterPdfExportDialog(
+                        context,
+                        ws: ws,
+                        initialTargets: [for (final h in filtered) h.territory],
+                        initialScopeLabel: widget.initialTagFilter != null
+                            ? '${widget.initialTagFilter} (${filtered.length})'
+                            : 'Visíveis no mapa (${filtered.length})',
+                        initialLayerStyle: _layerStyle,
+                      ),
+                    ),
                     IconButton.filledTonal(
                       tooltip: 'Gerar cores distintas para todos',
                       icon: const Icon(Icons.palette_outlined),
@@ -1591,6 +1606,14 @@ class _HourglassOverviewFullscreenScreenState
                                     _mode = HourglassMapInteractionMode
                                         .addAnnotation;
                                   });
+                                } else if (act == 'poster_pdf') {
+                                  await showPosterPdfExportDialog(
+                                    context,
+                                    ws: ws,
+                                    initialTargets: [t],
+                                    initialScopeLabel: 'Cartão ${t.number}',
+                                    initialLayerStyle: _layerStyle,
+                                  );
                                 } else if (act == 'pdf' &&
                                     widget.onExportMapsPdf != null) {
                                   await widget.onExportMapsPdf!([t]);
@@ -1690,6 +1713,12 @@ class _HourglassOverviewFullscreenScreenState
                                     value: 'pdf',
                                     child: Text('Exportar PDF do cartão'),
                                   ),
+                                const PopupMenuItem(
+                                  value: 'poster_pdf',
+                                  child: Text(
+                                    'Exportar Poster PDF 50m (Alta Def.)',
+                                  ),
+                                ),
                                 const PopupMenuItem(
                                   value: 'delete',
                                   child: Text(

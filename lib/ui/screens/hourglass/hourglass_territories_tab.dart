@@ -20,6 +20,7 @@ import '../../providers.dart';
 import '../../widgets/collapsible_filter_header.dart';
 import 'hourglass_geojson_map_dialog.dart';
 import 'hourglass_overview_fullscreen_screen.dart';
+import 'hourglass_poster_export_dialog.dart';
 import 'hourglass_s13_management_dialogs.dart';
 import 'hourglass_slippy_map_widget.dart';
 
@@ -3002,6 +3003,15 @@ class _HourglassTerritoriesTabState
                                         ws: ws,
                                         singleTerritory: h.territory,
                                       );
+                                    } else if (act == 'poster_pdf') {
+                                      await showPosterPdfExportDialog(
+                                        context,
+                                        ws: ws,
+                                        initialTargets: [h.territory],
+                                        initialScopeLabel:
+                                            'Cartão ${h.territory.number}',
+                                        initialLayerStyle: _overviewMapStyle,
+                                      );
                                     } else if (act == 'clone') {
                                       await showCloneTerritoryDialog(
                                         context,
@@ -3026,6 +3036,12 @@ class _HourglassTerritoriesTabState
                                     PopupMenuItem(
                                       value: 'clone',
                                       child: Text('Clonar território'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'poster_pdf',
+                                      child: Text(
+                                        'Exportar Poster PDF 50m (Alta Def.)',
+                                      ),
                                     ),
                                     PopupMenuItem(
                                       value: 'clear',
@@ -3756,21 +3772,42 @@ class _HourglassTerritoriesTabState
         Positioned(
           top: 10,
           right: 10,
-          child: FilledButton.icon(
-            key: const Key('btn_open_overview_fullscreen'),
-            icon: const Icon(Icons.open_in_full_rounded, size: 16),
-            label: const Text('Tela Cheia & Criar'),
-            onPressed: () async {
-              await HourglassOverviewFullscreenScreen.open(
-                context,
-                initialTagFilter: _selectedTag,
-                initialLayerStyle: _overviewMapStyle,
-                onExportMapsPdf: (terrs) => _exportMapsBookletPdf(ws, terrs),
-              );
-              if (mounted) {
-                setState(() => _overviewFitRevision++);
-              }
-            },
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FilledButton.tonalIcon(
+                key: const Key('btn_overview_poster_pdf'),
+                icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                label: const Text('Poster 50m'),
+                onPressed: () => showPosterPdfExportDialog(
+                  context,
+                  ws: ws,
+                  initialTargets: [for (final h in filteredHealth) h.territory],
+                  initialScopeLabel: _selectedTag != null
+                      ? '$_selectedTag (${filteredHealth.length})'
+                      : 'Filtro atual (${filteredHealth.length})',
+                  initialLayerStyle: _overviewMapStyle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              FilledButton.icon(
+                key: const Key('btn_open_overview_fullscreen'),
+                icon: const Icon(Icons.open_in_full_rounded, size: 16),
+                label: const Text('Tela Cheia & Criar'),
+                onPressed: () async {
+                  await HourglassOverviewFullscreenScreen.open(
+                    context,
+                    initialTagFilter: _selectedTag,
+                    initialLayerStyle: _overviewMapStyle,
+                    onExportMapsPdf: (terrs) =>
+                        _exportMapsBookletPdf(ws, terrs),
+                  );
+                  if (mounted) {
+                    setState(() => _overviewFitRevision++);
+                  }
+                },
+              ),
+            ],
           ),
         ),
         Positioned(
