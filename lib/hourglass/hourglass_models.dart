@@ -4179,8 +4179,9 @@ class HourglassWorkspace {
 
   /// Ordena endereços geolocalizados por rota de caminhada (vizinho mais próximo via Haversine).
   static List<HourglassTerritoryAddress> orderAddressesByNearestRoute(
-    List<HourglassTerritoryAddress> addresses,
-  ) {
+    List<HourglassTerritoryAddress> addresses, {
+    bool startFromFirst = false,
+  }) {
     if (addresses.length <= 2) {
       return [
         for (var i = 0; i < addresses.length; i++)
@@ -4221,12 +4222,15 @@ class HourglassWorkspace {
       return 2 * r * math.atan2(math.sqrt(h), math.sqrt(1 - h));
     }
 
-    // Inicia pelo ponto mais ao norte/noroeste para rota intuitiva de quadra em quadra
-    final remaining = List<HourglassTerritoryAddress>.from(geo)
-      ..sort((a, b) {
+    // Quando startFromFirst=true, respeita o 1º endereço atual como ponto inicial
+    // e encadeia sempre o vizinho mais próximo a partir dele.
+    final remaining = List<HourglassTerritoryAddress>.from(geo);
+    if (!startFromFirst) {
+      remaining.sort((a, b) {
         final latCmp = b.latitude!.compareTo(a.latitude!);
         return latCmp != 0 ? latCmp : a.longitude!.compareTo(b.longitude!);
       });
+    }
     final ordered = <HourglassTerritoryAddress>[remaining.removeAt(0)];
     while (remaining.isNotEmpty) {
       final cur = ordered.last;

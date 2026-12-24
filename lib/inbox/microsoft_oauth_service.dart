@@ -763,8 +763,9 @@ class MicrosoftOAuthService {
     required Map<String, String> headers,
   }) async {
     try {
+      final encodedMsgId = Uri.encodeComponent(_stripEmailPrefix(messageId));
       final uri = Uri.parse(
-        '$graphBaseUrl/me/messages/$messageId/attachments?\$select=id,name,contentType,size,isInline,contentId,contentBytes',
+        '$graphBaseUrl/me/messages/$encodedMsgId/attachments?\$select=id,name,contentType,size,isInline,contentId,contentBytes',
       );
       final resp = await _httpClient.get(uri, headers: headers);
       if (resp.statusCode == 200) {
@@ -948,8 +949,10 @@ class MicrosoftOAuthService {
       throw Exception('Conta Microsoft não autenticada.');
     }
 
+    final encodedMsgId = Uri.encodeComponent(_stripEmailPrefix(messageId));
+    final encodedAttId = Uri.encodeComponent(attachmentId);
     final uri = Uri.parse(
-      '$graphBaseUrl/me/messages/$messageId/attachments/$attachmentId',
+      '$graphBaseUrl/me/messages/$encodedMsgId/attachments/$encodedAttId',
     );
     final resp = await _httpClient.get(
       uri,
@@ -968,8 +971,9 @@ class MicrosoftOAuthService {
       return base64.decode(b64);
     }
 
-    // Se veio binário direto no body
-    return resp.bodyBytes;
+    throw Exception(
+      'Este anexo da Microsoft (${data['@odata.type'] ?? 'sem contentBytes'}) não possui conteúdo binário direto para download.',
+    );
   }
 
   /// Envia um e-mail via endpoint sendMail do Microsoft Graph API

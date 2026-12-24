@@ -533,7 +533,7 @@ extension _InboxEmailCard on _InboxScreenState {
           st,
         );
       }
-      return (bytes: rawBytes, filePath: hasPath ? rawPath : null, error: null);
+      return (bytes: rawBytes, filePath: null, error: null);
     }
 
     // Consulta cache offline antes de ir à rede.
@@ -545,7 +545,7 @@ extension _InboxEmailCard on _InboxScreenState {
       );
       if (cached != null && cached.isNotEmpty) {
         att['rawBytes'] = cached;
-        return (bytes: cached, filePath: hasPath ? rawPath : null, error: null);
+        return (bytes: cached, filePath: null, error: null);
       }
     } catch (e, st) {
       AppLogger.warning(
@@ -555,10 +555,14 @@ extension _InboxEmailCard on _InboxScreenState {
       );
     }
 
-    if (hasPath) {
+    // Só retorna filePath local se o arquivo físico realmente existir e tiver bytes.
+    // Referências remotas do Exchange (ou nomes salvos em `path` na Web) nunca devem
+    // bloquear o download sob demanda.
+    if (hasPath && !kIsWeb) {
       try {
         final localBytes = await readMediaBytes(rawPath);
         if (localBytes != null && localBytes.isNotEmpty) {
+          att['rawBytes'] = localBytes;
           return (bytes: localBytes, filePath: rawPath, error: null);
         }
       } catch (e, st) {
@@ -567,63 +571,179 @@ extension _InboxEmailCard on _InboxScreenState {
           st,
         );
       }
-      return (bytes: null, filePath: rawPath, error: null);
     }
 
-    final attachmentId = att['attachmentId'] as String?;
-    if (attachmentId != null && attachmentId.isNotEmpty) {
+    String? lastError;
+
+    // 1) Se o e-mail teve anexos grandes (>700 KiB) movidos para o Vault E2EE, tenta hidratar sob demanda.
+    if (SupabaseSyncService.isInitialized) {
       try {
-        final acc = accounts.cast<EmailAccount?>().firstWhere(
-          (a) =>
-              a?.email.toLowerCase() == (msg.accountEmail ?? '').toLowerCase(),
-          orElse: () => accounts.cast<EmailAccount?>().firstWhere(
-            (a) => a?.isOAuth == true,
-            orElse: () => null,
-          ),
-        );
-        if (acc != null) {
-          Uint8List? downloaded;
-          if (acc.incomingProtocol == 'gmail_api') {
-            downloaded = await GmailOAuthService().downloadAttachment(
-              accountId: acc.id,
-              messageId: msg.id,
-              attachmentId: attachmentId,
+        final ok = await ref
+            .read(supabaseSyncServiceProvider)
+            .downloadEncryptedMediaOnDemand(
+              tableName: 'inbox_entries',
+              entityId: entryId,
+              interactive: true,
             );
-          } else if (acc.incomingProtocol == 'microsoft_graph') {
-            downloaded = await MicrosoftOAuthService().downloadAttachment(
-              accountId: acc.id,
-              messageId: msg.id,
-              attachmentId: attachmentId,
-            );
-          }
-          if (downloaded != null && downloaded.isNotEmpty) {
-            att['rawBytes'] = downloaded;
-            try {
-              await EmailOfflineCacheService.cacheAttachmentBytes(
-                db: db,
-                entryId: entryId,
-                attachmentKey: attKey,
-                fileName: name,
-                mimeType: mimeType,
-                bytes: downloaded,
-              );
-            } catch (e, st) {
-              AppLogger.warning(
-                'Anexo baixado, mas falha ao persistir cache offline ($name)',
-                e,
-                st,
-              );
+        if (ok) {
+          final refreshed = await (db.select(
+            db.inboxEntries,
+          )..where((t) => t.id.equals(entryId))).getSingleOrNull();
+          if (refreshed != null && refreshed.metadata.isNotEmpty) {
+            final meta = jsonDecode(refreshed.metadata);
+            if (meta is Map && meta['email'] is Map) {
+              final emailMap = meta['email'] as Map;
+              final refreshedAtts = emailMap['attachments'];
+              if (refreshedAtts is List && index < refreshedAtts.length) {
+                final refreshedAtt = refreshedAtts[index];
+                final b64 = refreshedAtt is Map
+                    ? refreshedAtt['base64']?.toString()
+                    : null;
+                if (b64 != null && b64.isNotEmpty) {
+                  final decoded = base64.decode(
+                    b64.trim().replaceAll(RegExp(r'\s+'), ''),
+                  );
+                  if (decoded.isNotEmpty) {
+                    att['base64'] = b64;
+                    att['rawBytes'] = decoded;
+                    await EmailOfflineCacheService.cacheAttachmentBytes(
+                      db: db,
+                      entryId: entryId,
+                      attachmentKey: attKey,
+                      fileName: name,
+                      mimeType: mimeType,
+                      bytes: decoded,
+                    );
+                    return (bytes: decoded, filePath: null, error: null);
+                  }
+                }
+              }
             }
-            return (bytes: downloaded, filePath: null, error: null);
           }
+        }
+      } catch (e, st) {
+        lastError = 'Falha ao hidratar anexo da nuvem E2EE: $e';
+        AppLogger.warning(
+          'Falha ao baixar metadados E2EE do e-mail ($entryId) sob demanda',
+          e,
+          st,
+        );
+      }
+    }
+
+    // 2) Download direto sob demanda no provedor (Exchange, Gmail API ou Microsoft Graph).
+    final attachmentId = att['attachmentId']?.toString().trim() ?? '';
+    final rawFileRef = att['fileReference']?.toString().trim() ?? '';
+    final targetEmail = (msg.accountEmail ?? '').trim().toLowerCase();
+    final matchedAcc = targetEmail.isNotEmpty
+        ? accounts.firstWhereOrNull(
+            (a) => a.email.trim().toLowerCase() == targetEmail,
+          )
+        : null;
+    final effectiveFileRef = rawFileRef.isNotEmpty
+        ? rawFileRef
+        : ((matchedAcc?.isExchange == true && hasPath && rawPath != name)
+              ? rawPath
+              : '');
+    final effectiveMessageId =
+        (msg.remoteId != null && msg.remoteId!.trim().isNotEmpty)
+        ? msg.remoteId!.trim()
+        : msg.id;
+
+    if (matchedAcc != null &&
+        (attachmentId.isNotEmpty || effectiveFileRef.isNotEmpty)) {
+      try {
+        Uint8List? downloaded;
+        if (matchedAcc.isExchange && effectiveFileRef.isNotEmpty) {
+          if (kIsWeb) {
+            return (
+              bytes: null,
+              filePath: null,
+              error: 'Anexos Exchange não podem ser baixados diretamente no navegador Web. Abra o app no iPhone/iPad/Desktop ou sincronize o anexo via E2EE.',
+            );
+          }
+          final pass = await EmailAccountsManager.getAccountPassword(
+            matchedAcc.id,
+            db,
+          );
+          if (pass == null || pass.trim().isEmpty) {
+            return (
+              bytes: null,
+              filePath: null,
+              error:
+                  'Senha da conta ${matchedAcc.name} não encontrada neste dispositivo.',
+            );
+          }
+          const storage = FlutterSecureStorage();
+          final deviceId =
+              (await storage.read(key: 'jw_eas_device_id')) ??
+              const Uuid().v4();
+          final session = ExchangeProtocolSession(
+            host: matchedAcc.incomingHost,
+            username: matchedAcc.username,
+            password: pass,
+            deviceId: deviceId,
+          );
+          try {
+            downloaded = await session.downloadAttachmentBytes(
+              effectiveFileRef,
+            );
+          } finally {
+            session.close();
+          }
+        } else if (matchedAcc.incomingProtocol == 'gmail_api' &&
+            attachmentId.isNotEmpty) {
+          downloaded = await GmailOAuthService().downloadAttachment(
+            accountId: matchedAcc.id,
+            messageId: effectiveMessageId,
+            attachmentId: attachmentId,
+            allowInteractiveRefresh: true,
+          );
+        } else if (matchedAcc.incomingProtocol == 'microsoft_graph' &&
+            attachmentId.isNotEmpty) {
+          downloaded = await MicrosoftOAuthService().downloadAttachment(
+            accountId: matchedAcc.id,
+            messageId: effectiveMessageId,
+            attachmentId: attachmentId,
+          );
+        }
+
+        if (downloaded != null && downloaded.isNotEmpty) {
+          att['rawBytes'] = downloaded;
+          try {
+            await EmailOfflineCacheService.cacheAttachmentBytes(
+              db: db,
+              entryId: entryId,
+              attachmentKey: attKey,
+              fileName: name,
+              mimeType: mimeType,
+              bytes: downloaded,
+            );
+          } catch (e, st) {
+            AppLogger.warning(
+              'Anexo baixado, mas falha ao persistir cache offline ($name)',
+              e,
+              st,
+            );
+          }
+          return (bytes: downloaded, filePath: null, error: null);
         }
       } catch (e, st) {
         AppLogger.warning('Falha ao baixar anexo sob demanda ($name)', e, st);
         return (bytes: null, filePath: null, error: e.toString());
       }
+    } else if (matchedAcc == null &&
+        (attachmentId.isNotEmpty || effectiveFileRef.isNotEmpty)) {
+      return (
+        bytes: null,
+        filePath: null,
+        error: targetEmail.isEmpty
+            ? 'Conta de e-mail não identificada neste anexo.'
+            : 'Conta "$targetEmail" não está configurada neste dispositivo para baixar o anexo.',
+      );
     }
 
-    return (bytes: null, filePath: null, error: null);
+    return (bytes: null, filePath: null, error: lastError);
   }
 
   Future<void> _openAttachment(
@@ -1097,8 +1217,13 @@ extension _InboxEmailCard on _InboxScreenState {
       if (bytes == null || bytes.isEmpty) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Não foi possível obter os dados deste anexo.'),
+            SnackBar(
+              content: Text(
+                resolved.error?.trim().isNotEmpty == true
+                    ? 'Não foi possível obter este anexo: ${resolved.error}'
+                    : 'Não foi possível obter os dados deste anexo.',
+              ),
+              duration: const Duration(seconds: 5),
             ),
           );
         }

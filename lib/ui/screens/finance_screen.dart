@@ -1361,6 +1361,20 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             ],
                           ),
                         ),
+                        if (st.futureCyclesCents > 0 ||
+                            billTotal != st.totalOpenCents) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            'Limite ocupado: ciclo atual ${FinanceFormatters.brl(st.currentCycleCents, masked: _maskValues)}'
+                            '${st.futureCyclesCents > 0 ? ' · parcelas/próximas faturas ${FinanceFormatters.brl(st.futureCyclesCents, masked: _maskValues)}' : ''}',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.65)
+                                  : const Color(0xFF475569),
+                            ),
+                          ),
+                        ],
                         if (bill != null && bill.items.isNotEmpty) ...[
                           const Divider(height: 12),
                           _buildCardBillItemsPreview(
@@ -2091,6 +2105,15 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                       initialType: FinanceAccountType.wallet,
                       initialName: 'Dinheiro em mãos',
                     ),
+                  ),
+                if (ledger.accounts.any(
+                  (a) => a.type != FinanceAccountType.wallet,
+                ))
+                  FilledButton.tonalIcon(
+                    key: const Key('btn_finance_withdraw_to_cash'),
+                    icon: const Icon(Icons.move_down_rounded, size: 17),
+                    label: const Text('Sacar p/ Mãos'),
+                    onPressed: () => _openWithdrawToCashFlow(ledger),
                   ),
                 FilledButton.tonalIcon(
                   key: const Key('btn_finance_add_account'),
@@ -3519,6 +3542,54 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     }
   }
 
+  Future<void> _openWithdrawToCashFlow(
+    FinanceLedger ledger, {
+    String? sourceAccountId,
+  }) async {
+    final bankAccounts = ledger.accounts
+        .where((a) => a.type != FinanceAccountType.wallet)
+        .toList();
+    if (bankAccounts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cadastre uma conta bancária antes de fazer um saque.'),
+        ),
+      );
+      return;
+    }
+
+    var currentLedger = ledger;
+    var wallet = currentLedger.walletAccounts.firstOrNull;
+    if (wallet == null) {
+      wallet = FinanceAccount(
+        id: _uuid.v4(),
+        name: 'Dinheiro em mãos',
+        type: FinanceAccountType.wallet,
+        balanceCents: 0,
+        includeInTotal: true,
+        colorHex: '#15803D',
+      );
+      await _repo.upsertAccount(wallet);
+      currentLedger = currentLedger.copyWith(
+        accounts: [...currentLedger.accounts, wallet],
+      );
+    }
+
+    if (!mounted) return;
+    final fromId =
+        (sourceAccountId != null &&
+            bankAccounts.any((a) => a.id == sourceAccountId))
+        ? sourceAccountId
+        : bankAccounts.first.id;
+    await _openTransactionDialog(
+      currentLedger,
+      initialType: FinanceTransactionType.transfer,
+      initialAccountId: fromId,
+      initialDestinationAccountId: wallet.id,
+      initialDescription: 'Saque para dinheiro em mãos',
+    );
+  }
+
   Future<void> _openTransactionDialog(
     FinanceLedger ledger, {
     FinanceTransaction? existing,
@@ -3526,6 +3597,9 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     bool initialUseCard = false,
     String? initialCreditCardId,
     FinanceTransactionType? initialType,
+    String? initialAccountId,
+    String? initialDestinationAccountId,
+    String? initialDescription,
   }) async {
     final now = DateTime.now();
     final viewingFutureMonth =
@@ -3562,11 +3636,15 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     var category = existing != null
         ? ledger.resolveCategoryMeta(existing.category).name
         : (catNames.isNotEmpty ? catNames.first : 'Outros');
-    var accountId = existing?.accountId ?? ledger.accounts.firstOrNull?.id;
+    var accountId =
+        existing?.accountId ??
+        initialAccountId ??
+        ledger.accounts.firstOrNull?.id;
     if (accountId != null && !ledger.accounts.any((a) => a.id == accountId)) {
       accountId = ledger.accounts.firstOrNull?.id;
     }
-    var destAccountId = existing?.destinationAccountId;
+    var destAccountId =
+        existing?.destinationAccountId ?? initialDestinationAccountId;
     if (destAccountId != null &&
         !ledger.accounts.any((a) => a.id == destAccountId)) {
       destAccountId = null;
@@ -3589,7 +3667,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
       context: context,
       builder: (dCtx) => ManagedTextControllers(
         initialTexts: [
-          existing?.description ?? '',
+          existing?.description ?? initialDescription ?? '',
           existing != null
               ? BrazilCurrencyInputFormatter.formatCentsForInput(
                   existing.amountCents,

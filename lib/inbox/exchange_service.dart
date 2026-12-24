@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:drift/drift.dart' as drift;
@@ -12,6 +13,8 @@ import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
 
 import '../database/app_database.dart';
+import 'email_offline_cache_service.dart';
+import 'exchange_attachment_reader.dart';
 import 'jw_email_service.dart';
 import 'email_contacts_manager.dart';
 
@@ -203,6 +206,22 @@ class ExchangeProtocolSession implements ExchangeWriteSession {
     rangeStart: start,
     rangeEnd: end,
   ).execute(_client);
+
+  /// Baixa os bytes completos de um anexo Exchange validando tamanho e intervalos.
+  Future<Uint8List> downloadAttachmentBytes(
+    String fileReference, {
+    int maxBytes = 15 * 1024 * 1024,
+  }) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in ExchangeAttachmentReader.read(
+      reference: fileReference,
+      fetch: readAttachmentRange,
+      maxBytes: maxBytes,
+    )) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
 
   Future<String> _resolveActiveSyncKey(
     String folderId, {
@@ -648,6 +667,8 @@ class ExchangeReadService {
               'Exchange retornou mensagem sem identificador; lote não salvo.',
             );
           }
+          final pendingAttachmentCaches =
+              <({String entryId, int index, Map<String, dynamic> att})>[];
           await db.transaction(() async {
             final now = DateTime.now();
             for (final item in changes) {
@@ -858,13 +879,23 @@ class ExchangeReadService {
                   'fileReference': att.fileReference,
                   'size': att.estimatedSize,
                   'contentType': att.contentType,
-                  'path': att.fileReference.isNotEmpty
-                      ? att.fileReference
-                      : name,
+                  'mimeType': att.contentType ?? 'application/octet-stream',
                   'type': type,
                   'isInline': att.isInline,
                 };
               }).toList();
+
+              for (var ai = 0; ai < attachmentsList.length; ai++) {
+                final attMap = attachmentsList[ai];
+                final ref = attMap['fileReference']?.toString() ?? '';
+                if (ref.isNotEmpty) {
+                  pendingAttachmentCaches.add((
+                    entryId: id,
+                    index: ai,
+                    att: attMap,
+                  ));
+                }
+              }
 
               final message = JwEmailMessage(
                 folderId: folder,
@@ -939,6 +970,51 @@ class ExchangeReadService {
                   ),
                 );
           });
+          if (session is ExchangeProtocolSession &&
+              pendingAttachmentCaches.isNotEmpty) {
+            const maxSingleBytes = 2 * 1024 * 1024;
+            const maxCumulativePerEmail = 5 * 1024 * 1024;
+            final bytesByEntry = <String, int>{};
+            for (final req in pendingAttachmentCaches) {
+              final ref = req.att['fileReference']?.toString() ?? '';
+              final estSize = (req.att['size'] as num?)?.toInt() ?? 0;
+              final isInline = req.att['isInline'] as bool? ?? false;
+              final alreadyForEmail = bytesByEntry[req.entryId] ?? 0;
+              if (ref.isEmpty ||
+                  (!isInline && estSize > maxSingleBytes) ||
+                  (alreadyForEmail + estSize > maxCumulativePerEmail)) {
+                continue;
+              }
+              try {
+                final bytes = await session.downloadAttachmentBytes(
+                  ref,
+                  maxBytes: maxSingleBytes,
+                );
+                if (bytes.isEmpty) continue;
+                bytesByEntry[req.entryId] = alreadyForEmail + bytes.length;
+                final attKey = EmailOfflineCacheService.buildAttachmentCacheKey(
+                  req.att,
+                  index: req.index,
+                );
+                await EmailOfflineCacheService.cacheAttachmentBytes(
+                  db: db,
+                  entryId: req.entryId,
+                  attachmentKey: attKey,
+                  fileName: req.att['name']?.toString() ?? 'anexo',
+                  mimeType:
+                      req.att['mimeType']?.toString() ??
+                      'application/octet-stream',
+                  bytes: bytes,
+                );
+              } catch (e, st) {
+                AppLogger.warning(
+                  'Falha ao pré-baixar anexo Exchange (${req.att['name']}): $e',
+                  e,
+                  st,
+                );
+              }
+            }
+          }
           key = result.syncKey;
           // EAS initial key negotiation is followed by a fetch even if the first
           // response has no MoreAvailable flag.

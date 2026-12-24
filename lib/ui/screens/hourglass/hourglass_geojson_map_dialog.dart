@@ -1388,9 +1388,9 @@ class _HourglassGeoJsonMapDialogState
     final confirm = await showDialog<bool>(
       context: context,
       builder: (dCtx) => AlertDialog(
-        title: const Text('Ordenar endereços por rota'),
+        title: const Text('Ordenar endereços por proximidade'),
         content: Text(
-          'Reorganiza os pinos (#1, #2, #3...) de ${territory.number} pelo vizinho mais próximo a partir da entrada do território, facilitando o trabalho a pé.',
+          'Mantém o 1º endereço da lista como ponto de partida e organiza os demais de ${territory.number} escolhendo sempre o mais próximo do anterior.',
         ),
         actions: [
           TextButton(
@@ -1409,6 +1409,7 @@ class _HourglassGeoJsonMapDialogState
     try {
       final ordered = HourglassWorkspace.orderAddressesByNearestRoute(
         allAddresses,
+        startFromFirst: true,
       );
       await ref
           .read(hourglassRepositoryProvider)
@@ -2351,11 +2352,18 @@ class _HourglassGeoJsonMapDialogState
                     ),
                   ),
                 )
-              : ListView.separated(
-                  itemCount: filtered.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (ctx, i) {
-                    final a = filtered[i];
+              : () {
+                  final canReorder =
+                      _searchCtrl.text.trim().isEmpty &&
+                      !_onlyDnc &&
+                      activeTagFilter == null &&
+                      (!showWorkedChecklist || _workedCycleFilter == 'all');
+                  Widget buildAddrTile(
+                    HourglassTerritoryAddress a,
+                    int i, {
+                    Key? key,
+                    bool showDragHandle = false,
+                  }) {
                     final numIdx = allAddresses.indexWhere((x) => x.id == a.id);
                     final isWorked =
                         showWorkedChecklist &&
@@ -2366,155 +2374,241 @@ class _HourglassGeoJsonMapDialogState
                         a.longitude != null &&
                         (_isEmptyOrGenericLine1(a.line1) ||
                             _looksLikeMarkerCode(a.line1));
-                    return ListTile(
-                      dense: true,
-                      onTap: () => _showAddOrEditAddressDialog(
-                        territory,
-                        existing: a,
-                        allAddresses: allAddresses,
-                      ),
-                      leading:
-                          showWorkedChecklist &&
-                              !a.dnc &&
-                              activeCheckout != null
-                          ? Checkbox(
-                              key: Key('chk_addr_worked_${a.id}'),
-                              value: isWorked,
-                              activeColor: const Color(0xFF16A34A),
-                              onChanged: (val) {
-                                ref
-                                    .read(hourglassRepositoryProvider)
-                                    .toggleAddressWorkedInCycle(
-                                      addressId: a.id,
-                                      recordId: activeCheckout.id,
-                                      worked: val ?? false,
-                                      workedByPublisherId:
-                                          activeCheckout.userId,
-                                    );
-                              },
-                            )
-                          : CircleAvatar(
-                              radius: 14,
-                              backgroundColor: a.dnc
-                                  ? Colors.redAccent
-                                  : (isWorked
-                                        ? const Color(0xFF16A34A)
-                                        : const Color(0xFF2563EB)),
-                              child: Text(
-                                numIdx >= 0 ? '${numIdx + 1}' : '•',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                      title: Text(
-                        a.displayTitle,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          decoration: isWorked
-                              ? TextDecoration.lineThrough
-                              : null,
-                          color: isWorked ? Colors.grey : null,
+                    final badge = CircleAvatar(
+                      radius: 13,
+                      backgroundColor: a.dnc
+                          ? Colors.redAccent
+                          : (isWorked
+                                ? const Color(0xFF16A34A)
+                                : const Color(0xFF2563EB)),
+                      child: Text(
+                        numIdx >= 0 ? '${numIdx + 1}' : '•',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
                         ),
                       ),
-                      subtitle: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (a.name.isNotEmpty ||
-                              a.lang.isNotEmpty ||
-                              a.notes.isNotEmpty ||
-                              a.city.isNotEmpty ||
-                              (a.lastWorked != null &&
-                                  a.lastWorked!.isNotEmpty) ||
-                              hasPendingStreet)
-                            Text(
-                              [
-                                if (a.name.isNotEmpty) a.name,
-                                if (a.lang.isNotEmpty) a.lang,
-                                if (a.notes.isNotEmpty) a.notes,
-                                if (a.city.isNotEmpty) a.city,
-                                if (a.lastWorked != null &&
-                                    a.lastWorked!.isNotEmpty)
-                                  'Últ. visita: ${a.lastWorked!.split('T').first}',
-                                if (hasPendingStreet) 'GPS sem rua',
-                              ].join(' · '),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          if (a.tags.isNotEmpty) ...[
-                            const SizedBox(height: 3),
-                            Wrap(
-                              spacing: 4,
-                              runSpacing: 2,
-                              children: [
-                                for (final t in a.tagObjects)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 1.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: Color(t.resolvedColorInt)
-                                          .withValues(alpha: 0.14),
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: Color(t.resolvedColorInt)
-                                            .withValues(alpha: 0.45),
-                                      ),
-                                    ),
-                                    child: Text(
-                                      t.displayName,
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: Color(t.resolvedColorInt),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ],
-                      ),
-                      trailing: Wrap(
-                        spacing: 2,
-                        children: [
-                          if (a.latitude != null && a.longitude != null)
-                            IconButton(
-                              tooltip: 'Abrir coordenadas',
-                              icon: const Icon(
-                                Icons.navigation_outlined,
-                                size: 18,
-                              ),
-                              onPressed: () =>
-                                  ExternalNavigationLauncher.showNavigationSheet(
-                                    context,
-                                    lat: a.latitude!,
-                                    lng: a.longitude!,
-                                    label: a.displayTitle,
-                                  ),
-                            ),
-                          IconButton(
-                            tooltip: a.dnc
-                                ? 'Desmarcar Não Bater (DNC)'
-                                : 'Marcar como Não Bater (DNC)',
-                            icon: Icon(
-                              a.dnc ? Icons.block : Icons.check_circle_outline,
-                              color: a.dnc ? Colors.redAccent : Colors.grey,
-                              size: 20,
-                            ),
-                            onPressed: () => ref
-                                .read(hourglassRepositoryProvider)
-                                .toggleAddressDnc(a.id, !a.dnc),
+                    );
+                    return Container(
+                      key: key,
+                      decoration: const BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            color: Color(0x2294A3B8),
+                            width: 0.7,
                           ),
-                        ],
+                        ),
+                      ),
+                      child: ListTile(
+                        dense: true,
+                        onTap: () => _showAddOrEditAddressDialog(
+                          territory,
+                          existing: a,
+                          allAddresses: allAddresses,
+                        ),
+                        leading:
+                            showWorkedChecklist &&
+                                !a.dnc &&
+                                activeCheckout != null
+                            ? Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SizedBox(
+                                    width: 28,
+                                    height: 28,
+                                    child: Checkbox(
+                                      key: Key('chk_addr_worked_${a.id}'),
+                                      value: isWorked,
+                                      visualDensity: VisualDensity.compact,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      activeColor: const Color(0xFF16A34A),
+                                      onChanged: (val) {
+                                        ref
+                                            .read(hourglassRepositoryProvider)
+                                            .toggleAddressWorkedInCycle(
+                                              addressId: a.id,
+                                              recordId: activeCheckout.id,
+                                              worked: val ?? false,
+                                              workedByPublisherId:
+                                                  activeCheckout.userId,
+                                            );
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  badge,
+                                ],
+                              )
+                            : badge,
+                        title: Text(
+                          a.displayTitle,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            decoration: isWorked
+                                ? TextDecoration.lineThrough
+                                : null,
+                            color: isWorked ? Colors.grey : null,
+                          ),
+                        ),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (a.name.isNotEmpty ||
+                                a.lang.isNotEmpty ||
+                                a.notes.isNotEmpty ||
+                                a.city.isNotEmpty ||
+                                (a.lastWorked != null &&
+                                    a.lastWorked!.isNotEmpty) ||
+                                hasPendingStreet)
+                              Text(
+                                [
+                                  if (a.name.isNotEmpty) a.name,
+                                  if (a.lang.isNotEmpty) a.lang,
+                                  if (a.notes.isNotEmpty) a.notes,
+                                  if (a.city.isNotEmpty) a.city,
+                                  if (a.lastWorked != null &&
+                                      a.lastWorked!.isNotEmpty)
+                                    'Últ. visita: ${a.lastWorked!.split('T').first}',
+                                  if (hasPendingStreet) 'GPS sem rua',
+                                ].join(' · '),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            if (a.tags.isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Wrap(
+                                spacing: 4,
+                                runSpacing: 2,
+                                children: [
+                                  for (final t in a.tagObjects)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 1.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Color(t.resolvedColorInt)
+                                            .withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(
+                                          999,
+                                        ),
+                                        border: Border.all(
+                                          color: Color(t.resolvedColorInt)
+                                              .withValues(alpha: 0.45),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        t.displayName,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: Color(t.resolvedColorInt),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (a.latitude != null && a.longitude != null)
+                              IconButton(
+                                tooltip: 'Abrir coordenadas',
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(
+                                  Icons.navigation_outlined,
+                                  size: 18,
+                                ),
+                                onPressed: () =>
+                                    ExternalNavigationLauncher.showNavigationSheet(
+                                      context,
+                                      lat: a.latitude!,
+                                      lng: a.longitude!,
+                                      label: a.displayTitle,
+                                    ),
+                              ),
+                            IconButton(
+                              tooltip: a.dnc
+                                  ? 'Desmarcar Não Bater (DNC)'
+                                  : 'Marcar como Não Bater (DNC)',
+                              visualDensity: VisualDensity.compact,
+                              icon: Icon(
+                                a.dnc
+                                    ? Icons.block
+                                    : Icons.check_circle_outline,
+                                color: a.dnc ? Colors.redAccent : Colors.grey,
+                                size: 20,
+                              ),
+                              onPressed: () => ref
+                                  .read(hourglassRepositoryProvider)
+                                  .toggleAddressDnc(a.id, !a.dnc),
+                            ),
+                            if (showDragHandle)
+                              ReorderableDragStartListener(
+                                index: i,
+                                child: const Padding(
+                                  padding: EdgeInsets.only(left: 2),
+                                  child: Icon(
+                                    Icons.drag_handle_rounded,
+                                    size: 20,
+                                    color: Colors.grey,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     );
-                  },
-                ),
+                  }
+
+                  if (canReorder && filtered.length > 1) {
+                    return ReorderableListView.builder(
+                      buildDefaultDragHandles: false,
+                      itemCount: filtered.length,
+                      onReorderItem: (oldIndex, newIndex) async {
+                        if (oldIndex == newIndex) return;
+                        final reordered = List<HourglassTerritoryAddress>.from(
+                          filtered,
+                        );
+                        final moved = reordered.removeAt(oldIndex);
+                        reordered.insert(newIndex, moved);
+                        final numbered = [
+                          for (var k = 0; k < reordered.length; k++)
+                            reordered[k].copyWith(sortOrder: k + 1),
+                        ];
+                        try {
+                          await ref
+                              .read(hourglassRepositoryProvider)
+                              .upsertManyTerritoryAddresses(numbered);
+                        } catch (e, st) {
+                          AppLogger.warning(
+                            'Falha ao reordenar endereços',
+                            e,
+                            st,
+                          );
+                          _showSnack('Erro ao salvar ordem: $e', isError: true);
+                        }
+                      },
+                      itemBuilder: (ctx, i) => buildAddrTile(
+                        filtered[i],
+                        i,
+                        key: ValueKey('addr_reorder_${filtered[i].id}'),
+                        showDragHandle: true,
+                      ),
+                    );
+                  }
+
+                  return ListView.builder(
+                    itemCount: filtered.length,
+                    itemBuilder: (ctx, i) => buildAddrTile(filtered[i], i),
+                  );
+                }(),
         ),
       ],
     );

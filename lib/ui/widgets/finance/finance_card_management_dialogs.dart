@@ -592,6 +592,7 @@ Future<void> showFinanceCardStatementDialog(
   required Future<void> Function(FinanceTransaction tx) onDeleteTx,
 }) async {
   var viewFilter = 'month'; // 'month', 'all', 'open', 'paid'
+  var showFutureRecurring = false;
 
   await showDialog<void>(
     context: context,
@@ -615,7 +616,18 @@ Future<void> showFinanceCardStatementDialog(
               .where((b) => b.card.id == currentCard.id)
               .firstOrNull;
 
-          final allCardTxs =
+          final horizonDate = DateTime(now.year, now.month + 12, 28);
+          bool isFarFutureRecurring(FinanceTransaction t) {
+            if (t.recurrence == FinanceRecurrence.none || t.isInstallment) {
+              return false;
+            }
+            final dt = t.parsedDate;
+            if (dt == null) return false;
+            final due = FinanceLedger.cardDueDateForPurchase(currentCard, dt);
+            return due.isAfter(horizonDate);
+          }
+
+          final allCardTxsRaw =
               ledger.transactions
                   .where(
                     (t) =>
@@ -625,15 +637,32 @@ Future<void> showFinanceCardStatementDialog(
                   .toList()
                 ..sort((a, b) => b.dateIso.compareTo(a.dateIso));
 
-          final partialPayments =
-              ledger.transactions
-                  .where(
-                    (t) =>
-                        t.creditCardId == currentCard.id &&
-                        t.isCreditCardPayment,
-                  )
-                  .toList()
-                ..sort((a, b) => b.dateIso.compareTo(a.dateIso));
+          final hiddenFutureRecurringCount = allCardTxsRaw
+              .where(isFarFutureRecurring)
+              .length;
+          final allCardTxs = showFutureRecurring
+              ? allCardTxsRaw
+              : allCardTxsRaw.where((t) => !isFarFutureRecurring(t)).toList();
+
+          // Apenas pagamentos/abatimentos REAIS já efetivados (exclui faturas
+          // agendadas automáticas `cc_bill_` pendentes e, na visão mensal, filtra
+          // estritamente pelo mês da fatura selecionada).
+          final partialPayments = ledger.transactions.where((t) {
+            if (t.creditCardId != currentCard.id || !t.isCreditCardPayment) {
+              return false;
+            }
+            if (t.status != FinanceTransactionStatus.paid) return false;
+            if (t.isScheduledCardBill || t.id.startsWith('cc_bill_')) {
+              return false;
+            }
+            if (viewFilter == 'month') {
+              final dt = t.parsedDate;
+              final iy = t.invoiceYear ?? dt?.year;
+              final im = t.invoiceMonth ?? dt?.month;
+              return iy == selectedYear && im == selectedMonth;
+            }
+            return true;
+          }).toList()..sort((a, b) => b.dateIso.compareTo(a.dateIso));
 
           final filtered = viewFilter == 'month'
               ? (List<FinanceTransaction>.from(monthBill?.items ?? const [])
@@ -761,6 +790,13 @@ Future<void> showFinanceCardStatementDialog(
                               fontWeight: FontWeight.w600,
                             ),
                           ),
+                          if (st.futureCyclesCents > 0) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              'Composição do limite ocupado: ciclo atual ${FinanceFormatters.brl(st.currentCycleCents, masked: maskValues)} · parcelas/próximas faturas ${FinanceFormatters.brl(st.futureCyclesCents, masked: maskValues)}',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -787,6 +823,20 @@ Future<void> showFinanceCardStatementDialog(
                             ),
                             const SizedBox(width: 6),
                           ],
+                          if (viewFilter != 'month' &&
+                              hiddenFutureRecurringCount > 0)
+                            FilterChip(
+                              label: Text(
+                                showFutureRecurring
+                                    ? 'Ocultar futuras (+12m)'
+                                    : 'Ver futuras (+$hiddenFutureRecurringCount)',
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                              selected: showFutureRecurring,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (v) =>
+                                  setDState(() => showFutureRecurring = v),
+                            ),
                         ],
                       ),
                     ),

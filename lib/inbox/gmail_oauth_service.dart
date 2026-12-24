@@ -1152,8 +1152,10 @@ class GmailOAuthService {
           (isInline || size <= maxSingleBytes) &&
           (cumulative + size <= maxCumulativeBytes)) {
         try {
+          final encodedMsgId = Uri.encodeComponent(_stripEmailPrefix(msg.id));
+          final encodedAttId = Uri.encodeComponent(attId);
           final uri = Uri.parse(
-            'https://gmail.googleapis.com/gmail/v1/users/me/messages/${msg.id}/attachments/$attId',
+            'https://gmail.googleapis.com/gmail/v1/users/me/messages/$encodedMsgId/attachments/$encodedAttId',
           );
           final resp = await httpClient.get(uri, headers: authHeaders);
           if (resp.statusCode == 200) {
@@ -1387,11 +1389,17 @@ class GmailOAuthService {
     required String accountId,
     required String messageId,
     required String attachmentId,
+    bool allowInteractiveRefresh = false,
   }) async {
-    final token = await _requireGmailToken(accountId);
+    final token = await _requireGmailToken(
+      accountId,
+      allowInteractiveRefresh: allowInteractiveRefresh,
+    );
 
+    final encodedMsgId = Uri.encodeComponent(_stripEmailPrefix(messageId));
+    final encodedAttId = Uri.encodeComponent(attachmentId);
     final uri = Uri.parse(
-      'https://gmail.googleapis.com/gmail/v1/users/me/messages/$messageId/attachments/$attachmentId',
+      'https://gmail.googleapis.com/gmail/v1/users/me/messages/$encodedMsgId/attachments/$encodedAttId',
     );
     final resp = await _httpClient.get(
       uri,

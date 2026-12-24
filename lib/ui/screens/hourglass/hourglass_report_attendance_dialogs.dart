@@ -1085,6 +1085,28 @@ class _HourglassAttendanceEditDialogState
     );
   }
 
+  /// Calcula as datas (dd/MM) de todas as quintas ou sábados do mês `YYYY-MM`.
+  List<String> _meetingDatesForMonth(int weekday) {
+    final raw = _monthCtrl.text.trim();
+    final parts = raw.split('-');
+    if (parts.length != 2) return const [];
+    final year = int.tryParse(parts[0]);
+    final month = int.tryParse(parts[1]);
+    if (year == null || month == null || month < 1 || month > 12) {
+      return const [];
+    }
+    final daysInMonth = DateTime(year, month + 1, 0).day;
+    final out = <String>[];
+    for (var d = 1; d <= daysInMonth; d++) {
+      if (DateTime(year, month, d).weekday == weekday) {
+        out.add(
+          '${d.toString().padLeft(2, '0')}/${month.toString().padLeft(2, '0')}',
+        );
+      }
+    }
+    return out;
+  }
+
   Widget _buildMeetingCard({
     required String meetingTitle,
     required String shortDayLabel,
@@ -1221,7 +1243,7 @@ class _HourglassAttendanceEditDialogState
                   Row(
                     children: [
                       const SizedBox(
-                        width: 34,
+                        width: 44,
                         child: Text(
                           'Sem.',
                           style: TextStyle(
@@ -1270,139 +1292,163 @@ class _HourglassAttendanceEditDialogState
                     ],
                   ),
                   const SizedBox(height: 6),
-                  // Semanas S1..S5
+                  // Semanas S1..S5 com data exata (quinta ou sábado)
                   for (var w = 0; w < 5; w++)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 5),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 34,
-                            child: Text(
-                              'S${w + 1}',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12.5,
-                                color: summary.s88WeeklyTotals[w] != null
-                                    ? accentColor
-                                    : Colors.grey,
+                    () {
+                      final isWeekend = shortDayLabel.toLowerCase().contains(
+                        'sáb',
+                      );
+                      final dates = _meetingDatesForMonth(
+                        isWeekend ? DateTime.saturday : DateTime.thursday,
+                      );
+                      final dateLabel = w < dates.length ? dates[w] : '—';
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 5),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 44,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'S${w + 1}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12.5,
+                                      color: summary.s88WeeklyTotals[w] != null
+                                          ? accentColor
+                                          : Colors.grey,
+                                    ),
+                                  ),
+                                  Text(
+                                    dateLabel,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      color: isDark
+                                          ? const Color(0xFF94A3B8)
+                                          : const Color(0xFF64748B),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ),
-                          // Salão Tot & Nat
-                          _buildNumInput(
-                            ctrls: hallTot,
-                            weekIndex: w,
-                            semanticLabel:
-                                '$shortDayLabel S${w + 1} Salão Total',
-                            isError: false,
-                            isDark: isDark,
-                            fillTint: const Color(0xFFB45309)
-                                .withValues(alpha: isDark ? 0.12 : 0.05),
-                          ),
-                          const SizedBox(width: 4),
-                          _buildNumInput(
-                            ctrls: hallNat,
-                            weekIndex: w,
-                            semanticLabel:
-                                '$shortDayLabel S${w + 1} Salão Nativos',
-                            isError:
-                                hN[w] != null &&
-                                hN[w]! > 0 &&
-                                (hT[w] == null || hN[w]! > hT[w]!),
-                            isDark: isDark,
-                            fillTint: const Color(0xFFB45309)
-                                .withValues(alpha: isDark ? 0.12 : 0.05),
-                          ),
-                          const SizedBox(width: 8),
-                          // Zoom Tot & Nat
-                          _buildNumInput(
-                            ctrls: zoomTot,
-                            weekIndex: w,
-                            semanticLabel:
-                                '$shortDayLabel S${w + 1} Zoom Total',
-                            isError: false,
-                            isDark: isDark,
-                            fillTint: const Color(0xFF2563EB)
-                                .withValues(alpha: isDark ? 0.12 : 0.05),
-                          ),
-                          const SizedBox(width: 4),
-                          _buildNumInput(
-                            ctrls: zoomNat,
-                            weekIndex: w,
-                            semanticLabel:
-                                '$shortDayLabel S${w + 1} Zoom Nativos',
-                            isError:
-                                zN[w] != null &&
-                                zN[w]! > 0 &&
-                                (zT[w] == null || zN[w]! > zT[w]!),
-                            isDark: isDark,
-                            fillTint: const Color(0xFF2563EB)
-                                .withValues(alpha: isDark ? 0.12 : 0.05),
-                          ),
-                          const SizedBox(width: 8),
-                          // WhatsApp Tot & Nat
-                          _buildNumInput(
-                            ctrls: waTot,
-                            weekIndex: w,
-                            semanticLabel:
-                                '$shortDayLabel S${w + 1} WhatsApp Total',
-                            isError: false,
-                            isDark: isDark,
-                            fillTint: const Color(0xFF16A34A)
-                                .withValues(alpha: isDark ? 0.12 : 0.05),
-                          ),
-                          const SizedBox(width: 4),
-                          _buildNumInput(
-                            ctrls: waNat,
-                            weekIndex: w,
-                            semanticLabel:
-                                '$shortDayLabel S${w + 1} WhatsApp Nativos',
-                            isError:
-                                wN[w] != null &&
-                                wN[w]! > 0 &&
-                                (wT[w] == null || wN[w]! > wT[w]!),
-                            isDark: isDark,
-                            fillTint: const Color(0xFF16A34A)
-                                .withValues(alpha: isDark ? 0.12 : 0.05),
-                          ),
-                          const SizedBox(width: 8),
-                          // Total S-88 auto-calculado
-                          Container(
-                            width: 96,
-                            height: 36,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: summary.s88WeeklyTotals[w] != null
-                                  ? accentColor.withValues(
-                                      alpha: isDark ? 0.25 : 0.12,
-                                    )
-                                  : (isDark
-                                        ? const Color(0xFF1E222A)
-                                        : const Color(0xFFF1F5F9)),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
+                            // Salão Tot & Nat
+                            _buildNumInput(
+                              ctrls: hallTot,
+                              weekIndex: w,
+                              semanticLabel:
+                                  '$shortDayLabel S${w + 1} Salão Total',
+                              isError: false,
+                              isDark: isDark,
+                              fillTint: const Color(0xFFB45309)
+                                  .withValues(alpha: isDark ? 0.12 : 0.05),
+                            ),
+                            const SizedBox(width: 4),
+                            _buildNumInput(
+                              ctrls: hallNat,
+                              weekIndex: w,
+                              semanticLabel:
+                                  '$shortDayLabel S${w + 1} Salão Nativos',
+                              isError:
+                                  hN[w] != null &&
+                                  hN[w]! > 0 &&
+                                  (hT[w] == null || hN[w]! > hT[w]!),
+                              isDark: isDark,
+                              fillTint: const Color(0xFFB45309)
+                                  .withValues(alpha: isDark ? 0.12 : 0.05),
+                            ),
+                            const SizedBox(width: 8),
+                            // Zoom Tot & Nat
+                            _buildNumInput(
+                              ctrls: zoomTot,
+                              weekIndex: w,
+                              semanticLabel:
+                                  '$shortDayLabel S${w + 1} Zoom Total',
+                              isError: false,
+                              isDark: isDark,
+                              fillTint: const Color(0xFF2563EB)
+                                  .withValues(alpha: isDark ? 0.12 : 0.05),
+                            ),
+                            const SizedBox(width: 4),
+                            _buildNumInput(
+                              ctrls: zoomNat,
+                              weekIndex: w,
+                              semanticLabel:
+                                  '$shortDayLabel S${w + 1} Zoom Nativos',
+                              isError:
+                                  zN[w] != null &&
+                                  zN[w]! > 0 &&
+                                  (zT[w] == null || zN[w]! > zT[w]!),
+                              isDark: isDark,
+                              fillTint: const Color(0xFF2563EB)
+                                  .withValues(alpha: isDark ? 0.12 : 0.05),
+                            ),
+                            const SizedBox(width: 8),
+                            // WhatsApp Tot & Nat
+                            _buildNumInput(
+                              ctrls: waTot,
+                              weekIndex: w,
+                              semanticLabel:
+                                  '$shortDayLabel S${w + 1} WhatsApp Total',
+                              isError: false,
+                              isDark: isDark,
+                              fillTint: const Color(0xFF16A34A)
+                                  .withValues(alpha: isDark ? 0.12 : 0.05),
+                            ),
+                            const SizedBox(width: 4),
+                            _buildNumInput(
+                              ctrls: waNat,
+                              weekIndex: w,
+                              semanticLabel:
+                                  '$shortDayLabel S${w + 1} WhatsApp Nativos',
+                              isError:
+                                  wN[w] != null &&
+                                  wN[w]! > 0 &&
+                                  (wT[w] == null || wN[w]! > wT[w]!),
+                              isDark: isDark,
+                              fillTint: const Color(0xFF16A34A)
+                                  .withValues(alpha: isDark ? 0.12 : 0.05),
+                            ),
+                            const SizedBox(width: 8),
+                            // Total S-88 auto-calculado
+                            Container(
+                              width: 96,
+                              height: 36,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
                                 color: summary.s88WeeklyTotals[w] != null
-                                    ? accentColor.withValues(alpha: 0.45)
-                                    : Colors.grey.withValues(alpha: 0.25),
+                                    ? accentColor.withValues(
+                                        alpha: isDark ? 0.25 : 0.12,
+                                      )
+                                    : (isDark
+                                          ? const Color(0xFF1E222A)
+                                          : const Color(0xFFF1F5F9)),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: summary.s88WeeklyTotals[w] != null
+                                      ? accentColor.withValues(alpha: 0.45)
+                                      : Colors.grey.withValues(alpha: 0.25),
+                                ),
+                              ),
+                              child: Text(
+                                summary.s88WeeklyTotals[w] != null
+                                    ? '${summary.s88WeeklyTotals[w]}${summary.s88WeeklyNativos[w] != null ? ' / ${summary.s88WeeklyNativos[w]}n' : ''}'
+                                    : '—',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.bold,
+                                  color: summary.s88WeeklyTotals[w] != null
+                                      ? (isDark ? Colors.white : accentColor)
+                                      : Colors.grey,
+                                ),
                               ),
                             ),
-                            child: Text(
-                              summary.s88WeeklyTotals[w] != null
-                                  ? '${summary.s88WeeklyTotals[w]}${summary.s88WeeklyNativos[w] != null ? ' / ${summary.s88WeeklyNativos[w]}n' : ''}'
-                                  : '—',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.bold,
-                                color: summary.s88WeeklyTotals[w] != null
-                                    ? (isDark ? Colors.white : accentColor)
-                                    : Colors.grey,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                          ],
+                        ),
+                      );
+                    }(),
                   const SizedBox(height: 4),
                   // Resumo por local (Soma Total e Média por local)
                   Wrap(

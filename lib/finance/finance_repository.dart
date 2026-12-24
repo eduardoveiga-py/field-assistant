@@ -380,7 +380,9 @@ class FinanceRepository {
         )) {
       return ledger;
     }
-    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final now = DateTime.now();
+    final nowIso = now.toUtc().toIso8601String();
+    final billHorizonDue = DateTime(now.year, now.month + 13, 0);
     final accountIds = ledger.accounts.map((a) => a.id).toSet();
     final cardsById = {for (final c in ledger.creditCards) c.id: c};
 
@@ -413,6 +415,13 @@ class FinanceRepository {
         continue;
       }
       final due = FinanceLedger.cardDueDateForPurchase(card, dt);
+      // Não sintetiza faturas agendadas `cc_bill_` além de 12 meses para assinaturas
+      // recorrentes longas (ex.: anuidades até 2039), evitando poluir o extrato/lançamentos.
+      if (t.recurrence != FinanceRecurrence.none &&
+          !t.isInstallment &&
+          due.isAfter(billHorizonDue)) {
+        continue;
+      }
       final key = (card.id, due.year, due.month);
       pendingByCycle[key] = (pendingByCycle[key] ?? 0) + t.amountCents;
     }

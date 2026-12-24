@@ -1620,7 +1620,9 @@ class FinanceLedger {
       pendingByCycle[k] = (pendingByCycle[k] ?? 0) + t.amountCents;
     }
 
-    // Abate pagamentos parciais já lançados na conta para faturas que ainda possuem itens pending
+    // Abate pagamentos parciais já lançados na conta para faturas que ainda possuem itens pending.
+    // Faturas já quitadas (sem itens pending) não entram em excessCredits para não haver dupla contagem
+    // com as compras que já saíram de pendingByCycle ao serem marcadas como paid.
     final partialCreditsByCycle = <(int, int), int>{};
     for (final t in transactions) {
       if (t.creditCardId != card.id ||
@@ -1641,9 +1643,13 @@ class FinanceLedger {
 
     var currentCycle = 0;
     var futureCycles = 0;
+    var excessCredits = 0;
     for (final entry in pendingByCycle.entries) {
       final rawOpen = entry.value - (partialCreditsByCycle[entry.key] ?? 0);
       final cycleOpen = rawOpen < 0 ? 0 : rawOpen;
+      if (rawOpen < 0) {
+        excessCredits += -rawOpen;
+      }
       final cycleDue = DateTime(
         entry.key.$1,
         entry.key.$2,
@@ -1653,6 +1659,21 @@ class FinanceLedger {
         currentCycle += cycleOpen;
       } else {
         futureCycles += cycleOpen;
+      }
+    }
+
+    // Distribui eventual excedente pago em um ciclo aberto sobre os demais ciclos em aberto,
+    // preservando a invariante totalOpenCents == currentCycleCents + futureCyclesCents.
+    if (excessCredits > 0) {
+      if (currentCycle >= excessCredits) {
+        currentCycle -= excessCredits;
+        excessCredits = 0;
+      } else {
+        excessCredits -= currentCycle;
+        currentCycle = 0;
+      }
+      if (excessCredits > 0) {
+        futureCycles = (futureCycles - excessCredits).clamp(0, futureCycles);
       }
     }
 

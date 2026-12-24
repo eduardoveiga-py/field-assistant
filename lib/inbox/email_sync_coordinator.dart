@@ -15,6 +15,7 @@ import 'delegated_email_relay_service.dart';
 import 'email_account_model.dart';
 import 'email_contacts_manager.dart';
 import 'email_html_sanitizer.dart';
+import 'email_offline_cache_service.dart';
 import 'exchange_service.dart';
 import 'gmail_oauth_service.dart';
 import 'jw_email_service.dart';
@@ -449,6 +450,88 @@ class EmailSyncCoordinator {
                   !folderChanged &&
                   !draftChanged &&
                   !labelsChanged) {
+                final existingAttsRaw = existingEmailMap['attachments'];
+                final existingAttsCount = existingAttsRaw is List
+                    ? existingAttsRaw.length
+                    : 0;
+                final existingMissingBytes =
+                    existingAttsRaw is List &&
+                    existingAttsRaw.any(
+                      (a) =>
+                          a is Map &&
+                          (a['base64'] == null ||
+                              a['base64'].toString().isEmpty),
+                    );
+                final incomingHasBytes = msg.attachments.any(
+                  (a) =>
+                      a['rawBytes'] != null ||
+                      (a['base64']?.toString().isNotEmpty ?? false),
+                );
+                final needsAttHydration =
+                    msg.attachments.isNotEmpty &&
+                    (existingAttsCount < msg.attachments.length ||
+                        (existingMissingBytes && incomingHasBytes));
+                if (needsAttHydration) {
+                  final hydratedAtts =
+                      JwEmailMessage.sanitizeAttachmentsForPersistence(
+                        msg.attachments,
+                      );
+                  existingEmailMap['attachments'] = hydratedAtts;
+                  if (msg.remoteId != null && msg.remoteId!.isNotEmpty) {
+                    existingEmailMap['remoteId'] = msg.remoteId;
+                  }
+                  existingMeta['email'] = existingEmailMap;
+                  await (db.update(
+                    db.inboxEntries,
+                  )..where((t) => t.id.equals(existing.id))).write(
+                    InboxEntriesCompanion(
+                      attachments: drift.Value(jsonEncode(hydratedAtts)),
+                      metadata: drift.Value(jsonEncode(existingMeta)),
+                    ),
+                  );
+                  for (var ai = 0; ai < msg.attachments.length; ai++) {
+                    final att = msg.attachments[ai];
+                    Uint8List? bytes;
+                    final raw = att['rawBytes'];
+                    if (raw is Uint8List && raw.isNotEmpty) {
+                      bytes = raw;
+                    } else if (att['base64']?.toString().isNotEmpty ?? false) {
+                      try {
+                        bytes = base64.decode(att['base64'].toString());
+                      } catch (e, st) {
+                        AppLogger.debug(
+                          'Base64 inválido ao hidratar anexo (${att['name']}): $e',
+                          st,
+                        );
+                      }
+                    }
+                    if (bytes != null && bytes.isNotEmpty) {
+                      try {
+                        await EmailOfflineCacheService.cacheAttachmentBytes(
+                          db: db,
+                          entryId: existing.id,
+                          attachmentKey:
+                              EmailOfflineCacheService.buildAttachmentCacheKey(
+                                att,
+                                index: ai,
+                              ),
+                          fileName: att['name']?.toString() ?? 'anexo_$ai',
+                          mimeType:
+                              att['mimeType']?.toString() ??
+                              att['contentType']?.toString() ??
+                              'application/octet-stream',
+                          bytes: bytes,
+                        );
+                      } catch (e, st) {
+                        AppLogger.warning(
+                          'Falha ao hidratar cache offline de anexo (${att['name']})',
+                          e,
+                          st,
+                        );
+                      }
+                    }
+                  }
+                }
                 // Hidrata folderId localmente apenas quando ausente sem gerar churn na sync_queue.
                 if ((existingFolderId == null || existingFolderId.isEmpty) &&
                     msg.folderId != null &&
@@ -604,6 +687,51 @@ class EmailSyncCoordinator {
 
           if (msg.from.isNotEmpty) {
             await EmailContactsManager.recordSender(db, msg.from);
+          }
+
+          for (var ai = 0; ai < msg.attachments.length; ai++) {
+            final att = msg.attachments[ai];
+            Uint8List? attBytes;
+            final raw = att['rawBytes'];
+            if (raw is Uint8List && raw.isNotEmpty) {
+              attBytes = raw;
+            } else if (raw is List) {
+              attBytes = Uint8List.fromList(raw.whereType<int>().toList());
+            } else if (att['base64']?.toString().isNotEmpty ?? false) {
+              try {
+                attBytes = base64.decode(att['base64'].toString());
+              } catch (e, st) {
+                AppLogger.debug(
+                  'Base64 inválido ao salvar cache de anexo (${att['name']}): $e',
+                  st,
+                );
+              }
+            }
+            if (attBytes != null && attBytes.isNotEmpty) {
+              try {
+                await EmailOfflineCacheService.cacheAttachmentBytes(
+                  db: db,
+                  entryId: entryId,
+                  attachmentKey:
+                      EmailOfflineCacheService.buildAttachmentCacheKey(
+                        att,
+                        index: ai,
+                      ),
+                  fileName: att['name']?.toString() ?? 'anexo_$ai',
+                  mimeType:
+                      att['mimeType']?.toString() ??
+                      att['contentType']?.toString() ??
+                      'application/octet-stream',
+                  bytes: attBytes,
+                );
+              } catch (e, st) {
+                AppLogger.warning(
+                  'Falha ao gravar anexo sincronizado em cache offline (${att['name']})',
+                  e,
+                  st,
+                );
+              }
+            }
           }
 
           savedCount++;
