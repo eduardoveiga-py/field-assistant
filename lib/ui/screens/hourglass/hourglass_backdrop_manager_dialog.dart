@@ -13,16 +13,30 @@ import '../../providers.dart';
 /// - Exibe os polígonos atrás de TODOS os cartões (Mapa Geral, cartões individuais e PDFs),
 ///   sem criar cartões falsos nem alterar o S-13;
 /// - Permite ligar/desligar a camada, ajustar opacidade, mostrar/ocultar nomes,
-///   trocar cores, renomear ou excluir bairros individualmente.
-Future<void> showBackdropManagerDialog(BuildContext context) async {
+///   **criar novos bairros**, **alterar limites no mapa**, **copiar/duplicar**,
+///   trocar cores, renomear ou excluir individualmente.
+Future<void> showBackdropManagerDialog(
+  BuildContext context, {
+  VoidCallback? onCreateNewOnMap,
+  ValueChanged<HourglassBackdropPolygon>? onEditBoundaryOnMap,
+}) async {
   await showDialog<void>(
     context: context,
-    builder: (_) => const _BackdropManagerDialog(),
+    builder: (_) => _BackdropManagerDialog(
+      onCreateNewOnMap: onCreateNewOnMap,
+      onEditBoundaryOnMap: onEditBoundaryOnMap,
+    ),
   );
 }
 
 class _BackdropManagerDialog extends ConsumerStatefulWidget {
-  const _BackdropManagerDialog();
+  final VoidCallback? onCreateNewOnMap;
+  final ValueChanged<HourglassBackdropPolygon>? onEditBoundaryOnMap;
+
+  const _BackdropManagerDialog({
+    this.onCreateNewOnMap,
+    this.onEditBoundaryOnMap,
+  });
 
   @override
   ConsumerState<_BackdropManagerDialog> createState() =>
@@ -392,6 +406,19 @@ class _BackdropManagerDialogState
                   ),
                 ),
                 const Spacer(),
+                if (widget.onCreateNewOnMap != null)
+                  TextButton.icon(
+                    key: const Key('btn_backdrop_create_new'),
+                    icon: const Icon(Icons.add_location_alt_outlined, size: 16),
+                    label: const Text(
+                      'Novo no mapa',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onPressed: () {
+                      Navigator.pop(context);
+                      widget.onCreateNewOnMap?.call();
+                    },
+                  ),
                 if (items.isNotEmpty)
                   TextButton.icon(
                     icon: const Icon(
@@ -489,6 +516,30 @@ class _BackdropManagerDialogState
                                         it,
                                   ];
                                   repo.saveBackdropPolygons(next);
+                                },
+                              ),
+                              if (widget.onEditBoundaryOnMap != null)
+                                IconButton(
+                                  tooltip: 'Alterar limites no mapa',
+                                  icon: const Icon(
+                                    Icons.polyline_rounded,
+                                    size: 18,
+                                  ),
+                                  onPressed: () {
+                                    Navigator.pop(context);
+                                    widget.onEditBoundaryOnMap?.call(bg);
+                                  },
+                                ),
+                              IconButton(
+                                tooltip: 'Copiar / duplicar bairro',
+                                icon: const Icon(Icons.copy_rounded, size: 17),
+                                onPressed: () {
+                                  final copy = bg.copyWith(
+                                    id: 'bg_${DateTime.now().microsecondsSinceEpoch}',
+                                    name: '${bg.name} (Cópia)',
+                                  );
+                                  repo.saveBackdropPolygons([...items, copy]);
+                                  _setStatus('Bairro "${bg.name}" duplicado!');
                                 },
                               ),
                               IconButton(

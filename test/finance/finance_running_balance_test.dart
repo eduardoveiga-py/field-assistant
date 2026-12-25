@@ -60,4 +60,60 @@ void main() {
     expect(balances.containsKey('t-card'), isFalse);
     expect(balances.containsKey('t-pending'), isFalse);
   });
+
+  test('computeDefaultAccountBalancesInOrder keeps default bank balance even for cash wallet outflows', () {
+    final now = DateTime(2026, 12, 25);
+    const mp = FinanceAccount(
+      id: 'mp',
+      name: 'Mercado Pago',
+      type: FinanceAccountType.checking,
+      balanceCents: 62751,
+    );
+    const wallet = FinanceAccount(
+      id: 'cash',
+      name: 'Dinheiro em mãos',
+      type: FinanceAccountType.wallet,
+      balanceCents: 10700,
+    );
+    final txs = const [
+      FinanceTransaction(
+        id: 'tx-cash',
+        type: FinanceTransactionType.expense,
+        amountCents: 800,
+        description: 'Sabão em pó',
+        accountId: 'cash',
+        dateIso: '2026-12-23',
+        status: FinanceTransactionStatus.paid,
+      ),
+      FinanceTransaction(
+        id: 'tx-mp-1',
+        type: FinanceTransactionType.expense,
+        amountCents: 3200,
+        description: 'Pão',
+        accountId: 'mp',
+        dateIso: '2026-12-22',
+        status: FinanceTransactionStatus.paid,
+      ),
+      FinanceTransaction(
+        id: 'tx-mp-2',
+        type: FinanceTransactionType.expense,
+        amountCents: 4288,
+        description: 'Compras',
+        accountId: 'mp',
+        dateIso: '2026-12-22',
+        status: FinanceTransactionStatus.paid,
+      ),
+    ];
+    final ledger = FinanceLedger(
+      updatedAt: now,
+      accounts: const [wallet, mp], // mesmo com carteira primeiro, escolhe MP!
+      transactions: txs,
+    );
+    expect(ledger.defaultBankAccount?.id, 'mp');
+    final map = ledger.computeDefaultAccountBalancesInOrder(txs);
+    // Saída em dinheiro não altera o saldo de Mercado Pago (627,51)
+    expect(map['tx-cash'], 62751);
+    expect(map['tx-mp-1'], 62751);
+    expect(map['tx-mp-2'], 65951);
+  });
 }

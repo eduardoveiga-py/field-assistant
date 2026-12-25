@@ -67,6 +67,7 @@ class _HourglassOverviewFullscreenScreenState
   List<GeoPointLatLng> _draftPolygon = [];
   int? _drawingTerritoryId;
   int? _editingPolygonIndex; // null = novo polígono; >=0 = ajustando existente
+  String? _editingBackdropId; // '__new__' ou id do bairro de fundo em edição
   int? _selectedDraftVertex;
 
   @override
@@ -688,6 +689,10 @@ class _HourglassOverviewFullscreenScreenState
   }
 
   Future<void> _saveDraftPolygon(HourglassWorkspace ws) async {
+    if (_editingBackdropId != null) {
+      await _saveDraftBackdrop(ws);
+      return;
+    }
     final tid = _drawingTerritoryId;
     if (tid == null || _draftPolygon.length < 3) {
       _showSnack('Marque pelo menos 3 pontos para formar o polígono.');
@@ -720,6 +725,90 @@ class _HourglassOverviewFullscreenScreenState
         _selectedDraftVertex = null;
       });
       _showSnack('Limites do território ${t.number} atualizados!');
+    }
+  }
+
+  Future<void> _saveDraftBackdrop(HourglassWorkspace ws) async {
+    final editId = _editingBackdropId;
+    if (editId == null || _draftPolygon.length < 3) {
+      _showSnack('Marque pelo menos 3 pontos para formar o bairro.');
+      return;
+    }
+    final closed = List<GeoPointLatLng>.from(_draftPolygon);
+    if (closed.first.latitude != closed.last.latitude ||
+        closed.first.longitude != closed.last.longitude) {
+      closed.add(closed.first);
+    }
+    final repo = ref.read(hourglassRepositoryProvider);
+    if (editId == '__new__') {
+      final nameCtrl = TextEditingController(
+        text: 'Bairro ${ws.backdropPolygons.length + 1}',
+      );
+      final pickedName = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Nome do Novo Bairro'),
+          content: TextField(
+            controller: nameCtrl,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Nome do bairro / área',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
+              child: const Text('Salvar bairro'),
+            ),
+          ],
+        ),
+      );
+      nameCtrl.dispose();
+      if (pickedName == null || pickedName.isEmpty) return;
+      final newBg = HourglassBackdropPolygon(
+        id: 'bg_${DateTime.now().microsecondsSinceEpoch}',
+        name: pickedName,
+        colorHex: HourglassTerritory.defaultDistinctColorHex(
+          ws.backdropPolygons.length,
+        ),
+        rings: [closed],
+        visible: true,
+      );
+      await repo.saveBackdropPolygons([
+        ...ws.backdropPolygons,
+        newBg,
+      ], settings: ws.backdropSettings.copyWith(enabled: true));
+      if (mounted) {
+        setState(() {
+          _mode = HourglassMapInteractionMode.browse;
+          _draftPolygon = [];
+          _editingBackdropId = null;
+          _selectedDraftVertex = null;
+        });
+        _showSnack('Bairro "$pickedName" criado!');
+      }
+      return;
+    }
+
+    final nextList = [
+      for (final bg in ws.backdropPolygons)
+        if (bg.id == editId) bg.copyWith(rings: [closed]) else bg,
+    ];
+    await repo.saveBackdropPolygons(nextList);
+    if (mounted) {
+      setState(() {
+        _mode = HourglassMapInteractionMode.browse;
+        _draftPolygon = [];
+        _editingBackdropId = null;
+        _selectedDraftVertex = null;
+      });
+      _showSnack('Limites do bairro atualizados!');
     }
   }
 
@@ -1349,7 +1438,30 @@ class _HourglassOverviewFullscreenScreenState
                             ? 'Bairros'
                             : 'Bairros (${ws.effectiveBackdropPolygons.length})',
                       ),
-                      onPressed: () => showBackdropManagerDialog(context),
+                      onPressed: () => showBackdropManagerDialog(
+                        context,
+                        onCreateNewOnMap: () => setState(() {
+                          _selectedTerritoryId = null;
+                          _drawingTerritoryId = null;
+                          _editingPolygonIndex = null;
+                          _editingBackdropId = '__new__';
+                          _draftPolygon = [];
+                          _selectedDraftVertex = null;
+                          _mode = HourglassMapInteractionMode.drawPolygon;
+                        }),
+                        onEditBoundaryOnMap: (bg) {
+                          if (bg.rings.isEmpty) return;
+                          setState(() {
+                            _selectedTerritoryId = null;
+                            _drawingTerritoryId = null;
+                            _editingPolygonIndex = null;
+                            _editingBackdropId = bg.id;
+                            _draftPolygon = _openRing(bg.rings.first);
+                            _selectedDraftVertex = null;
+                            _mode = HourglassMapInteractionMode.drawPolygon;
+                          });
+                        },
+                      ),
                     ),
                     FilledButton.tonalIcon(
                       key: const Key('btn_fullscreen_poster_pdf'),
@@ -1411,7 +1523,11 @@ class _HourglassOverviewFullscreenScreenState
                         Text(
                           switch (_mode) {
                             HourglassMapInteractionMode.drawPolygon =>
-                              _editingPolygonIndex != null
+                              _editingBackdropId == '__new__'
+                                  ? 'Novo bairro (${_draftPolygon.length} pts) · toque no mapa'
+                                  : _editingBackdropId != null
+                                  ? 'Ajustando limites do bairro (${_draftPolygon.length} vértices)'
+                                  : _editingPolygonIndex != null
                                   ? 'Ajustando limites (${_draftPolygon.length} vértices) · arraste ou toque "+"'
                                   : 'Novo polígono (${_draftPolygon.length} pts)',
                             HourglassMapInteractionMode.addAddress =>
@@ -1494,6 +1610,7 @@ class _HourglassOverviewFullscreenScreenState
                                 _draftPolygon = [];
                                 _drawingTerritoryId = null;
                                 _editingPolygonIndex = null;
+                                _editingBackdropId = null;
                                 _selectedDraftVertex = null;
                               }),
                             ),

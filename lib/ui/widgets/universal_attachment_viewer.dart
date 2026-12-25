@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
+import '../../reports/binary_file_saver.dart';
 
 /// Abre o visualizador universal de anexos (PDFs, Imagens, Áudios, Textos e outros formatos).
 Future<void> showUniversalAttachmentViewer(
@@ -652,6 +653,31 @@ class _UniversalAttachmentViewerDialogState
         canChangePageFormat: false,
         canDebug: false,
         actions: [
+          if (kIsWeb)
+            PdfPreviewAction(
+              icon: const Icon(Icons.download_rounded),
+              onPressed: (ctx, fn, format) async {
+                try {
+                  final bytes = await _resolvePdfBytes();
+                  final safeName = (widget.title ?? 'documento')
+                      .trim()
+                      .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+                  await BinaryFileSaver.saveBytes(
+                    fileName: safeName.toLowerCase().endsWith('.pdf')
+                        ? safeName
+                        : '$safeName.pdf',
+                    bytes: bytes,
+                    mimeType: 'application/pdf',
+                  );
+                } catch (e) {
+                  if (ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(content: Text('Erro ao baixar PDF: $e')),
+                    );
+                  }
+                }
+              },
+            ),
           PdfPreviewAction(
             icon: const Icon(Icons.open_in_new),
             onPressed: (ctx, fn, format) => _openExternal(),

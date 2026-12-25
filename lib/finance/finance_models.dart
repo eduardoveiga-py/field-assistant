@@ -1581,6 +1581,50 @@ class FinanceLedger {
     );
   }
 
+  /// Retorna a conta principal/padrão (primeira conta bancária não-carteira,
+  /// ou a primeira conta cadastrada se só houver carteira).
+  FinanceAccount? get defaultBankAccount {
+    if (accounts.isEmpty) return null;
+    for (final a in accounts) {
+      if (a.type != FinanceAccountType.wallet) return a;
+    }
+    return accounts.first;
+  }
+
+  /// Calcula o saldo atualizado da **conta padrão** (ex.: Mercado Pago) após cada
+  /// movimentação em [displayOrder] (ordem mais recente → mais antiga).
+  /// Mesmo quando uma linha é de outra conta (ex.: Dinheiro em mãos) ou compra no
+  /// cartão, devolve o saldo que a conta padrão tinha naquele exato ponto do extrato
+  /// para evitar misturar saldos de contas diferentes!
+  Map<String, int> computeDefaultAccountBalancesInOrder(
+    List<FinanceTransaction> displayOrder,
+  ) {
+    final def = defaultBankAccount;
+    if (def == null) return const {};
+    var running = def.balanceCents;
+    final result = <String, int>{};
+
+    for (final t in displayOrder) {
+      result[t.id] = running;
+      if (t.status != FinanceTransactionStatus.paid) continue;
+      if (t.creditCardId != null && !t.isCreditCardPayment) continue;
+      if (t.type == FinanceTransactionType.transfer) {
+        if (t.accountId == def.id) {
+          running += t.amountCents;
+        } else if (t.destinationAccountId == def.id) {
+          running -= t.amountCents;
+        }
+      } else if (t.accountId == def.id) {
+        if (t.type == FinanceTransactionType.income) {
+          running -= t.amountCents;
+        } else if (t.type == FinanceTransactionType.expense) {
+          running += t.amountCents;
+        }
+      }
+    }
+    return result;
+  }
+
   /// Calcula o saldo atualizado (extrato bancário) após cada movimentação `paid`
   /// vinculada a uma conta (ou carteira), andando do saldo atual para trás em ordem
   /// cronológica reversa. Compras no cartão de crédito não entram no extrato da conta

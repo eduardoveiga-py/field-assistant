@@ -1657,6 +1657,12 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     final list = _filterTransactions(ledger);
     final accountById = {for (final a in ledger.accounts) a.id: a};
     final cardById = {for (final c in ledger.creditCards) c.id: c};
+    final defaultAcc = ledger.defaultBankAccount;
+    final allSortedDesc = List<FinanceTransaction>.from(ledger.transactions)
+      ..sort((a, b) => b.dateIso.compareTo(a.dateIso));
+    final defaultBalances = ledger.computeDefaultAccountBalancesInOrder(
+      allSortedDesc,
+    );
     final runningBalances = ledger.computeAccountRunningBalances();
 
     return CollapsibleFilterHeader(
@@ -1873,7 +1879,38 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                 ],
                               ),
                             ),
-                            if (runningBalances.containsKey(t.id)) ...[
+                            if (defaultAcc != null &&
+                                defaultBalances.containsKey(t.id)) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .surfaceContainerHighest
+                                      .withValues(alpha: 0.7),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  'Saldo ${defaultAcc.name}: ${FinanceFormatters.brl(defaultBalances[t.id]!, masked: _maskValues)}',
+                                  style: TextStyle(
+                                    fontSize: 10.2,
+                                    fontWeight: FontWeight.w600,
+                                    color: defaultBalances[t.id]! < 0
+                                        ? Colors.redAccent
+                                        : Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ] else if (runningBalances.containsKey(t.id)) ...[
                               const SizedBox(width: 10),
                               Container(
                                 padding: const EdgeInsets.symmetric(

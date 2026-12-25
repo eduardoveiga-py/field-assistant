@@ -102,6 +102,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   String? _googleAccountEmail;
   bool _isGoogleConnected = false;
   bool _hasPinConfigured = false;
+  int _pinTimeoutMinutes = 5;
   final TextEditingController _jwEmailCtrl = TextEditingController();
   final TextEditingController _jwPasswordCtrl = TextEditingController();
   final TextEditingController _jwHostCtrl = TextEditingController(
@@ -237,9 +238,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _loadPinStatus() async {
     try {
-      final hasPin = await ref.read(biometricAuthServiceProvider).hasPin();
+      final bio = ref.read(biometricAuthServiceProvider);
+      final hasPin = await bio.hasPin();
+      final timeoutMin = await bio.loadSessionTimeoutMinutes();
       if (mounted) {
-        setState(() => _hasPinConfigured = hasPin);
+        setState(() {
+          _hasPinConfigured = hasPin;
+          _pinTimeoutMinutes = timeoutMin;
+        });
       }
     } catch (e, st) {
       AppLogger.warning('Falha ao consultar status do PIN de segurança', e, st);
@@ -1592,6 +1598,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 child: Text(_hasPinConfigured ? 'Alterar PIN' : 'Configurar'),
               ),
               onTap: _openPinManagement,
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.timer_outlined),
+              title: const Text('Tempo para pedir PIN/biometria novamente'),
+              subtitle: const Text(
+                'Define quanto tempo as áreas restritas permanecem desbloqueadas.',
+              ),
+              trailing: DropdownButton<int>(
+                key: const Key('dropdown_pin_session_timeout'),
+                value: [0, 1, 5, 10, 15, 30, 60].contains(_pinTimeoutMinutes)
+                    ? _pinTimeoutMinutes
+                    : 5,
+                underline: const SizedBox.shrink(),
+                items: const [
+                  DropdownMenuItem(value: 0, child: Text('Imediato')),
+                  DropdownMenuItem(value: 1, child: Text('1 min')),
+                  DropdownMenuItem(value: 5, child: Text('5 min (padrão)')),
+                  DropdownMenuItem(value: 10, child: Text('10 min')),
+                  DropdownMenuItem(value: 15, child: Text('15 min')),
+                  DropdownMenuItem(value: 30, child: Text('30 min')),
+                  DropdownMenuItem(value: 60, child: Text('60 min')),
+                ],
+                onChanged: (v) async {
+                  if (v == null) return;
+                  await ref
+                      .read(biometricAuthServiceProvider)
+                      .setSessionTimeoutMinutes(v);
+                  if (mounted) {
+                    setState(() => _pinTimeoutMinutes = v);
+                  }
+                },
+              ),
             ),
           ),
           const SizedBox(height: 20),

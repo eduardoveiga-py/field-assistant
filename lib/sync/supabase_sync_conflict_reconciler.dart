@@ -54,11 +54,18 @@ mixin _SupabaseSyncConflictReconciler on _SupabaseSyncServiceBase {
         (groups[key] ??= []).add(op);
       }
       for (final operations in groups.values) {
-        // Só bloqueia coalescing se houver item em andamento, conflito ou falha explícita.
-        // Cadeias estritamente 'pending' (mesmo após tentativa transitória com attempts > 0)
-        // DEVEM ser consolidadas para não travar chaves singleton como finance_ledger_v1!
+        // Mantém a proteção estrita de attempts != 0 para tabelas relacionais
+        // (ex.: people — ver safety_regression_test.dart), mas permite consolidar
+        // cadeias estritamente 'pending' de chaves singleton synced_kv_entries
+        // (ex.: finance_ledger_v1) para não travar a fila em dezenas de pendências.
+        final isSingletonKv =
+            operations.first.entityType == 'synced_kv_entries';
         if (operations.length < 2 ||
-            operations.any((op) => op.status != 'pending')) {
+            operations.any(
+              (op) =>
+                  op.status != 'pending' ||
+                  (!isSingletonKv && op.attempts != 0),
+            )) {
           continue;
         }
         final tableName = SupabaseSyncPayloadCodec.mapEntityToRemoteTable(

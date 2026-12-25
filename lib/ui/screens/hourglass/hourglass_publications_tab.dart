@@ -3001,7 +3001,8 @@ class _HourglassPublicationsTabState
                     TextField(
                       controller: fullNameCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Título completo',
+                        labelText: 'Título / Tema da edição (ex.: A Sentinela 2026 Nº 1 — Um futuro melhor)',
+                        hintText: 'Deixe livre para exibir ano, número e o tema da revista',
                         border: OutlineInputBorder(),
                       ),
                     ),

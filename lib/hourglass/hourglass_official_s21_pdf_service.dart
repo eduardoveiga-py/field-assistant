@@ -65,6 +65,8 @@ class S21ModalityCardData {
             activeRows.length;
 
   int get totalStudies => rows.fold<int>(0, (s, r) => s + r.studiesCount);
+  double get avgStudiesPerMonth =>
+      activeRows.isEmpty ? 0 : totalStudies / activeRows.length;
   double get totalHours => rows.fold<double>(0, (s, r) => s + r.effectiveHours);
   int get totalMinutes => rows.fold<int>(
     0,
@@ -80,13 +82,8 @@ class S21ModalityCardData {
 }
 
 /// Gerador fiel ao formulário oficial **`S-21-T 11/23`**
-/// ("REGISTRO DE PUBLICADOR DE CONGREGAÇÃO"), gerando 1 cartão S-21 separado por
-/// modalidade (**Publicadores**, **Pioneiros auxiliares**, **Pioneiros regulares**
-/// e **Pioneiros especiais**), com:
-/// - Informações da congregação e identificação do grupo no topo;
-/// - Escolha do Ano de serviço (Setembro a Agosto);
-/// - Quantidade de irmãos em cada mês e média no período;
-/// - Layout idêntico ao PDF oficial `S-21_T.pdf` (cabeçalho, checkboxes, grade e rodapé `S-21-T  11/23`).
+/// ("REGISTRO DE PUBLICADOR DE CONGREGAÇÃO"), com **2 cartões por página A4**
+/// (proporção preservada, grade e bordas alinhadas pixel-a-pixel).
 class HourglassOfficialS21PdfService {
   HourglassOfficialS21PdfService._();
 
@@ -121,8 +118,6 @@ class HourglassOfficialS21PdfService {
   }
 
   /// Monta os dados consolidados dos cartões S-21 por modalidade para [serviceYear].
-  /// Se [groupId] for informado, agrega diretamente a partir dos relatórios S-21 dos
-  /// membros daquele grupo; caso contrário, usa `ws.effectiveMonthlyTotals` (S-1 oficial).
   static List<S21ModalityCardData> buildCardsData(
     HourglassWorkspace ws, {
     required int serviceYear,
@@ -248,99 +243,6 @@ class HourglassOfficialS21PdfService {
     ];
   }
 
-  /// Gera PDF A4 idêntico ao formulário oficial `S-21-T 11/23`, com 1 cartão por página.
-  static Future<Uint8List> generateOfficialS21PdfBytes(
-    HourglassWorkspace ws, {
-    required int serviceYear,
-    int? groupId,
-    List<S21ModalityKind>? modalities,
-  }) async {
-    final sans = await OfficialDocFonts.loadPdfBundle('lato');
-    final cards = buildCardsData(
-      ws,
-      serviceYear: serviceYear,
-      groupId: groupId,
-      modalities: modalities,
-    );
-
-    final pdf = pw.Document(
-      title: 'S-21-T — Modalidades (AS $serviceYear)',
-      author: ws.congregation.name,
-      theme: pw.ThemeData.withFont(
-        base: sans.base,
-        bold: sans.bold,
-        italic: sans.italic,
-        boldItalic: sans.boldItalic,
-        fontFallback: [sans.base, sans.bold],
-      ),
-    );
-
-    for (final card in cards) {
-      pdf.addPage(
-        pw.Page(
-          pageFormat: PdfPageFormat.a4,
-          margin: const pw.EdgeInsets.fromLTRB(26, 28, 26, 26),
-          build: (_) => _buildSingleS21Page(card),
-        ),
-      );
-    }
-
-    return pdf.save();
-  }
-
-  /// Gera PDF A4 **idêntico ao formulário oficial `S-21-T 11/23`** com 1 cartão
-  /// individual por página para a lista de [publishers] no [serviceYear] escolhido.
-  /// Preserva todas as informações do publicador (nascimento, batismo, sexo, designações)
-  /// e de cada relatório mensal (participação, estudos, pioneiro auxiliar, horas,
-  /// **crédito de horas** e **observações**).
-  static Future<Uint8List> generateIndividualS21PdfBytes(
-    HourglassWorkspace ws, {
-    required List<HourglassPublisher> publishers,
-    required int serviceYear,
-  }) async {
-    final sans = await OfficialDocFonts.loadPdfBundle('lato');
-    final congLabel = ws.congregation.name.trim().isNotEmpty
-        ? '${ws.congregation.name}${ws.congregation.number > 0 ? ' (${ws.congregation.number})' : ''}'
-        : 'Congregação';
-    final monthKeys = HourglassWorkspace.monthKeysForServiceYear(serviceYear);
-    final reportsByPubMonth = <(int, String), HourglassReport>{};
-    for (final r in ws.reports) {
-      reportsByPubMonth[(r.userId, r.yearMonthKey)] = r;
-    }
-
-    final pdf = pw.Document(
-      title: 'S-21-T — Cartões Individuais (AS $serviceYear)',
-      author: ws.congregation.name,
-      theme: pw.ThemeData.withFont(
-        base: sans.base,
-        bold: sans.bold,
-        italic: sans.italic,
-        boldItalic: sans.boldItalic,
-        fontFallback: [sans.base, sans.bold],
-      ),
-    );
-
-    for (final pub in publishers) {
-      final grp = ws.groupOfPublisher(pub);
-      pdf.addPage(
-        pw.Page(
-          pageFormat: PdfPageFormat.a4,
-          margin: const pw.EdgeInsets.fromLTRB(26, 28, 26, 26),
-          build: (_) => _buildIndividualS21Page(
-            pub: pub,
-            serviceYear: serviceYear,
-            congregationLabel: congLabel,
-            groupLabel: grp?.name ?? 'Sem grupo',
-            monthKeys: monthKeys,
-            reportsByPubMonth: reportsByPubMonth,
-          ),
-        ),
-      );
-    }
-
-    return pdf.save();
-  }
-
   /// Agrupa publicadores por `familyId` para o seletor de família.
   static Map<int, ({String label, List<HourglassPublisher> members})>
   buildFamilyGroups(HourglassWorkspace ws) {
@@ -368,19 +270,124 @@ class HourglassOfficialS21PdfService {
     return out;
   }
 
-  static pw.Widget _checkBox(bool checked, {double size = 9.0}) {
+  /// Gera PDF A4 fiel ao **`S-21-T 11/23`** com **2 cartões por página** (modalidades).
+  static Future<Uint8List> generateOfficialS21PdfBytes(
+    HourglassWorkspace ws, {
+    required int serviceYear,
+    int? groupId,
+    List<S21ModalityKind>? modalities,
+  }) async {
+    final sans = await OfficialDocFonts.loadPdfBundle('lato');
+    final cards = buildCardsData(
+      ws,
+      serviceYear: serviceYear,
+      groupId: groupId,
+      modalities: modalities,
+    );
+
+    final widgets = [for (final c in cards) _buildSingleS21ModalityCard(c)];
+    return _buildTwoUpA4Pdf(
+      title: 'S-21-T — Modalidades (AS $serviceYear)',
+      author: ws.congregation.name,
+      fontBundle: sans,
+      cards: widgets,
+    );
+  }
+
+  /// Gera PDF A4 fiel ao **`S-21-T 11/23`** com **2 cartões por página** (individuais/família).
+  static Future<Uint8List> generateIndividualS21PdfBytes(
+    HourglassWorkspace ws, {
+    required List<HourglassPublisher> publishers,
+    required int serviceYear,
+  }) async {
+    final sans = await OfficialDocFonts.loadPdfBundle('lato');
+    final congLabel = ws.congregation.name.trim().isNotEmpty
+        ? '${ws.congregation.name}${ws.congregation.number > 0 ? ' (${ws.congregation.number})' : ''}'
+        : 'Congregação';
+    final monthKeys = HourglassWorkspace.monthKeysForServiceYear(serviceYear);
+    final reportsByPubMonth = <(int, String), HourglassReport>{};
+    for (final r in ws.reports) {
+      reportsByPubMonth[(r.userId, r.yearMonthKey)] = r;
+    }
+
+    final widgets = [
+      for (final pub in publishers)
+        _buildIndividualS21Card(
+          pub: pub,
+          serviceYear: serviceYear,
+          congregationLabel: congLabel,
+          groupLabel: ws.groupOfPublisher(pub)?.name ?? 'Sem grupo',
+          monthKeys: monthKeys,
+          reportsByPubMonth: reportsByPubMonth,
+        ),
+    ];
+    return _buildTwoUpA4Pdf(
+      title: 'S-21-T — Cartões Individuais (AS $serviceYear)',
+      author: ws.congregation.name,
+      fontBundle: sans,
+      cards: widgets,
+    );
+  }
+
+  static Future<Uint8List> _buildTwoUpA4Pdf({
+    required String title,
+    required String author,
+    required OfficialPdfFontBundle fontBundle,
+    required List<pw.Widget> cards,
+  }) async {
+    final pdf = pw.Document(
+      title: title,
+      author: author,
+      theme: pw.ThemeData.withFont(
+        base: fontBundle.base,
+        bold: fontBundle.bold,
+        italic: fontBundle.italic,
+        boldItalic: fontBundle.boldItalic,
+        fontFallback: [fontBundle.base, fontBundle.bold],
+      ),
+    );
+
+    for (var i = 0; i < cards.length; i += 2) {
+      final first = cards[i];
+      final second = i + 1 < cards.length ? cards[i + 1] : null;
+      pdf.addPage(
+        pw.Page(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.fromLTRB(24, 18, 24, 16),
+          build: (_) => pw.Column(
+            children: [
+              pw.Expanded(child: first),
+              pw.Padding(
+                padding: const pw.EdgeInsets.symmetric(vertical: 6),
+                child: pw.Divider(
+                  color: PdfColors.grey400,
+                  thickness: 0.6,
+                  borderStyle: pw.BorderStyle.dashed,
+                ),
+              ),
+              pw.Expanded(child: second ?? pw.SizedBox()),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return pdf.save();
+  }
+
+  static pw.Widget _checkBox(bool checked, {double size = 7.4}) {
     return pw.Container(
       width: size,
       height: size,
       decoration: pw.BoxDecoration(
-        border: pw.Border.all(color: PdfColors.black, width: 0.75),
+        border: pw.Border.all(color: PdfColors.black, width: 0.65),
       ),
       alignment: pw.Alignment.center,
       child: checked
           ? pw.Text(
               'X',
               style: pw.TextStyle(
-                fontSize: size * 0.76,
+                fontSize: size * 0.72,
                 fontWeight: pw.FontWeight.bold,
               ),
             )
@@ -396,229 +403,62 @@ class HourglassOfficialS21PdfService {
     return m == 0 ? '$h' : '$h:${m.toString().padLeft(2, '0')}';
   }
 
-  static pw.Widget _buildSingleS21Page(S21ModalityCardData card) {
-    final isReg = card.kind == S21ModalityKind.regularPioneers;
-    final isSpec = card.kind == S21ModalityKind.specialPioneers;
-    final isAux = card.kind == S21ModalityKind.auxiliaryPioneers;
-    final showHoursCol = isAux || isReg || isSpec;
-
-    const borderSide = pw.BorderSide(color: PdfColors.black, width: 0.8);
-    const cellPad = pw.EdgeInsets.symmetric(horizontal: 5, vertical: 4.5);
-
-    pw.Widget headerCell(
-      String text, {
-      double? fontSize,
-      pw.TextAlign align = pw.TextAlign.center,
-    }) => pw.Container(
+  static pw.Widget _buildS21TableShell({
+    required int serviceYear,
+    required List<pw.TableRow> monthRows,
+    required String totalHoursText,
+    required String totalObsText,
+  }) {
+    const b = pw.BorderSide(color: PdfColors.black, width: 0.65);
+    const pad = pw.EdgeInsets.symmetric(horizontal: 4, vertical: 2.8);
+    pw.Widget hc(String text, {double fontSize = 7.4}) => pw.Container(
       alignment: pw.Alignment.center,
-      padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+      padding: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 3.5),
       child: pw.Text(
         text,
-        textAlign: align,
+        textAlign: pw.TextAlign.center,
         style: pw.TextStyle(
-          fontSize: fontSize ?? 9.2,
+          fontSize: fontSize,
           fontWeight: pw.FontWeight.bold,
           color: PdfColors.black,
         ),
       ),
     );
 
+    const colWidths = <int, pw.TableColumnWidth>{
+      0: pw.FlexColumnWidth(1.55),
+      1: pw.FlexColumnWidth(1.25),
+      2: pw.FlexColumnWidth(1.05),
+      3: pw.FlexColumnWidth(1.05),
+      4: pw.FlexColumnWidth(1.25),
+      5: pw.FlexColumnWidth(3.10),
+    };
+
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.stretch,
       children: [
-        // Título oficial S-21-T
-        pw.Center(
-          child: pw.Text(
-            'REGISTRO DE PUBLICADOR DE CONGREGAÇÃO',
-            style: pw.TextStyle(
-              fontSize: 13.5,
-              fontWeight: pw.FontWeight.bold,
-              color: PdfColors.black,
-            ),
-          ),
-        ),
-        pw.SizedBox(height: 3),
-        pw.Center(
-          child: pw.Text(
-            'Congregação: ${card.congregationLabel} · Grupo: ${card.groupLabel}',
-            style: pw.TextStyle(fontSize: 8.6, color: PdfColors.grey800),
-          ),
-        ),
-        pw.SizedBox(height: 11),
-
-        // Linha Nome: (modalidade limpa; quantidade vai nas observações!)
-        pw.Row(
-          children: [
-            pw.Text(
-              'Nome: ',
-              style: pw.TextStyle(
-                fontSize: 9.8,
-                fontWeight: pw.FontWeight.bold,
-              ),
-            ),
-            pw.Text(card.kind.title, style: const pw.TextStyle(fontSize: 9.8)),
-          ],
-        ),
-        pw.SizedBox(height: 4),
-
-        // Linhas Data de nascimento / batismo + checkboxes Masculino/Feminino e Outras ovelhas/Ungido
-        pw.Row(
-          children: [
-            pw.Expanded(
-              flex: 6,
-              child: pw.RichText(
-                text: pw.TextSpan(
-                  style: const pw.TextStyle(
-                    fontSize: 9.5,
-                    color: PdfColors.black,
-                  ),
-                  children: [
-                    pw.TextSpan(
-                      text: 'Data de nascimento: ',
-                      style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-                    ),
-                    pw.TextSpan(text: 'Consolidado — ${card.groupLabel}'),
-                  ],
-                ),
-              ),
-            ),
-            pw.Expanded(
-              flex: 2,
-              child: pw.Row(
-                children: [
-                  _checkBox(false),
-                  pw.SizedBox(width: 4),
-                  pw.Text(
-                    'Masculino',
-                    style: const pw.TextStyle(fontSize: 9.2),
-                  ),
-                ],
-              ),
-            ),
-            pw.Expanded(
-              flex: 2,
-              child: pw.Row(
-                children: [
-                  _checkBox(false),
-                  pw.SizedBox(width: 4),
-                  pw.Text('Feminino', style: const pw.TextStyle(fontSize: 9.2)),
-                ],
-              ),
-            ),
-          ],
-        ),
-        pw.SizedBox(height: 4),
-        pw.Row(
-          children: [
-            pw.Expanded(
-              flex: 6,
-              child: pw.RichText(
-                text: pw.TextSpan(
-                  style: const pw.TextStyle(
-                    fontSize: 9.5,
-                    color: PdfColors.black,
-                  ),
-                  children: [
-                    pw.TextSpan(
-                      text: 'Data de batismo: ',
-                      style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-                    ),
-                    pw.TextSpan(text: 'Ano de serviço ${card.serviceYear}'),
-                  ],
-                ),
-              ),
-            ),
-            pw.Expanded(
-              flex: 2,
-              child: pw.Row(
-                children: [
-                  _checkBox(false),
-                  pw.SizedBox(width: 4),
-                  pw.Text(
-                    'Outras ovelhas',
-                    style: const pw.TextStyle(fontSize: 9.2),
-                  ),
-                ],
-              ),
-            ),
-            pw.Expanded(
-              flex: 2,
-              child: pw.Row(
-                children: [
-                  _checkBox(false),
-                  pw.SizedBox(width: 4),
-                  pw.Text('Ungido', style: const pw.TextStyle(fontSize: 9.2)),
-                ],
-              ),
-            ),
-          ],
-        ),
-        pw.SizedBox(height: 6),
-
-        // Linha de designações (oficial S-21-T 11/23)
-        pw.Row(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            for (final item in [
-              ('Ancião', false),
-              ('Servo ministerial', false),
-              ('Pioneiro regular', isReg),
-              ('Pioneiro especial', isSpec),
-              ('Missionário em\ncampo', false),
-            ])
-              pw.Expanded(
-                child: pw.Row(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Padding(
-                      padding: const pw.EdgeInsets.only(top: 1),
-                      child: _checkBox(item.$2),
-                    ),
-                    pw.SizedBox(width: 4),
-                    pw.Expanded(
-                      child: pw.Text(
-                        item.$1,
-                        style: const pw.TextStyle(fontSize: 8.8),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-        pw.SizedBox(height: 8),
-
-        // Grade oficial S-21-T (6 colunas)
         pw.Table(
           border: const pw.TableBorder(
-            top: borderSide,
-            bottom: borderSide,
-            left: borderSide,
-            right: borderSide,
-            horizontalInside: borderSide,
-            verticalInside: borderSide,
+            top: b,
+            bottom: b,
+            left: b,
+            right: b,
+            horizontalInside: b,
+            verticalInside: b,
           ),
-          columnWidths: const {
-            0: pw.FlexColumnWidth(1.55), // Ano de serviço
-            1: pw.FlexColumnWidth(1.30), // Participou no ministério
-            2: pw.FlexColumnWidth(1.05), // Estudos bíblicos
-            3: pw.FlexColumnWidth(1.05), // Pioneiro auxiliar
-            4: pw.FlexColumnWidth(1.30), // Horas
-            5: pw.FlexColumnWidth(3.00), // Observações
-          },
+          columnWidths: colWidths,
           children: [
-            // Cabeçalho
             pw.TableRow(
               children: [
-                headerCell('Ano de serviço\n${card.serviceYear}'),
-                headerCell('Participou\nno\nministério', fontSize: 8.8),
-                headerCell('Estudos\nbíblicos', fontSize: 8.8),
-                headerCell('Pioneiro\nauxiliar', fontSize: 8.8),
+                hc('Ano de serviço\n$serviceYear'),
+                hc('Participou\nno ministério', fontSize: 7.0),
+                hc('Estudos\nbíblicos', fontSize: 7.0),
+                hc('Pioneiro\nauxiliar', fontSize: 7.0),
                 pw.Container(
                   alignment: pw.Alignment.center,
                   padding: const pw.EdgeInsets.symmetric(
-                    horizontal: 3,
-                    vertical: 4,
+                    horizontal: 2,
+                    vertical: 2.5,
                   ),
                   child: pw.Column(
                     mainAxisAlignment: pw.MainAxisAlignment.center,
@@ -626,164 +466,319 @@ class HourglassOfficialS21PdfService {
                       pw.Text(
                         'Horas',
                         style: pw.TextStyle(
-                          fontSize: 9.0,
+                          fontSize: 7.4,
                           fontWeight: pw.FontWeight.bold,
                         ),
                       ),
                       pw.Text(
-                        '(Se for pioneiro\nou missionário\nem campo)',
+                        '(Se for pioneiro ou\nmissionário em campo)',
                         textAlign: pw.TextAlign.center,
-                        style: const pw.TextStyle(fontSize: 6.9),
+                        style: const pw.TextStyle(fontSize: 5.5),
                       ),
                     ],
                   ),
                 ),
-                headerCell('Observações', fontSize: 9.2),
+                hc('Observações', fontSize: 7.5),
               ],
             ),
-
-            // 12 meses (Setembro .. Agosto)
-            for (final r in card.rows)
-              pw.TableRow(
-                children: [
-                  pw.Padding(
-                    padding: cellPad,
-                    child: pw.Text(
-                      r.monthLabel,
-                      style: const pw.TextStyle(fontSize: 9.2),
-                    ),
-                  ),
-                  pw.Container(
-                    alignment: pw.Alignment.center,
-                    padding: cellPad,
-                    child: _checkBox(r.brothersCount > 0, size: 8.8),
-                  ),
-                  pw.Container(
-                    alignment: pw.Alignment.center,
-                    padding: cellPad,
-                    child: pw.Text(
-                      r.hasActivity ? '${r.studiesCount}' : '',
-                      style: const pw.TextStyle(fontSize: 9.2),
-                    ),
-                  ),
-                  pw.Container(
-                    alignment: pw.Alignment.center,
-                    padding: cellPad,
-                    child: _checkBox(isAux && r.brothersCount > 0, size: 8.8),
-                  ),
-                  pw.Container(
-                    alignment: pw.Alignment.center,
-                    padding: cellPad,
-                    child: pw.Text(
-                      showHoursCol && r.effectiveHours > 0
-                          ? _fmtHours(r.hours, r.minutes)
-                          : '',
-                      style: const pw.TextStyle(fontSize: 9.2),
-                    ),
-                  ),
-                  pw.Padding(
-                    padding: cellPad,
-                    child: pw.Text(
-                      r.hasActivity
-                          ? [
-                              switch (card.kind) {
-                                S21ModalityKind.publishers =>
-                                  '${r.brothersCount} ${r.brothersCount == 1 ? 'publicador' : 'publicadores'}',
-                                S21ModalityKind.auxiliaryPioneers =>
-                                  '${r.brothersCount} ${r.brothersCount == 1 ? 'pioneiro aux.' : 'pioneiros aux.'}',
-                                S21ModalityKind.regularPioneers =>
-                                  '${r.brothersCount} ${r.brothersCount == 1 ? 'pioneiro reg.' : 'pioneiros reg.'}',
-                                S21ModalityKind.specialPioneers =>
-                                  '${r.brothersCount} ${r.brothersCount == 1 ? 'pioneiro esp.' : 'pioneiros esp.'}',
-                              },
-                              if (showHoursCol && r.brothersCount > 0)
-                                'méd ${r.avgHoursPerBrother.toStringAsFixed(1)}h/p',
-                            ].join(' · ')
-                          : '',
-                      style: const pw.TextStyle(fontSize: 8.2),
-                    ),
-                  ),
-                ],
-              ),
+            ...monthRows,
           ],
         ),
+        // Linha Total usando EXATAMENTE as mesmas larguras (Table -> alinhamento pixel-a-pixel!)
+        pw.Table(
+          columnWidths: colWidths,
+          border: const pw.TableBorder(
+            left: pw.BorderSide.none,
+            right: pw.BorderSide.none,
+            top: pw.BorderSide.none,
+            bottom: pw.BorderSide.none,
+            verticalInside: pw.BorderSide.none,
+          ),
+          children: [
+            pw.TableRow(
+              children: [
+                pw.SizedBox(),
+                pw.SizedBox(),
+                pw.SizedBox(),
+                pw.Container(
+                  alignment: pw.Alignment.centerRight,
+                  padding: const pw.EdgeInsets.only(right: 4, top: 3),
+                  child: pw.Text(
+                    'Total',
+                    style: pw.TextStyle(
+                      fontSize: 7.8,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                ),
+                pw.Container(
+                  alignment: pw.Alignment.center,
+                  padding: pad,
+                  decoration: const pw.BoxDecoration(
+                    border: pw.Border(left: b, right: b, bottom: b),
+                  ),
+                  child: pw.Text(
+                    totalHoursText,
+                    style: pw.TextStyle(
+                      fontSize: 7.6,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                ),
+                pw.Container(
+                  padding: pad,
+                  decoration: const pw.BoxDecoration(
+                    border: pw.Border(right: b, bottom: b),
+                  ),
+                  child: pw.Text(
+                    totalObsText,
+                    style: pw.TextStyle(
+                      fontSize: 7.0,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+  }
 
-        // Linha "Total" oficial alinhada sob as colunas Horas e Observações
+  static pw.Widget _buildSingleS21ModalityCard(S21ModalityCardData card) {
+    final isReg = card.kind == S21ModalityKind.regularPioneers;
+    final isSpec = card.kind == S21ModalityKind.specialPioneers;
+    final isAux = card.kind == S21ModalityKind.auxiliaryPioneers;
+    final showHoursCol = isAux || isReg || isSpec;
+    const pad = pw.EdgeInsets.symmetric(horizontal: 4, vertical: 2.8);
+
+    final monthRows = [
+      for (final r in card.rows)
+        pw.TableRow(
+          children: [
+            pw.Padding(
+              padding: pad,
+              child: pw.Text(
+                r.monthLabel,
+                style: const pw.TextStyle(fontSize: 7.5),
+              ),
+            ),
+            pw.Container(
+              alignment: pw.Alignment.center,
+              padding: pad,
+              child: _checkBox(r.brothersCount > 0),
+            ),
+            pw.Container(
+              alignment: pw.Alignment.center,
+              padding: pad,
+              child: pw.Text(
+                r.hasActivity ? '${r.studiesCount}' : '',
+                style: const pw.TextStyle(fontSize: 7.5),
+              ),
+            ),
+            pw.Container(
+              alignment: pw.Alignment.center,
+              padding: pad,
+              child: _checkBox(isAux && r.brothersCount > 0),
+            ),
+            pw.Container(
+              alignment: pw.Alignment.center,
+              padding: pad,
+              child: pw.Text(
+                showHoursCol && r.effectiveHours > 0
+                    ? _fmtHours(r.hours, r.minutes)
+                    : '',
+                style: const pw.TextStyle(fontSize: 7.5),
+              ),
+            ),
+            pw.Padding(
+              padding: pad,
+              child: pw.Text(
+                r.hasActivity
+                    ? [
+                        switch (card.kind) {
+                          S21ModalityKind.publishers =>
+                            '${r.brothersCount} ${r.brothersCount == 1 ? 'publicador' : 'publicadores'}',
+                          S21ModalityKind.auxiliaryPioneers =>
+                            '${r.brothersCount} ${r.brothersCount == 1 ? 'pioneiro aux.' : 'pioneiros aux.'}',
+                          S21ModalityKind.regularPioneers =>
+                            '${r.brothersCount} ${r.brothersCount == 1 ? 'pioneiro reg.' : 'pioneiros reg.'}',
+                          S21ModalityKind.specialPioneers =>
+                            '${r.brothersCount} ${r.brothersCount == 1 ? 'pioneiro esp.' : 'pioneiros esp.'}',
+                        },
+                        if (showHoursCol && r.brothersCount > 0)
+                          'méd ${r.avgHoursPerBrother.toStringAsFixed(1)}h/p',
+                      ].join(' · ')
+                    : '',
+                style: const pw.TextStyle(fontSize: 6.9),
+              ),
+            ),
+          ],
+        ),
+    ];
+
+    final totalHoursText = showHoursCol && card.totalMinutes > 0
+        ? _fmtHours(card.totalHours, card.totalMinutes)
+        : '';
+    final totalObsText =
+        'Méd ${card.avgBrothers.toStringAsFixed(1)} irmãos · ${card.totalStudies} est. (méd ${card.avgStudiesPerMonth.toStringAsFixed(1)}/mês)${showHoursCol ? ' · ${card.avgHoursPerPersonMonth.toStringAsFixed(1)}h/p' : ''}';
+
+    return pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+      children: [
+        pw.Center(
+          child: pw.Text(
+            'REGISTRO DE PUBLICADOR DE CONGREGAÇÃO',
+            style: pw.TextStyle(
+              fontSize: 10.6,
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColors.black,
+            ),
+          ),
+        ),
+        pw.SizedBox(height: 1.5),
+        pw.Center(
+          child: pw.Text(
+            'Congregação: ${card.congregationLabel} · Grupo: ${card.groupLabel}',
+            style: const pw.TextStyle(fontSize: 7.0, color: PdfColors.grey800),
+          ),
+        ),
+        pw.SizedBox(height: 5),
+        pw.Row(
+          children: [
+            pw.Text(
+              'Nome: ',
+              style: pw.TextStyle(
+                fontSize: 8.0,
+                fontWeight: pw.FontWeight.bold,
+              ),
+            ),
+            pw.Text(card.kind.title, style: const pw.TextStyle(fontSize: 8.0)),
+          ],
+        ),
+        pw.SizedBox(height: 2.5),
         pw.Row(
           children: [
             pw.Expanded(
-              flex: 495,
-              child: pw.Container(
-                alignment: pw.Alignment.centerRight,
-                padding: const pw.EdgeInsets.only(right: 6, top: 4, bottom: 4),
-                child: pw.Text(
-                  'Total',
-                  style: pw.TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
+              flex: 6,
+              child: pw.Text(
+                'Data de nascimento:',
+                style: pw.TextStyle(
+                  fontSize: 7.6,
+                  fontWeight: pw.FontWeight.bold,
                 ),
               ),
             ),
             pw.Expanded(
-              flex: 130,
-              child: pw.Container(
-                alignment: pw.Alignment.center,
-                padding: const pw.EdgeInsets.symmetric(vertical: 4.5),
-                decoration: const pw.BoxDecoration(
-                  border: pw.Border(
-                    left: borderSide,
-                    right: borderSide,
-                    bottom: borderSide,
+              flex: 2,
+              child: pw.Row(
+                children: [
+                  _checkBox(false, size: 7.2),
+                  pw.SizedBox(width: 3),
+                  pw.Text(
+                    'Masculino',
+                    style: const pw.TextStyle(fontSize: 7.4),
                   ),
-                ),
-                child: pw.Text(
-                  showHoursCol && card.totalMinutes > 0
-                      ? _fmtHours(card.totalHours, card.totalMinutes)
-                      : '',
-                  style: pw.TextStyle(
-                    fontSize: 9.2,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
-                ),
+                ],
               ),
             ),
             pw.Expanded(
-              flex: 300,
-              child: pw.Container(
-                padding: const pw.EdgeInsets.symmetric(
-                  horizontal: 5,
-                  vertical: 4.5,
-                ),
-                decoration: const pw.BoxDecoration(
-                  border: pw.Border(right: borderSide, bottom: borderSide),
-                ),
-                child: pw.Text(
-                  'Méd ${card.avgBrothers.toStringAsFixed(1)} irmãos · ${card.totalStudies} est${showHoursCol ? ' · ${card.avgHoursPerPersonMonth.toStringAsFixed(1)}h/p' : ''}',
-                  style: pw.TextStyle(
-                    fontSize: 8.1,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
-                ),
+              flex: 2,
+              child: pw.Row(
+                children: [
+                  _checkBox(false, size: 7.2),
+                  pw.SizedBox(width: 3),
+                  pw.Text('Feminino', style: const pw.TextStyle(fontSize: 7.4)),
+                ],
               ),
             ),
           ],
         ),
-
+        pw.SizedBox(height: 2.5),
+        pw.Row(
+          children: [
+            pw.Expanded(
+              flex: 6,
+              child: pw.Text(
+                'Data de batismo:',
+                style: pw.TextStyle(
+                  fontSize: 7.6,
+                  fontWeight: pw.FontWeight.bold,
+                ),
+              ),
+            ),
+            pw.Expanded(
+              flex: 2,
+              child: pw.Row(
+                children: [
+                  _checkBox(false, size: 7.2),
+                  pw.SizedBox(width: 3),
+                  pw.Text(
+                    'Outras ovelhas',
+                    style: const pw.TextStyle(fontSize: 7.4),
+                  ),
+                ],
+              ),
+            ),
+            pw.Expanded(
+              flex: 2,
+              child: pw.Row(
+                children: [
+                  _checkBox(false, size: 7.2),
+                  pw.SizedBox(width: 3),
+                  pw.Text('Ungido', style: const pw.TextStyle(fontSize: 7.4)),
+                ],
+              ),
+            ),
+          ],
+        ),
+        pw.SizedBox(height: 3.5),
+        pw.Row(
+          children: [
+            for (final item in [
+              ('Ancião', false),
+              ('Servo ministerial', false),
+              ('Pioneiro regular', isReg),
+              ('Pioneiro especial', isSpec),
+              ('Missionário em campo', false),
+            ])
+              pw.Expanded(
+                child: pw.Row(
+                  children: [
+                    _checkBox(item.$2, size: 7.0),
+                    pw.SizedBox(width: 2.5),
+                    pw.Expanded(
+                      child: pw.Text(
+                        item.$1,
+                        maxLines: 1,
+                        style: const pw.TextStyle(fontSize: 6.5),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        pw.SizedBox(height: 4),
+        _buildS21TableShell(
+          serviceYear: card.serviceYear,
+          monthRows: monthRows,
+          totalHoursText: totalHoursText,
+          totalObsText: totalObsText,
+        ),
         pw.Spacer(),
-
-        // Rodapé oficial S-21-T 11/23
         pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
           children: [
             pw.Text(
               'S-21-T  11/23',
-              style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.black),
+              style: const pw.TextStyle(fontSize: 6.8, color: PdfColors.black),
             ),
             pw.Text(
               '${card.congregationLabel} · ${card.groupLabel}',
               style: const pw.TextStyle(
-                fontSize: 7.5,
+                fontSize: 6.3,
                 color: PdfColors.grey700,
               ),
             ),
@@ -793,7 +788,7 @@ class HourglassOfficialS21PdfService {
     );
   }
 
-  static pw.Widget _buildIndividualS21Page({
+  static pw.Widget _buildIndividualS21Card({
     required HourglassPublisher pub,
     required int serviceYear,
     required String congregationLabel,
@@ -814,29 +809,14 @@ class HourglassOfficialS21PdfService {
     final isMissionary =
         pub.status.toLowerCase().contains('mission') ||
         pub.tags.any((t) => t.toLowerCase().contains('mission'));
-
-    const borderSide = pw.BorderSide(color: PdfColors.black, width: 0.8);
-    const cellPad = pw.EdgeInsets.symmetric(horizontal: 5, vertical: 4.5);
-
-    pw.Widget headerCell(String text, {double? fontSize}) => pw.Container(
-      alignment: pw.Alignment.center,
-      padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-      child: pw.Text(
-        text,
-        textAlign: pw.TextAlign.center,
-        style: pw.TextStyle(
-          fontSize: fontSize ?? 9.2,
-          fontWeight: pw.FontWeight.bold,
-          color: PdfColors.black,
-        ),
-      ),
-    );
+    const pad = pw.EdgeInsets.symmetric(horizontal: 4, vertical: 2.8);
 
     var totalMinutes = 0;
     var totalCreditMinutes = 0;
     var totalStudies = 0;
+    var reportedMonths = 0;
 
-    final dataRows = <pw.TableRow>[];
+    final monthRows = <pw.TableRow>[];
     for (var i = 0; i < monthKeys.length; i++) {
       final mk = monthKeys[i];
       final r = reportsByPubMonth[(pub.id, mk)];
@@ -866,6 +846,7 @@ class HourglassOfficialS21PdfService {
               studies > 0 ||
               r.reportedAt != null ||
               (r.remarks?.trim().isNotEmpty ?? false));
+      if (participated) reportedMonths++;
 
       totalMinutes += minutes;
       totalCreditMinutes += creditMin;
@@ -877,47 +858,48 @@ class HourglassOfficialS21PdfService {
           r.remarks!.trim(),
       ];
 
-      dataRows.add(
+      monthRows.add(
         pw.TableRow(
           children: [
             pw.Padding(
-              padding: cellPad,
+              padding: pad,
               child: pw.Text(
                 _monthNamesPt[i],
-                style: const pw.TextStyle(fontSize: 9.2),
+                style: const pw.TextStyle(fontSize: 7.5),
               ),
             ),
             pw.Container(
               alignment: pw.Alignment.center,
-              padding: cellPad,
-              child: _checkBox(participated, size: 8.8),
+              padding: pad,
+              child: _checkBox(participated),
             ),
             pw.Container(
               alignment: pw.Alignment.center,
-              padding: cellPad,
+              padding: pad,
               child: pw.Text(
                 studies > 0 ? '$studies' : '',
-                style: const pw.TextStyle(fontSize: 9.2),
+                style: const pw.TextStyle(fontSize: 7.5),
               ),
             ),
             pw.Container(
               alignment: pw.Alignment.center,
-              padding: cellPad,
-              child: _checkBox(isAuxMonth && r != null, size: 8.8),
+              padding: pad,
+              child: _checkBox(isAuxMonth && r != null),
             ),
             pw.Container(
               alignment: pw.Alignment.center,
-              padding: cellPad,
+              padding: pad,
               child: pw.Text(
                 isPioneerMonth && minutes > 0 ? _fmtHours(0, minutes) : '',
-                style: const pw.TextStyle(fontSize: 9.2),
+                style: const pw.TextStyle(fontSize: 7.5),
               ),
             ),
             pw.Padding(
-              padding: cellPad,
+              padding: pad,
               child: pw.Text(
                 obsParts.join(' · '),
-                style: const pw.TextStyle(fontSize: 8.0),
+                maxLines: 1,
+                style: const pw.TextStyle(fontSize: 6.7),
               ),
             ),
           ],
@@ -925,8 +907,14 @@ class HourglassOfficialS21PdfService {
       );
     }
 
-    final showTotalHours = totalMinutes > 0 || totalCreditMinutes > 0;
     final totalHoursText = totalMinutes > 0 ? _fmtHours(0, totalMinutes) : '';
+    final avgEst = reportedMonths > 0 ? totalStudies / reportedMonths : 0.0;
+    final totalObsText = [
+      if (totalStudies > 0)
+        '$totalStudies est. (méd ${avgEst.toStringAsFixed(1)}/mês)',
+      if (totalCreditMinutes > 0)
+        'Crédito: ${_fmtHours(0, totalCreditMinutes)}h',
+    ].join(' · ');
 
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.stretch,
@@ -935,33 +923,33 @@ class HourglassOfficialS21PdfService {
           child: pw.Text(
             'REGISTRO DE PUBLICADOR DE CONGREGAÇÃO',
             style: pw.TextStyle(
-              fontSize: 13.5,
+              fontSize: 10.6,
               fontWeight: pw.FontWeight.bold,
               color: PdfColors.black,
             ),
           ),
         ),
-        pw.SizedBox(height: 3),
+        pw.SizedBox(height: 1.5),
         pw.Center(
           child: pw.Text(
             'Congregação: $congregationLabel · Grupo: $groupLabel',
-            style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800),
+            style: const pw.TextStyle(fontSize: 7.0, color: PdfColors.grey800),
           ),
         ),
-        pw.SizedBox(height: 11),
+        pw.SizedBox(height: 5),
         pw.Row(
           children: [
             pw.Text(
               'Nome: ',
               style: pw.TextStyle(
-                fontSize: 9.8,
+                fontSize: 8.0,
                 fontWeight: pw.FontWeight.bold,
               ),
             ),
-            pw.Text(pub.fullName, style: const pw.TextStyle(fontSize: 9.8)),
+            pw.Text(pub.fullName, style: const pw.TextStyle(fontSize: 8.0)),
           ],
         ),
-        pw.SizedBox(height: 4),
+        pw.SizedBox(height: 2.5),
         pw.Row(
           children: [
             pw.Expanded(
@@ -969,7 +957,7 @@ class HourglassOfficialS21PdfService {
               child: pw.RichText(
                 text: pw.TextSpan(
                   style: const pw.TextStyle(
-                    fontSize: 9.5,
+                    fontSize: 7.6,
                     color: PdfColors.black,
                   ),
                   children: [
@@ -986,11 +974,11 @@ class HourglassOfficialS21PdfService {
               flex: 2,
               child: pw.Row(
                 children: [
-                  _checkBox(isMale),
-                  pw.SizedBox(width: 4),
+                  _checkBox(isMale, size: 7.2),
+                  pw.SizedBox(width: 3),
                   pw.Text(
                     'Masculino',
-                    style: const pw.TextStyle(fontSize: 9.2),
+                    style: const pw.TextStyle(fontSize: 7.4),
                   ),
                 ],
               ),
@@ -999,15 +987,15 @@ class HourglassOfficialS21PdfService {
               flex: 2,
               child: pw.Row(
                 children: [
-                  _checkBox(isFemale),
-                  pw.SizedBox(width: 4),
-                  pw.Text('Feminino', style: const pw.TextStyle(fontSize: 9.2)),
+                  _checkBox(isFemale, size: 7.2),
+                  pw.SizedBox(width: 3),
+                  pw.Text('Feminino', style: const pw.TextStyle(fontSize: 7.4)),
                 ],
               ),
             ),
           ],
         ),
-        pw.SizedBox(height: 4),
+        pw.SizedBox(height: 2.5),
         pw.Row(
           children: [
             pw.Expanded(
@@ -1015,7 +1003,7 @@ class HourglassOfficialS21PdfService {
               child: pw.RichText(
                 text: pw.TextSpan(
                   style: const pw.TextStyle(
-                    fontSize: 9.5,
+                    fontSize: 7.6,
                     color: PdfColors.black,
                   ),
                   children: [
@@ -1032,11 +1020,11 @@ class HourglassOfficialS21PdfService {
               flex: 2,
               child: pw.Row(
                 children: [
-                  _checkBox(!isAnointed),
-                  pw.SizedBox(width: 4),
+                  _checkBox(!isAnointed, size: 7.2),
+                  pw.SizedBox(width: 3),
                   pw.Text(
                     'Outras ovelhas',
-                    style: const pw.TextStyle(fontSize: 9.2),
+                    style: const pw.TextStyle(fontSize: 7.4),
                   ),
                 ],
               ),
@@ -1045,38 +1033,34 @@ class HourglassOfficialS21PdfService {
               flex: 2,
               child: pw.Row(
                 children: [
-                  _checkBox(isAnointed),
-                  pw.SizedBox(width: 4),
-                  pw.Text('Ungido', style: const pw.TextStyle(fontSize: 9.2)),
+                  _checkBox(isAnointed, size: 7.2),
+                  pw.SizedBox(width: 3),
+                  pw.Text('Ungido', style: const pw.TextStyle(fontSize: 7.4)),
                 ],
               ),
             ),
           ],
         ),
-        pw.SizedBox(height: 6),
+        pw.SizedBox(height: 3.5),
         pw.Row(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
             for (final item in [
               ('Ancião', pub.isElder),
               ('Servo ministerial', pub.isMs),
               ('Pioneiro regular', pub.isRegularPioneer),
               ('Pioneiro especial', pub.isSpecialPioneer),
-              ('Missionário em\ncampo', isMissionary),
+              ('Missionário em campo', isMissionary),
             ])
               pw.Expanded(
                 child: pw.Row(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
-                    pw.Padding(
-                      padding: const pw.EdgeInsets.only(top: 1),
-                      child: _checkBox(item.$2),
-                    ),
-                    pw.SizedBox(width: 4),
+                    _checkBox(item.$2, size: 7.0),
+                    pw.SizedBox(width: 2.5),
                     pw.Expanded(
                       child: pw.Text(
                         item.$1,
-                        style: const pw.TextStyle(fontSize: 8.8),
+                        maxLines: 1,
+                        style: const pw.TextStyle(fontSize: 6.5),
                       ),
                     ),
                   ],
@@ -1084,122 +1068,12 @@ class HourglassOfficialS21PdfService {
               ),
           ],
         ),
-        pw.SizedBox(height: 8),
-        pw.Table(
-          border: const pw.TableBorder(
-            top: borderSide,
-            bottom: borderSide,
-            left: borderSide,
-            right: borderSide,
-            horizontalInside: borderSide,
-            verticalInside: borderSide,
-          ),
-          columnWidths: const {
-            0: pw.FlexColumnWidth(1.55),
-            1: pw.FlexColumnWidth(1.30),
-            2: pw.FlexColumnWidth(1.05),
-            3: pw.FlexColumnWidth(1.05),
-            4: pw.FlexColumnWidth(1.30),
-            5: pw.FlexColumnWidth(3.00),
-          },
-          children: [
-            pw.TableRow(
-              children: [
-                headerCell('Ano de serviço\n$serviceYear'),
-                headerCell('Participou\nno\nministério', fontSize: 8.8),
-                headerCell('Estudos\nbíblicos', fontSize: 8.8),
-                headerCell('Pioneiro\nauxiliar', fontSize: 8.8),
-                pw.Container(
-                  alignment: pw.Alignment.center,
-                  padding: const pw.EdgeInsets.symmetric(
-                    horizontal: 3,
-                    vertical: 4,
-                  ),
-                  child: pw.Column(
-                    mainAxisAlignment: pw.MainAxisAlignment.center,
-                    children: [
-                      pw.Text(
-                        'Horas',
-                        style: pw.TextStyle(
-                          fontSize: 9.0,
-                          fontWeight: pw.FontWeight.bold,
-                        ),
-                      ),
-                      pw.Text(
-                        '(Se for pioneiro\nou missionário\nem campo)',
-                        textAlign: pw.TextAlign.center,
-                        style: const pw.TextStyle(fontSize: 6.9),
-                      ),
-                    ],
-                  ),
-                ),
-                headerCell('Observações', fontSize: 9.2),
-              ],
-            ),
-            ...dataRows,
-          ],
-        ),
-        pw.Row(
-          children: [
-            pw.Expanded(
-              flex: 495,
-              child: pw.Container(
-                alignment: pw.Alignment.centerRight,
-                padding: const pw.EdgeInsets.only(right: 6, top: 4, bottom: 4),
-                child: pw.Text(
-                  'Total',
-                  style: pw.TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
-                ),
-              ),
-            ),
-            pw.Expanded(
-              flex: 130,
-              child: pw.Container(
-                alignment: pw.Alignment.center,
-                padding: const pw.EdgeInsets.symmetric(vertical: 4.5),
-                decoration: const pw.BoxDecoration(
-                  border: pw.Border(
-                    left: borderSide,
-                    right: borderSide,
-                    bottom: borderSide,
-                  ),
-                ),
-                child: pw.Text(
-                  showTotalHours ? totalHoursText : '',
-                  style: pw.TextStyle(
-                    fontSize: 9.2,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
-                ),
-              ),
-            ),
-            pw.Expanded(
-              flex: 300,
-              child: pw.Container(
-                padding: const pw.EdgeInsets.symmetric(
-                  horizontal: 5,
-                  vertical: 4.5,
-                ),
-                decoration: const pw.BoxDecoration(
-                  border: pw.Border(right: borderSide, bottom: borderSide),
-                ),
-                child: pw.Text(
-                  [
-                    if (totalStudies > 0) '$totalStudies est.',
-                    if (totalCreditMinutes > 0)
-                      'Crédito: ${_fmtHours(0, totalCreditMinutes)}h',
-                  ].join(' · '),
-                  style: pw.TextStyle(
-                    fontSize: 8.1,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
-                ),
-              ),
-            ),
-          ],
+        pw.SizedBox(height: 4),
+        _buildS21TableShell(
+          serviceYear: serviceYear,
+          monthRows: monthRows,
+          totalHoursText: totalHoursText,
+          totalObsText: totalObsText,
         ),
         pw.Spacer(),
         pw.Row(
@@ -1207,12 +1081,12 @@ class HourglassOfficialS21PdfService {
           children: [
             pw.Text(
               'S-21-T  11/23',
-              style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.black),
+              style: const pw.TextStyle(fontSize: 6.8, color: PdfColors.black),
             ),
             pw.Text(
               '$congregationLabel · $groupLabel',
               style: const pw.TextStyle(
-                fontSize: 7.5,
+                fontSize: 6.3,
                 color: PdfColors.grey700,
               ),
             ),
