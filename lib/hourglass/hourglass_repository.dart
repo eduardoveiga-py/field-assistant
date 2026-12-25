@@ -254,6 +254,17 @@ class HourglassRepository {
         addrMap['territoryAddresses'],
         HourglassTerritoryAddress.fromJson,
       ),
+      backdropPolygons: _decodeTypedList(
+        territoriesMap['fa_backdrop_polygons'],
+        HourglassBackdropPolygon.fromJson,
+      ),
+      backdropSettings: HourglassBackdropSettings.fromJson(
+        territoriesMap['fa_backdrop_settings'] is Map
+            ? Map<String, dynamic>.from(
+                territoriesMap['fa_backdrop_settings'] as Map,
+              )
+            : null,
+      ),
       publications: publicationsState,
       scVisits: _decodeTypedList(
         scVisitsMap['scVisits'],
@@ -364,6 +375,11 @@ class HourglassRepository {
           'territoryRecords': workspace.territoryRecords
               .map((r) => r.toJson())
               .toList(),
+          if (workspace.backdropPolygons.isNotEmpty)
+            'fa_backdrop_polygons': workspace.backdropPolygons
+                .map((b) => b.toJson())
+                .toList(),
+          'fa_backdrop_settings': workspace.backdropSettings.toJson(),
         },
       );
       await _upsertSlice(
@@ -2446,6 +2462,32 @@ class HourglassRepository {
     );
   }
 
+  /// Salva os polígonos de fundo (bairros/zonas) sem criar cartões extras no S-13.
+  Future<void> saveBackdropPolygons(
+    List<HourglassBackdropPolygon> polygons, {
+    HourglassBackdropSettings? settings,
+  }) async {
+    final ws = await loadWorkspace();
+    await _saveTerritoriesSlice(
+      ws.copyWith(
+        backdropPolygons: polygons,
+        backdropSettings: settings ?? ws.backdropSettings,
+      ),
+    );
+  }
+
+  /// Atualiza as configurações globais da camada de fundo (ligar/desligar, rótulos, opacidade).
+  Future<void> saveBackdropSettings(HourglassBackdropSettings settings) async {
+    final ws = await loadWorkspace();
+    await _saveTerritoriesSlice(ws.copyWith(backdropSettings: settings));
+  }
+
+  /// Remove todos os polígonos de fundo cadastrados.
+  Future<void> clearBackdropPolygons() async {
+    final ws = await loadWorkspace();
+    await _saveTerritoriesSlice(ws.copyWith(backdropPolygons: const []));
+  }
+
   Future<void> _saveTerritoriesSlice(HourglassWorkspace ws) => _upsertSlice(
     id: sliceTerritoriesId,
     category: categoryTerritories,
@@ -2453,6 +2495,11 @@ class HourglassRepository {
     payload: {
       'territories': ws.territories.map((t) => t.toJson()).toList(),
       'territoryRecords': ws.territoryRecords.map((r) => r.toJson()).toList(),
+      if (ws.backdropPolygons.isNotEmpty)
+        'fa_backdrop_polygons': ws.backdropPolygons
+            .map((b) => b.toJson())
+            .toList(),
+      'fa_backdrop_settings': ws.backdropSettings.toJson(),
     },
   );
 

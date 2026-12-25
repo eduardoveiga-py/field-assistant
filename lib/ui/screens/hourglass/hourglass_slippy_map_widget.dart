@@ -41,6 +41,9 @@ class HourglassSlippyTerritoryLayer {
 /// desenho interativo de polígonos GeoJSON, marcações e pinos de endereço.
 class HourglassSlippyMapWidget extends StatefulWidget {
   final List<HourglassSlippyTerritoryLayer> layers;
+  final List<HourglassBackdropPolygon> backdropPolygons;
+  final bool showBackdropLabels;
+  final double backdropFillOpacity;
   final HourglassMapInteractionMode mode;
   final List<GeoPointLatLng>? draftPolygonRing;
   final int? selectedVertexIndex;
@@ -64,6 +67,9 @@ class HourglassSlippyMapWidget extends StatefulWidget {
   const HourglassSlippyMapWidget({
     super.key,
     required this.layers,
+    this.backdropPolygons = const [],
+    this.showBackdropLabels = true,
+    this.backdropFillOpacity = 0.16,
     this.mode = HourglassMapInteractionMode.browse,
     this.draftPolygonRing,
     this.selectedVertexIndex,
@@ -582,10 +588,12 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                       child: IgnorePointer(
                         child: CustomPaint(
                           key: ValueKey(
-                            'hg_poly_${widget.layers.length}_${widget.layers.fold<int>(0, (s, l) => s + l.polygons.fold<int>(0, (ps, r) => ps + r.length))}_${draftPts.length}_${widget.editingTerritoryId ?? -1}_${widget.editingPolygonIndex ?? -1}',
+                            'hg_poly_${widget.layers.length}_${widget.layers.fold<int>(0, (s, l) => s + l.polygons.fold<int>(0, (ps, r) => ps + r.length))}_${widget.backdropPolygons.length}_${widget.backdropFillOpacity.toStringAsFixed(2)}_${draftPts.length}_${widget.editingTerritoryId ?? -1}_${widget.editingPolygonIndex ?? -1}',
                           ),
                           painter: _SlippyPolygonPainter(
                             layers: widget.layers,
+                            backdropPolygons: widget.backdropPolygons,
+                            backdropFillOpacity: widget.backdropFillOpacity,
                             draftRing: draftPts,
                             editingTerritoryId: widget.editingTerritoryId,
                             editingPolygonIndex: widget.editingPolygonIndex,
@@ -602,6 +610,58 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                         ),
                       ),
                     ),
+
+                    // 2B. Nomes sutis dos bairros (camada de fundo, abaixo dos cartões)
+                    if (widget.showBackdropLabels &&
+                        widget.backdropPolygons.isNotEmpty)
+                      for (final bg in widget.backdropPolygons)
+                        () {
+                          final c = bg.centroid;
+                          if (c == null) return const SizedBox.shrink();
+                          final sp = toScreen(c);
+                          if (sp.dx < -60 ||
+                              sp.dy < -30 ||
+                              sp.dx > vw + 60 ||
+                              sp.dy > vh + 30) {
+                            return const SizedBox.shrink();
+                          }
+                          final col = Color(bg.colorValue);
+                          return Positioned(
+                            left: sp.dx - 55,
+                            top: sp.dy - 9,
+                            child: IgnorePointer(
+                              child: SizedBox(
+                                width: 110,
+                                child: Text(
+                                  bg.name.toUpperCase(),
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    letterSpacing: 0.7,
+                                    fontWeight: FontWeight.w800,
+                                    color: isDark
+                                        ? Colors.white.withValues(alpha: 0.78)
+                                        : col.withValues(alpha: 0.92),
+                                    shadows: [
+                                      Shadow(
+                                        color: isDark
+                                            ? Colors.black.withValues(
+                                                alpha: 0.85,
+                                              )
+                                            : Colors.white.withValues(
+                                                alpha: 0.95,
+                                              ),
+                                        blurRadius: 3,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }(),
 
                     // 3. Rótulos no centro de cada território no Mapa Geral (ou polígono multi)
                     if (widget.layers.length > 1)
@@ -1272,6 +1332,8 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
 
 class _SlippyPolygonPainter extends CustomPainter {
   final List<HourglassSlippyTerritoryLayer> layers;
+  final List<HourglassBackdropPolygon> backdropPolygons;
+  final double backdropFillOpacity;
   final List<GeoPointLatLng> draftRing;
   final int? editingTerritoryId;
   final int? editingPolygonIndex;
@@ -1280,6 +1342,8 @@ class _SlippyPolygonPainter extends CustomPainter {
 
   _SlippyPolygonPainter({
     required this.layers,
+    this.backdropPolygons = const [],
+    this.backdropFillOpacity = 0.16,
     required this.draftRing,
     this.editingTerritoryId,
     this.editingPolygonIndex,
@@ -1289,6 +1353,35 @@ class _SlippyPolygonPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // 0. Camada de fundo (bairros/zonas) desenhada primeiro, atrás de TODOS os cartões.
+    for (final bg in backdropPolygons) {
+      if (!bg.visible || bg.rings.isEmpty) continue;
+      final base = Color(bg.colorValue);
+      final bgFill = Paint()
+        ..color = base.withValues(alpha: backdropFillOpacity.clamp(0.05, 0.55))
+        ..style = PaintingStyle.fill;
+      final bgStroke = Paint()
+        ..color = base.withValues(
+          alpha: (backdropFillOpacity + 0.38).clamp(0.28, 0.80),
+        )
+        ..strokeWidth = 1.5
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+      for (final ring in bg.rings) {
+        if (ring.length < 3) continue;
+        final path = Path();
+        final first = project(ring.first);
+        path.moveTo(first.dx, first.dy);
+        for (var i = 1; i < ring.length; i++) {
+          final p = project(ring[i]);
+          path.lineTo(p.dx, p.dy);
+        }
+        path.close();
+        canvas.drawPath(path, bgFill);
+        canvas.drawPath(path, bgStroke);
+      }
+    }
+
     for (final l in layers) {
       final fillPaint = Paint()
         ..color = l.fillColor

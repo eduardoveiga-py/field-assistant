@@ -628,6 +628,54 @@ class HourglassPosterPdfService {
                       child: pw.CustomPaint(
                         size: PdfPoint(mapW, mapH),
                         painter: (canvas, size) {
+                          // 2A. Camada de fundo (bairros/zonas) desenhada primeiro, atrás de todos os cartões
+                          final bgOpacity = ws.backdropSettings.fillOpacity
+                              .clamp(0.05, 0.50);
+                          for (final bg in ws.effectiveBackdropPolygons) {
+                            final bgColor = PdfColor.fromInt(bg.colorValue);
+                            for (final ring in bg.rings) {
+                              if (ring.length < 3) continue;
+                              final first = project(
+                                ring.first.latitude,
+                                ring.first.longitude,
+                              );
+                              canvas.saveContext();
+                              canvas.setGraphicState(
+                                PdfGraphicState(fillOpacity: bgOpacity),
+                              );
+                              canvas.moveTo(first.x, mapH - first.y);
+                              for (var p = 1; p < ring.length; p++) {
+                                final pt = project(
+                                  ring[p].latitude,
+                                  ring[p].longitude,
+                                );
+                                canvas.lineTo(pt.x, mapH - pt.y);
+                              }
+                              canvas.closePath();
+                              canvas.setFillColor(bgColor);
+                              canvas.fillPath();
+                              canvas.restoreContext();
+
+                              canvas.saveContext();
+                              canvas.setGraphicState(
+                                const PdfGraphicState(strokeOpacity: 0.65),
+                              );
+                              canvas.moveTo(first.x, mapH - first.y);
+                              for (var p = 1; p < ring.length; p++) {
+                                final pt = project(
+                                  ring[p].latitude,
+                                  ring[p].longitude,
+                                );
+                                canvas.lineTo(pt.x, mapH - pt.y);
+                              }
+                              canvas.closePath();
+                              canvas.setStrokeColor(bgColor);
+                              canvas.setLineWidth(1.2);
+                              canvas.strokePath();
+                              canvas.restoreContext();
+                            }
+                          }
+
                           for (var i = 0; i < territories.length; i++) {
                             final t = territories[i];
                             final color = resolveColor(t, i);
@@ -678,6 +726,52 @@ class HourglassPosterPdfService {
                         },
                       ),
                     ),
+
+                    // 2B. Rótulos sutis dos bairros (camada de fundo)
+                    if (ws.backdropSettings.showLabels &&
+                        ws.effectiveBackdropPolygons.isNotEmpty)
+                      for (final bg in ws.effectiveBackdropPolygons)
+                        () {
+                          final c = bg.centroid;
+                          if (c == null) return pw.SizedBox();
+                          final p = project(c.latitude, c.longitude);
+                          if (p.x < 10 ||
+                              p.y < 10 ||
+                              p.x > mapW - 10 ||
+                              p.y > mapH - 10) {
+                            return pw.SizedBox();
+                          }
+                          final bgColor = PdfColor.fromInt(bg.colorValue);
+                          return pw.Positioned(
+                            left: (p.x - 52).clamp(2.0, mapW - 106),
+                            top: (p.y - 7).clamp(2.0, mapH - 16),
+                            child: pw.SizedBox(
+                              width: 104,
+                              child: pw.Center(
+                                child: pw.Container(
+                                  padding: const pw.EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 1.2,
+                                  ),
+                                  decoration: pw.BoxDecoration(
+                                    color: PdfColor.fromInt(0xCCFFFFFF),
+                                    borderRadius: pw.BorderRadius.circular(4),
+                                  ),
+                                  child: pw.Text(
+                                    bg.name.toUpperCase(),
+                                    textAlign: pw.TextAlign.center,
+                                    maxLines: 1,
+                                    style: pw.TextStyle(
+                                      fontSize: mapW > 1800 ? 8.0 : 6.5,
+                                      fontWeight: pw.FontWeight.bold,
+                                      color: bgColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }(),
 
                     // 3. Rótulos vetoriais de cada cartão no centroide
                     if (includeTerritoryLabels)

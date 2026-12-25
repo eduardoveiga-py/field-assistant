@@ -7,6 +7,7 @@ import '../../../hourglass/hourglass_models.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
 import '../../providers.dart';
 import 'hourglass_geojson_map_dialog.dart';
+import 'hourglass_backdrop_manager_dialog.dart';
 import 'hourglass_poster_export_dialog.dart';
 import 'hourglass_s13_management_dialogs.dart';
 import 'hourglass_slippy_map_widget.dart';
@@ -1202,6 +1203,9 @@ class _HourglassOverviewFullscreenScreenState
           Positioned.fill(
             child: HourglassSlippyMapWidget(
               layers: layers,
+              backdropPolygons: ws.effectiveBackdropPolygons,
+              showBackdropLabels: ws.backdropSettings.showLabels,
+              backdropFillOpacity: ws.backdropSettings.fillOpacity,
               initialLayerStyle: _layerStyle,
               mode: _mode,
               draftPolygonRing: _mode == HourglassMapInteractionMode.drawPolygon
@@ -1334,6 +1338,16 @@ class _HourglassOverviewFullscreenScreenState
                       icon: const Icon(Icons.insights_rounded, size: 17),
                       label: const Text('Cobertura'),
                       onPressed: () => _showCoverageSheet(ws, filtered),
+                    ),
+                    FilledButton.tonalIcon(
+                      key: const Key('btn_fullscreen_bairros'),
+                      icon: const Icon(Icons.layers_outlined, size: 17),
+                      label: Text(
+                        ws.backdropPolygons.isEmpty
+                            ? 'Bairros'
+                            : 'Bairros (${ws.effectiveBackdropPolygons.length})',
+                      ),
+                      onPressed: () => showBackdropManagerDialog(context),
                     ),
                     FilledButton.tonalIcon(
                       key: const Key('btn_fullscreen_poster_pdf'),

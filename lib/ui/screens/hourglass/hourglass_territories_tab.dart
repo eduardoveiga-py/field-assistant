@@ -19,6 +19,7 @@ import '../../../ticuna/ticuna_unicode_helper.dart';
 import '../../../ticuna/widgets/ticuna_diacritics_bar.dart';
 import '../../providers.dart';
 import '../../widgets/collapsible_filter_header.dart';
+import 'hourglass_backdrop_manager_dialog.dart';
 import 'hourglass_geojson_map_dialog.dart';
 import 'hourglass_overview_fullscreen_screen.dart';
 import 'hourglass_poster_export_dialog.dart';
@@ -3816,6 +3817,9 @@ class _HourglassTerritoriesTabState
         else
           HourglassSlippyMapWidget(
             layers: layers,
+            backdropPolygons: ws.effectiveBackdropPolygons,
+            showBackdropLabels: ws.backdropSettings.showLabels,
+            backdropFillOpacity: ws.backdropSettings.fillOpacity,
             initialLayerStyle: _overviewMapStyle,
             selectedDistanceMeters: _mapDistanceMeters,
             fitRevision: _overviewFitRevision,
@@ -3841,6 +3845,17 @@ class _HourglassTerritoriesTabState
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              FilledButton.tonalIcon(
+                key: const Key('btn_overview_bairros'),
+                icon: const Icon(Icons.layers_outlined, size: 16),
+                label: Text(
+                  ws.backdropPolygons.isEmpty
+                      ? 'Bairros'
+                      : 'Bairros (${ws.effectiveBackdropPolygons.length})',
+                ),
+                onPressed: () => showBackdropManagerDialog(context),
+              ),
+              const SizedBox(width: 6),
               FilledButton.tonalIcon(
                 key: const Key('btn_overview_poster_pdf'),
                 icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),

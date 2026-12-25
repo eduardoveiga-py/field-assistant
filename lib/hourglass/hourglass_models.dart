@@ -3758,6 +3758,147 @@ class HourglassFieldAlert {
   });
 }
 
+/// Configurações globais de exibição da camada de fundo (bairros, zonas, referências).
+class HourglassBackdropSettings {
+  final bool enabled;
+  final bool showLabels;
+  final double fillOpacity;
+
+  const HourglassBackdropSettings({
+    this.enabled = true,
+    this.showLabels = true,
+    this.fillOpacity = 0.16,
+  });
+
+  factory HourglassBackdropSettings.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const HourglassBackdropSettings();
+    final opacity = (json['fillOpacity'] as num?)?.toDouble() ?? 0.16;
+    return HourglassBackdropSettings(
+      enabled: json['enabled'] != false,
+      showLabels: json['showLabels'] != false,
+      fillOpacity: opacity.clamp(0.05, 0.55),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'enabled': enabled,
+    'showLabels': showLabels,
+    'fillOpacity': fillOpacity,
+  };
+
+  HourglassBackdropSettings copyWith({
+    bool? enabled,
+    bool? showLabels,
+    double? fillOpacity,
+  }) => HourglassBackdropSettings(
+    enabled: enabled ?? this.enabled,
+    showLabels: showLabels ?? this.showLabels,
+    fillOpacity: (fillOpacity ?? this.fillOpacity).clamp(0.05, 0.55),
+  );
+}
+
+/// Polígono de fundo (ex.: bairro importado de `.kmz`/`.kml`/`.geojson`) exibido
+/// abaixo de todos os cartões de território sem criar cartões extras no S-13.
+class HourglassBackdropPolygon {
+  final String id;
+  final String name;
+  final String colorHex;
+  final List<List<GeoPointLatLng>> rings;
+  final bool visible;
+
+  const HourglassBackdropPolygon({
+    required this.id,
+    required this.name,
+    this.colorHex = '#64748B',
+    this.rings = const [],
+    this.visible = true,
+  });
+
+  int get colorValue {
+    final clean = colorHex.trim().replaceFirst('#', '');
+    if (clean.length == 6) {
+      final parsed = int.tryParse('FF$clean', radix: 16);
+      if (parsed != null) return parsed;
+    } else if (clean.length == 8) {
+      final parsed = int.tryParse(clean, radix: 16);
+      if (parsed != null) return parsed;
+    }
+    return 0xFF64748B;
+  }
+
+  GeoPointLatLng? get centroid {
+    var sumLat = 0.0;
+    var sumLon = 0.0;
+    var count = 0;
+    for (final ring in rings) {
+      for (final p in ring) {
+        if (!p.latitude.isFinite || !p.longitude.isFinite) continue;
+        sumLat += p.latitude;
+        sumLon += p.longitude;
+        count++;
+      }
+    }
+    if (count == 0) return null;
+    return GeoPointLatLng(sumLat / count, sumLon / count);
+  }
+
+  factory HourglassBackdropPolygon.fromJson(Map<String, dynamic> json) {
+    final rings = <List<GeoPointLatLng>>[];
+    final rawRings = json['rings'];
+    if (rawRings is List) {
+      for (final rawRing in rawRings) {
+        if (rawRing is! List) continue;
+        final pts = <GeoPointLatLng>[];
+        for (final pt in rawRing) {
+          if (pt is List && pt.length >= 2 && pt[0] is num && pt[1] is num) {
+            pts.add(
+              GeoPointLatLng(
+                (pt[1] as num).toDouble(),
+                (pt[0] as num).toDouble(),
+              ),
+            );
+          }
+        }
+        if (pts.length >= 3) rings.add(pts);
+      }
+    }
+    return HourglassBackdropPolygon(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? 'Bairro',
+      colorHex: json['colorHex']?.toString() ?? '#64748B',
+      rings: rings,
+      visible: json['visible'] != false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'colorHex': colorHex,
+    'visible': visible,
+    'rings': [
+      for (final ring in rings)
+        [
+          for (final p in ring) [p.longitude, p.latitude],
+        ],
+    ],
+  };
+
+  HourglassBackdropPolygon copyWith({
+    String? id,
+    String? name,
+    String? colorHex,
+    List<List<GeoPointLatLng>>? rings,
+    bool? visible,
+  }) => HourglassBackdropPolygon(
+    id: id ?? this.id,
+    name: name ?? this.name,
+    colorHex: colorHex ?? this.colorHex,
+    rings: rings ?? this.rings,
+    visible: visible ?? this.visible,
+  );
+}
+
 class HourglassWorkspace {
   final HourglassCongregation congregation;
   final List<HourglassPublisher> publishers;
@@ -3773,6 +3914,8 @@ class HourglassWorkspace {
   final List<HourglassTerritory> territories;
   final List<HourglassTerritoryRecord> territoryRecords;
   final List<HourglassTerritoryAddress> territoryAddresses;
+  final List<HourglassBackdropPolygon> backdropPolygons;
+  final HourglassBackdropSettings backdropSettings;
   final HourglassPublicationsState publications;
   final List<HourglassScVisitSchedule> scVisits;
   final HourglassRulesConfig rules;
@@ -3797,6 +3940,8 @@ class HourglassWorkspace {
     this.territories = const [],
     this.territoryRecords = const [],
     this.territoryAddresses = const [],
+    this.backdropPolygons = const [],
+    this.backdropSettings = const HourglassBackdropSettings(),
     this.publications = const HourglassPublicationsState(),
     this.scVisits = const [],
     this.rules = const HourglassRulesConfig(),
@@ -3806,6 +3951,12 @@ class HourglassWorkspace {
     this.lastImportedAt,
     this.lastExportedAt,
   });
+
+  /// Polígonos de fundo efetivamente visíveis no mapa e nos PDFs.
+  List<HourglassBackdropPolygon> get effectiveBackdropPolygons =>
+      backdropSettings.enabled
+      ? backdropPolygons.where((b) => b.visible && b.rings.isNotEmpty).toList()
+      : const [];
 
   bool get isEmpty =>
       publishers.isEmpty &&
@@ -6632,6 +6783,8 @@ class HourglassWorkspace {
     List<HourglassTerritory>? territories,
     List<HourglassTerritoryRecord>? territoryRecords,
     List<HourglassTerritoryAddress>? territoryAddresses,
+    List<HourglassBackdropPolygon>? backdropPolygons,
+    HourglassBackdropSettings? backdropSettings,
     HourglassPublicationsState? publications,
     List<HourglassScVisitSchedule>? scVisits,
     HourglassRulesConfig? rules,
@@ -6656,6 +6809,8 @@ class HourglassWorkspace {
       territories: territories ?? this.territories,
       territoryRecords: territoryRecords ?? this.territoryRecords,
       territoryAddresses: territoryAddresses ?? this.territoryAddresses,
+      backdropPolygons: backdropPolygons ?? this.backdropPolygons,
+      backdropSettings: backdropSettings ?? this.backdropSettings,
       publications: publications ?? this.publications,
       scVisits: scVisits ?? this.scVisits,
       rules: rules ?? this.rules,

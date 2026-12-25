@@ -988,6 +988,12 @@ class HourglassPortService {
         incoming.territoryAddresses,
         (e) => e.id,
       ),
+      backdropPolygons: incoming.backdropPolygons.isNotEmpty
+          ? incoming.backdropPolygons
+          : current.backdropPolygons,
+      backdropSettings: incoming.backdropPolygons.isNotEmpty
+          ? incoming.backdropSettings
+          : current.backdropSettings,
       publications: incoming.publications.isNotEmpty
           ? (incoming.publications.thumbnailsBase64.isEmpty &&
                     current.publications.thumbnailsBase64.isNotEmpty

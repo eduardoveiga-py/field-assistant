@@ -439,6 +439,8 @@ class HourglassMapPdfService {
                 currentTerritory: territory,
                 regionPeers: regionPeers,
                 allAddressesByTid: allAddressesByTid,
+                backdropPolygons: ws.effectiveBackdropPolygons,
+                backdropFillOpacity: ws.backdropSettings.fillOpacity,
               )
             else
               pw.Container(
@@ -732,6 +734,8 @@ class HourglassMapPdfService {
     required HourglassTerritory currentTerritory,
     required List<HourglassTerritory> regionPeers,
     required Map<int, List<HourglassTerritoryAddress>> allAddressesByTid,
+    List<HourglassBackdropPolygon> backdropPolygons = const [],
+    double backdropFillOpacity = 0.16,
   }) {
     final scaleInfo = HourglassMapProjection.chooseScaleBar(
       latitude: bounds.center.latitude,
@@ -856,6 +860,53 @@ class HourglassMapPdfService {
                     for (var y = 45.0; y < size.y; y += 45.0) {
                       canvas.drawLine(0, y, size.x, y);
                       canvas.strokePath();
+                    }
+                  }
+
+                  // 1B. Camada de fundo (bairros/zonas) abaixo da divisa do cartão
+                  for (final bg in backdropPolygons) {
+                    final bgColor = PdfColor.fromInt(bg.colorValue);
+                    final bgOpacity = backdropFillOpacity.clamp(0.05, 0.50);
+                    for (final ring in bg.rings) {
+                      if (ring.length < 3) continue;
+                      canvas.saveContext();
+                      canvas.setGraphicState(
+                        PdfGraphicState(fillOpacity: bgOpacity),
+                      );
+                      canvas.setFillColor(bgColor);
+                      final first = projectScreen(
+                        ring.first.latitude,
+                        ring.first.longitude,
+                      );
+                      canvas.moveTo(first.x, size.y - first.y);
+                      for (var i = 1; i < ring.length; i++) {
+                        final p = projectScreen(
+                          ring[i].latitude,
+                          ring[i].longitude,
+                        );
+                        canvas.lineTo(p.x, size.y - p.y);
+                      }
+                      canvas.closePath();
+                      canvas.fillPath();
+                      canvas.restoreContext();
+
+                      canvas.saveContext();
+                      canvas.setGraphicState(
+                        const PdfGraphicState(strokeOpacity: 0.65),
+                      );
+                      canvas.setStrokeColor(bgColor);
+                      canvas.setLineWidth(1.2);
+                      canvas.moveTo(first.x, size.y - first.y);
+                      for (var i = 1; i < ring.length; i++) {
+                        final p = projectScreen(
+                          ring[i].latitude,
+                          ring[i].longitude,
+                        );
+                        canvas.lineTo(p.x, size.y - p.y);
+                      }
+                      canvas.closePath();
+                      canvas.strokePath();
+                      canvas.restoreContext();
                     }
                   }
 

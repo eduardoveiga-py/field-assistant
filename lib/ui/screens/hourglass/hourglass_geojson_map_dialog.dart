@@ -1870,6 +1870,7 @@ class _HourglassGeoJsonMapDialogState
                         Expanded(
                           flex: 6,
                           child: _buildMapPane(
+                            ws,
                             territory,
                             polygons,
                             annotations,
@@ -1903,6 +1904,7 @@ class _HourglassGeoJsonMapDialogState
                             children: [
                               Positioned.fill(
                                 child: _buildMapPane(
+                                  ws,
                                   territory,
                                   polygons,
                                   annotations,
@@ -2090,6 +2092,7 @@ class _HourglassGeoJsonMapDialogState
   }
 
   Widget _buildMapPane(
+    HourglassWorkspace ws,
     HourglassTerritory territory,
     List<List<GeoPointLatLng>> polygons,
     List<HourglassMapAnnotation> annotations,
@@ -2105,6 +2108,9 @@ class _HourglassGeoJsonMapDialogState
           isSelected: true,
         ),
       ],
+      backdropPolygons: ws.effectiveBackdropPolygons,
+      showBackdropLabels: ws.backdropSettings.showLabels,
+      backdropFillOpacity: ws.backdropSettings.fillOpacity,
       mode: _mode,
       draftPolygonRing: _mode == HourglassMapInteractionMode.drawPolygon
           ? _activeRing
