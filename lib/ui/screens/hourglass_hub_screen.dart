@@ -16,6 +16,7 @@ import '../../hourglass/hourglass_s88_pdf_service.dart';
 import '../../reports/binary_file_saver.dart';
 import '../providers.dart';
 import '../widgets/adaptive_app_bar_title.dart';
+import 'hourglass/congregation_accounts_tab.dart';
 import 'hourglass/hourglass_attendance_tab.dart';
 import 'hourglass/hourglass_dashboard_tab.dart';
 import 'hourglass/hourglass_export_dialog.dart';
@@ -44,7 +45,7 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 8, vsync: this);
+    _tabController = TabController(length: 9, vsync: this);
   }
 
   @override
@@ -622,7 +623,7 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
     final ws = wsAsync.value ?? const HourglassWorkspace();
     final congLabel = ws.congregation.name.trim().isNotEmpty
         ? '${ws.congregation.name} (${ws.congregation.number})'
-        : 'Hourglass · Gestão Congregacional';
+        : 'Pastas de Serviço · Gestão Congregacional';
 
     return Scaffold(
       appBar: AppBar(
@@ -757,16 +758,20 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
             Tab(icon: Icon(Icons.event_note_outlined), text: 'Visita SC'),
             Tab(icon: Icon(Icons.map_outlined), text: 'Territórios & S-13'),
             Tab(icon: Icon(Icons.menu_book_outlined), text: 'Publicações'),
+            Tab(
+              icon: Icon(Icons.account_balance_outlined),
+              text: 'Contas (S-27b)',
+            ),
             Tab(icon: Icon(Icons.swap_horiz), text: 'Ponte JSON'),
           ],
         ),
       ),
-      body: ws.isEmpty
-          ? _buildWelcomeEmptyState(isDark)
-          : TabBarView(
-              controller: _tabController,
-              children: [
-                HourglassDashboardTab(
+      body: TabBarView(
+        controller: _tabController,
+        children: [
+          ws.isEmpty
+              ? _buildWelcomeEmptyState(isDark)
+              : HourglassDashboardTab(
                   workspace: ws,
                   onJumpToAttendance: () => _tabController.animateTo(1),
                   onJumpToReports: () => _tabController.animateTo(2),
@@ -785,18 +790,31 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                             endDate: endDate,
                           ),
                 ),
-                HourglassAttendanceTab(workspace: ws),
-                HourglassReportsTab(workspace: ws),
-                HourglassPublishersTab(workspace: ws),
-                HourglassScVisitTab(workspace: ws),
-                HourglassTerritoriesTab(
+          ws.isEmpty
+              ? _buildWelcomeEmptyState(isDark)
+              : HourglassAttendanceTab(workspace: ws),
+          ws.isEmpty
+              ? _buildWelcomeEmptyState(isDark)
+              : HourglassReportsTab(workspace: ws),
+          ws.isEmpty
+              ? _buildWelcomeEmptyState(isDark)
+              : HourglassPublishersTab(workspace: ws),
+          ws.isEmpty
+              ? _buildWelcomeEmptyState(isDark)
+              : HourglassScVisitTab(workspace: ws),
+          ws.isEmpty
+              ? _buildWelcomeEmptyState(isDark)
+              : HourglassTerritoriesTab(
                   workspace: ws,
                   initialTagFilter: _jumpRegionFilter,
                 ),
-                HourglassPublicationsTab(workspace: ws),
-                _buildPortTab(ws),
-              ],
-            ),
+          ws.isEmpty
+              ? _buildWelcomeEmptyState(isDark)
+              : HourglassPublicationsTab(workspace: ws),
+          CongregationAccountsTab(workspace: ws),
+          ws.isEmpty ? _buildWelcomeEmptyState(isDark) : _buildPortTab(ws),
+        ],
+      ),
     );
   }
 
@@ -826,7 +844,7 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                   ),
                   const SizedBox(height: 16),
                   const Text(
-                    'Hub Integrado do Hourglass',
+                    'Pastas de Serviço · Hub Integrado',
                     style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                     textAlign: TextAlign.center,
                   ),
@@ -857,6 +875,12 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                         icon: const Icon(Icons.paste),
                         label: const Text('Colar JSON'),
                         onPressed: _importFromPaste,
+                      ),
+                      FilledButton.tonalIcon(
+                        key: const Key('btn_open_congregation_accounts'),
+                        icon: const Icon(Icons.account_balance_outlined),
+                        label: const Text('Abrir Contas (S-27b)'),
+                        onPressed: () => _tabController.animateTo(7),
                       ),
                     ],
                   ),

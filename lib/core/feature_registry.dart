@@ -138,9 +138,9 @@ enum AppFeature {
   ),
   hourglass(
     id: 'hourglass',
-    title: 'Hourglass & S-13',
-    description: 'Painel gerencial, assistência, pioneiros, territórios S-13, mapas GeoJSON e ponte JSON Hourglass',
-    icon: Icons.hourglass_bottom_outlined,
+    title: 'Pastas de Serviço',
+    description: 'Contas da congregação (S-27b), assinatura PDF, assistência, pioneiros, territórios S-13, mapas GeoJSON e ponte JSON',
+    icon: Icons.folder_shared_outlined,
     category: FeatureCategory.tracking,
     isEssential: false,
   ),

@@ -2138,9 +2138,9 @@ class TodayScreen extends ConsumerWidget {
       onTap: () => _navigateTo(AppFeature.pictureBank),
     );
     final btnHourglass = _QuickActionButton(
-      icon: Icons.hourglass_bottom_outlined,
-      label: 'Hourglass & S-13',
-      subtitle: 'Congregação e Visita',
+      icon: Icons.folder_shared_outlined,
+      label: 'Pastas de Serviço',
+      subtitle: 'Contas, S-13 e Visita',
       onTap: () => _navigateTo(AppFeature.hourglass),
     );
     final btnFinancas = _QuickActionButton(

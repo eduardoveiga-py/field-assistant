@@ -52,7 +52,7 @@ void main() {
 
       expect(find.text('Idiomas & Trad.'), findsOneWidget);
       expect(find.text('Cartas & Atas'), findsOneWidget);
-      expect(find.text('Hourglass & S-13'), findsOneWidget);
+      expect(find.text('Pastas de Serviço'), findsOneWidget);
       expect(find.text('Gravuras'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());

@@ -4,6 +4,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
@@ -13,6 +14,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../reports/binary_file_saver.dart';
+import '../providers.dart';
+import 'pdf_signature_dialog.dart';
 
 /// Abre o visualizador universal de anexos (PDFs, Imagens, Áudios, Textos e outros formatos).
 Future<void> showUniversalAttachmentViewer(
@@ -678,6 +681,51 @@ class _UniversalAttachmentViewerDialogState
                 }
               },
             ),
+          PdfPreviewAction(
+            icon: const Icon(Icons.draw_outlined),
+            onPressed: (ctx, fn, format) async {
+              try {
+                final bytes = await _resolvePdfBytes();
+                if (!ctx.mounted) return;
+                final db = ProviderScope.containerOf(
+                  ctx,
+                  listen: false,
+                ).read(databaseProvider);
+                final baseTitle = (widget.title ?? 'documento').trim();
+                final signed = await showPdfSignatureDialog(
+                  ctx,
+                  db: db,
+                  sourceBytes: bytes,
+                  fileName: baseTitle.toLowerCase().endsWith('.pdf')
+                      ? baseTitle
+                      : '$baseTitle.pdf',
+                );
+                if (signed == null) return;
+                final safeName = baseTitle
+                    .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')
+                    .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+                await BinaryFileSaver.saveBytes(
+                  fileName: '${safeName}_assinado.pdf',
+                  bytes: signed,
+                  mimeType: 'application/pdf',
+                );
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(
+                      content: Text('PDF assinado salvo com sucesso!'),
+                    ),
+                  );
+                }
+              } catch (e, st) {
+                AppLogger.warning('Erro ao assinar PDF no visualizador', e, st);
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    SnackBar(content: Text('Erro ao assinar PDF: $e')),
+                  );
+                }
+              }
+            },
+          ),
           PdfPreviewAction(
             icon: const Icon(Icons.open_in_new),
             onPressed: (ctx, fn, format) => _openExternal(),

@@ -740,7 +740,7 @@ void main() {
 
         final hourglassRailLabel = find.descendant(
           of: find.byType(NavigationRail),
-          matching: find.text('Hourglass'),
+          matching: find.text('Pastas de Serviço'),
         );
         expect(hourglassRailLabel, findsOneWidget);
         await tester.ensureVisible(hourglassRailLabel);
@@ -749,7 +749,10 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(HourglassHubScreen), findsOneWidget);
-        expect(find.text('Hourglass · Gestão Congregacional'), findsOneWidget);
+        expect(
+          find.text('Pastas de Serviço · Gestão Congregacional'),
+          findsOneWidget,
+        );
 
         await tester.pumpWidget(const SizedBox());
         await tester.pump(const Duration(milliseconds: 100));
@@ -787,7 +790,7 @@ void main() {
 
         final hourglassMoreItem = find.descendant(
           of: find.byType(BottomSheet),
-          matching: find.text('Hourglass & S-13'),
+          matching: find.text('Pastas de Serviço'),
         );
         expect(hourglassMoreItem, findsOneWidget);
         await tester.ensureVisible(hourglassMoreItem);
@@ -796,7 +799,10 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(HourglassHubScreen), findsOneWidget);
-        expect(find.text('Hourglass · Gestão Congregacional'), findsOneWidget);
+        expect(
+          find.text('Pastas de Serviço · Gestão Congregacional'),
+          findsOneWidget,
+        );
 
         await tester.pumpWidget(const SizedBox());
         await tester.pump(const Duration(milliseconds: 100));

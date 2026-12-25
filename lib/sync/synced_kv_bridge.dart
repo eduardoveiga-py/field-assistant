@@ -60,6 +60,7 @@ class SyncedKvBridge {
     'translation_docs_index_v1',
     'translation_tm_v1',
     'finance_ledger_v1',
+    'user_saved_signatures_v1',
   };
 
   static const List<String> _syncablePrefixes = [

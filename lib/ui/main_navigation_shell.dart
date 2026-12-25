@@ -646,7 +646,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       case AppFeature.officialDocuments:
         return 'Cartas & Atas';
       case AppFeature.hourglass:
-        return 'Hourglass';
+        return 'Pastas de Serviço';
       case AppFeature.finance:
         return 'Finanças';
     }
