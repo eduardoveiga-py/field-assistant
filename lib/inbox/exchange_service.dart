@@ -13,6 +13,7 @@ import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
 
 import '../database/app_database.dart';
+import 'email_html_sanitizer.dart';
 import 'email_offline_cache_service.dart';
 import 'exchange_attachment_reader.dart';
 import 'jw_email_service.dart';
@@ -192,7 +193,8 @@ class ExchangeProtocolSession implements ExchangeWriteSession {
     collectionId: folder,
     protocolVersion: '14.1',
     windowSize: 10,
-    bodyType: 1,
+    // BodyPreference Type 2 = HTML (preserva formatação rica de e-mails JWPUB/jw.org).
+    bodyType: 2,
     bodyTruncationSize: 262144,
   ).execute(_client);
 
@@ -207,6 +209,11 @@ class ExchangeProtocolSession implements ExchangeWriteSession {
     rangeEnd: end,
   ).execute(_client);
 
+  /// Leitura completa de anexo sem Options/Range (fallback para servidores EAS que
+  /// omitem Range/Total ou recusam intervalo parcial).
+  Future<eas.ItemOperationsResult> readFullAttachment(String reference) =>
+      eas.FetchAttachmentCommand(fileReference: reference).execute(_client);
+
   /// Baixa os bytes completos de um anexo Exchange validando tamanho e intervalos.
   Future<Uint8List> downloadAttachmentBytes(
     String fileReference, {
@@ -216,6 +223,7 @@ class ExchangeProtocolSession implements ExchangeWriteSession {
     await for (final chunk in ExchangeAttachmentReader.read(
       reference: fileReference,
       fetch: readAttachmentRange,
+      fetchFull: readFullAttachment,
       maxBytes: maxBytes,
     )) {
       builder.add(chunk);
@@ -882,6 +890,8 @@ class ExchangeReadService {
                   'mimeType': att.contentType ?? 'application/octet-stream',
                   'type': type,
                   'isInline': att.isInline,
+                  if (att.contentId != null && att.contentId!.isNotEmpty)
+                    'contentId': att.contentId,
                 };
               }).toList();
 
@@ -897,6 +907,12 @@ class ExchangeReadService {
                 }
               }
 
+              final isHtmlBody =
+                  item.bodyType == 2 || EmailHtmlSanitizer.looksLikeHtml(body);
+              final plainBody = isHtmlBody
+                  ? EmailHtmlSanitizer.extractPlainText(body)
+                  : body;
+
               final message = JwEmailMessage(
                 folderId: folder,
                 folderName: mailFolder.displayName,
@@ -906,7 +922,8 @@ class ExchangeReadService {
                 to: item.to,
                 accountEmail: account.toLowerCase(),
                 date: item.dateReceived ?? now,
-                bodyText: body,
+                bodyHtml: isHtmlBody ? body : null,
+                bodyText: plainBody,
                 attachments: attachmentsList,
                 isRead: item.read,
                 isPermanentRetained: false,
@@ -929,7 +946,7 @@ class ExchangeReadService {
                   .insert(
                     InboxEntriesCompanion.insert(
                       id: id,
-                      content: '${message.subject}\n\n$body',
+                      content: '${message.subject}\n\n$plainBody',
                       sourceType: const drift.Value('email'),
                       suggestedCategory: const drift.Value('email_jw'),
                       capturedAt: message.date,

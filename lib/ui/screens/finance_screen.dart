@@ -155,7 +155,8 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     try {
       final syncService = ref.read(supabaseSyncServiceProvider);
       await syncService.ensureFreshSession();
-      final result = await syncService.sync();
+      final unblock = await syncService.unblockAndResyncPendingQueue();
+      final result = unblock.syncResult;
       if (!mounted) return;
       if (result.success) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1384,6 +1385,50 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             onSeeAll: () =>
                                 _openCardStatementViewer(ledger, card),
                           ),
+                        ] else ...[
+                          () {
+                            final activeDue =
+                                FinanceLedger.cardDueDateForPurchase(card, now);
+                            final activeBill = ledger
+                                .buildMonthBalanceSheet(
+                                  activeDue.year,
+                                  activeDue.month,
+                                  anchorNow: now,
+                                )
+                                .cardBills
+                                .where((b) => b.card.id == card.id)
+                                .firstOrNull;
+                            if (activeBill == null ||
+                                activeBill.items.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Divider(height: 12),
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: Text(
+                                    'Compras do ciclo aberto atual (Fatura ${FinanceFormatters.monthYearShort(activeDue.year, activeDue.month)}):',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: isDark
+                                          ? Colors.white70
+                                          : const Color(0xFF475569),
+                                    ),
+                                  ),
+                                ),
+                                _buildCardBillItemsPreview(
+                                  ledger,
+                                  activeBill,
+                                  maxItems: 3,
+                                  onSeeAll: () =>
+                                      _openCardStatementViewer(ledger, card),
+                                ),
+                              ],
+                            );
+                          }(),
                         ],
                         const SizedBox(height: 8),
                         Wrap(

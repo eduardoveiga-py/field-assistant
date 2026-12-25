@@ -142,19 +142,65 @@ class SyncedKvBridge {
         rowMap['_base'] = SyncTimestamp.normalizeMapDates(existing.toJson());
       }
 
-      await db
-          .into(db.syncQueue)
-          .insert(
-            SyncQueueCompanion.insert(
-              id: const Uuid().v4(),
-              entityType: 'synced_kv_entries',
-              entityId: key,
-              operation: op,
-              payload: jsonEncode(SyncTimestamp.normalizeMapDates(rowMap)),
-              createdAt: now,
-              status: const drift.Value('pending'),
-            ),
+      final existingPending =
+          await (db.select(db.syncQueue)
+                ..where(
+                  (t) =>
+                      t.entityType.equals('synced_kv_entries') &
+                      t.entityId.equals(key) &
+                      t.status.equals('pending') &
+                      t.attempts.equals(0),
+                )
+                ..orderBy([(t) => drift.OrderingTerm.desc(t.createdAt)])
+                ..limit(1))
+              .getSingleOrNull();
+
+      if (existingPending != null) {
+        // Preserva o _base da primeira alteração pendente não enviada, evitando
+        // empilhar dezenas de linhas redundantes para chaves singleton (ex.: finance_ledger_v1).
+        final mergedMap = Map<String, dynamic>.from(rowMap);
+        try {
+          final prevPayload = jsonDecode(existingPending.payload);
+          if (prevPayload is Map && prevPayload['_base'] != null) {
+            mergedMap['_base'] = prevPayload['_base'];
+          }
+        } catch (e, st) {
+          AppLogger.warning(
+            'Falha ao preservar _base pendente de $key; seguindo com snapshot atual.',
+            e,
+            st,
           );
+        }
+        await (db.update(
+          db.syncQueue,
+        )..where((t) => t.id.equals(existingPending.id))).write(
+          SyncQueueCompanion(
+            operation: drift.Value(
+              existingPending.operation.toUpperCase() == 'INSERT'
+                  ? 'INSERT'
+                  : op,
+            ),
+            payload: drift.Value(
+              jsonEncode(SyncTimestamp.normalizeMapDates(mergedMap)),
+            ),
+            createdAt: drift.Value(now),
+          ),
+        );
+      } else {
+        await db
+            .into(db.syncQueue)
+            .insert(
+              SyncQueueCompanion.insert(
+                id: const Uuid().v4(),
+                entityType: 'synced_kv_entries',
+                entityId: key,
+                operation: op,
+                payload: jsonEncode(SyncTimestamp.normalizeMapDates(rowMap)),
+                createdAt: now,
+                status: const drift.Value('pending'),
+              ),
+            );
+      }
     });
     return true;
   }

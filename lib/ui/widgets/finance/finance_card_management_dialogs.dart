@@ -635,8 +635,9 @@ Future<void> showFinanceCardStatementDialog(
     effYear = activeCycleDueInit.year;
     effMonth = activeCycleDueInit.month;
   }
-  var viewFilter = 'month'; // 'month', 'all', 'open', 'paid'
+  var viewFilter = 'month'; // 'month', 'purchaseMonth', 'all', 'open', 'paid'
   var showFutureRecurring = false;
+  var showLimitBreakdown = false;
 
   await showDialog<void>(
     context: context,
@@ -722,9 +723,22 @@ Future<void> showFinanceCardStatementDialog(
             return true;
           }).toList()..sort((a, b) => b.dateIso.compareTo(a.dateIso));
 
+          final selectedMonthShort = FinanceFormatters.monthYearShort(
+            selectedYear,
+            selectedMonth,
+          );
+          final purchaseMonthItems = allCardTxsRaw.where((t) {
+            final dt = t.parsedDate;
+            return dt != null &&
+                dt.year == selectedYear &&
+                dt.month == selectedMonth;
+          }).toList()..sort((a, b) => b.dateIso.compareTo(a.dateIso));
+
           final filtered = viewFilter == 'month'
               ? (List<FinanceTransaction>.from(monthBill?.items ?? const [])
                   ..sort((a, b) => b.dateIso.compareTo(a.dateIso)))
+              : viewFilter == 'purchaseMonth'
+              ? purchaseMonthItems
               : viewFilter == 'open'
               ? allCardTxs
                     .where((t) => t.status == FinanceTransactionStatus.pending)
@@ -855,6 +869,113 @@ Future<void> showFinanceCardStatementDialog(
                               style: const TextStyle(fontSize: 11),
                             ),
                           ],
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                ),
+                              ),
+                              icon: Icon(
+                                showLimitBreakdown
+                                    ? Icons.expand_less
+                                    : Icons.expand_more,
+                                size: 16,
+                              ),
+                              label: Text(
+                                showLimitBreakdown
+                                    ? 'Ocultar detalhes do limite'
+                                    : 'Ver o que está ocupando o limite',
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              onPressed: () => setDState(
+                                () => showLimitBreakdown = !showLimitBreakdown,
+                              ),
+                            ),
+                          ),
+                          if (showLimitBreakdown) ...[
+                            () {
+                              final currentCycleDue =
+                                  FinanceLedger.cardDueDateForPurchase(
+                                    currentCard,
+                                    now,
+                                  );
+                              final futureItems =
+                                  ledger.transactions.where((t) {
+                                    if (t.creditCardId != currentCard.id ||
+                                        t.isCreditCardPayment ||
+                                        t.type !=
+                                            FinanceTransactionType.expense ||
+                                        t.status !=
+                                            FinanceTransactionStatus.pending) {
+                                      return false;
+                                    }
+                                    final dt = t.parsedDate;
+                                    if (dt == null) return false;
+                                    final due =
+                                        FinanceLedger.cardDueDateForPurchase(
+                                          currentCard,
+                                          dt,
+                                        );
+                                    if (t.recurrence !=
+                                            FinanceRecurrence.none &&
+                                        !t.isInstallment &&
+                                        due.isAfter(currentCycleDue)) {
+                                      return false;
+                                    }
+                                    return due.isAfter(st.nextDueDate);
+                                  }).toList()..sort(
+                                    (a, b) => a.dateIso.compareTo(b.dateIso),
+                                  );
+                              if (futureItems.isEmpty) {
+                                return const Padding(
+                                  padding: EdgeInsets.only(bottom: 4),
+                                  child: Text(
+                                    'Nenhuma parcela futura ocupando limite.',
+                                    style: TextStyle(fontSize: 10.5),
+                                  ),
+                                );
+                              }
+                              return Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(bottom: 6),
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.08),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Parcelas / próximas faturas (${futureItems.length} item(ns)):',
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    for (final fi in futureItems.take(12))
+                                      Text(
+                                        '• ${FinanceFormatters.formatShortDate(fi.dateIso)} · ${fi.displayDescription} — ${FinanceFormatters.brl(fi.amountCents, masked: maskValues)}',
+                                        style: const TextStyle(fontSize: 10.2),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    if (futureItems.length > 12)
+                                      Text(
+                                        '… e mais ${futureItems.length - 12} item(ns) em "Em Aberto / Parcelas".',
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          fontStyle: FontStyle.italic,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }(),
+                          ],
                           const SizedBox(height: 4),
                           Text(
                             cycleExplainer,
@@ -875,6 +996,10 @@ Future<void> showFinanceCardStatementDialog(
                         children: [
                           for (final f in [
                             ('month', 'Fatura ${sheet.shortLabel}'),
+                            (
+                              'purchaseMonth',
+                              'Compras $selectedMonthShort (${purchaseMonthItems.length})',
+                            ),
                             ('all', 'Todas (${allCardTxs.length})'),
                             ('open', 'Em Aberto / Parcelas'),
                             ('paid', 'Pagas'),
