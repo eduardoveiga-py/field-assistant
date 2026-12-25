@@ -4,6 +4,7 @@ import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../hourglass/hourglass_poster_pdf_service.dart';
+import '../../../official_docs/official_doc_fonts.dart';
 import '../../../reports/binary_file_saver.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
 
@@ -86,6 +87,17 @@ Future<void> showPosterPdfExportDialog(
   var includeLabels = true;
   var includeAddresses = true;
   var includeAnnotations = true;
+  final titleCtrl = TextEditingController();
+  var titleConfig = const PosterCustomTitleConfig();
+  const titlePalette = <int>[
+    0xFF0F172A,
+    0xFF1D4ED8,
+    0xFF15803D,
+    0xFFB91C1C,
+    0xFF7C3AED,
+    0xFFD97706,
+    0xFFFFFFFF,
+  ];
 
   final confirmed = await showDialog<bool>(
     context: context,
@@ -254,6 +266,266 @@ Future<void> showPosterPdfExportDialog(
                     ],
                   ),
                   const SizedBox(height: 10),
+                  // Título grande opcional e posicionável no poster
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 8),
+                    initiallyExpanded: titleCtrl.text.trim().isNotEmpty,
+                    leading: const Icon(Icons.title_rounded, size: 19),
+                    title: const Text(
+                      'Título grande no poster (opcional)',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      titleConfig.isVisible
+                          ? '"${titleConfig.text.trim()}" · ${titleConfig.fontSizePt.round()} pt'
+                          : 'Digite um título, escolha fonte/estilo e arraste para posicionar',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    children: [
+                      TextField(
+                        key: const Key('field_poster_custom_title'),
+                        controller: titleCtrl,
+                        decoration: const InputDecoration(
+                          labelText:
+                              'Texto do título (ex.: Betânia — Setor Sul)',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (v) => setD(
+                          () => titleConfig = titleConfig.copyWith(text: v),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String>(
+                        initialValue: titleConfig.fontId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Fonte do título',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        items: [
+                          for (final f in OfficialDocFonts.allFonts)
+                            DropdownMenuItem(
+                              value: f.id,
+                              child: Text(
+                                f.displayName,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            setD(
+                              () =>
+                                  titleConfig = titleConfig.copyWith(fontId: v),
+                            );
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const Text(
+                            'Tamanho:',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                          Expanded(
+                            child: Slider(
+                              value: titleConfig.fontSizePt.clamp(18, 180),
+                              min: 18,
+                              max: 180,
+                              divisions: 27,
+                              label: '${titleConfig.fontSizePt.round()} pt',
+                              onChanged: (v) => setD(
+                                () => titleConfig = titleConfig.copyWith(
+                                  fontSizePt: v,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${titleConfig.fontSizePt.round()} pt',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          FilterChip(
+                            label: const Text('Negrito'),
+                            selected: titleConfig.bold,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (v) => setD(
+                              () => titleConfig = titleConfig.copyWith(bold: v),
+                            ),
+                          ),
+                          FilterChip(
+                            label: const Text('Itálico'),
+                            selected: titleConfig.italic,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (v) => setD(
+                              () =>
+                                  titleConfig = titleConfig.copyWith(italic: v),
+                            ),
+                          ),
+                          FilterChip(
+                            label: const Text('Fundo branco'),
+                            selected: titleConfig.withBackgroundBox,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (v) => setD(
+                              () => titleConfig = titleConfig.copyWith(
+                                withBackgroundBox: v,
+                              ),
+                            ),
+                          ),
+                          for (final cInt in titlePalette)
+                            GestureDetector(
+                              onTap: () => setD(
+                                () => titleConfig = titleConfig.copyWith(
+                                  colorInt: cInt,
+                                ),
+                              ),
+                              child: Container(
+                                width: 22,
+                                height: 22,
+                                decoration: BoxDecoration(
+                                  color: Color(cInt),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: titleConfig.colorInt == cInt
+                                        ? AppTheme.primaryBlue
+                                        : Colors.grey,
+                                    width: titleConfig.colorInt == cInt
+                                        ? 2.6
+                                        : 1,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Arraste o título abaixo para escolher a posição exata no mapa:',
+                        style: TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
+                      const SizedBox(height: 4),
+                      LayoutBuilder(
+                        builder: (_, cons) {
+                          final pw = cons.maxWidth.clamp(220.0, 460.0);
+                          final aspect = (est.mapWidthPt / est.mapHeightPt)
+                              .clamp(0.55, 2.4);
+                          final ph = (pw / aspect).clamp(110.0, 190.0);
+                          final cx = (titleConfig.posX * pw).clamp(
+                            30.0,
+                            pw - 30.0,
+                          );
+                          final cy = (titleConfig.posY * ph).clamp(
+                            16.0,
+                            ph - 16.0,
+                          );
+                          return Container(
+                            width: pw,
+                            height: ph,
+                            decoration: BoxDecoration(
+                              color: Colors.blueGrey.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: AppTheme.primaryBlue.withValues(
+                                  alpha: 0.45,
+                                ),
+                              ),
+                            ),
+                            child: Stack(
+                              children: [
+                                Positioned.fill(
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTapDown: (d) => setD(() {
+                                      titleConfig = titleConfig.copyWith(
+                                        posX: d.localPosition.dx / pw,
+                                        posY: d.localPosition.dy / ph,
+                                      );
+                                    }),
+                                    onPanUpdate: (d) => setD(() {
+                                      titleConfig = titleConfig.copyWith(
+                                        posX: d.localPosition.dx / pw,
+                                        posY: d.localPosition.dy / ph,
+                                      );
+                                    }),
+                                    child: Center(
+                                      child: Icon(
+                                        Icons.grid_on_rounded,
+                                        size: 36,
+                                        color: Colors.grey.withValues(
+                                          alpha: 0.35,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  left: (cx - 65).clamp(4.0, pw - 134.0),
+                                  top: (cy - 14).clamp(4.0, ph - 32.0),
+                                  child: IgnorePointer(
+                                    child: Container(
+                                      width: 130,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: titleConfig.withBackgroundBox
+                                            ? Colors.white.withValues(
+                                                alpha: 0.92,
+                                              )
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(5),
+                                        border: Border.all(
+                                          color: Color(titleConfig.colorInt),
+                                          width: 1.4,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        titleConfig.isVisible
+                                            ? titleConfig.text.trim()
+                                            : 'TÍTULO AQUI',
+                                        textAlign: TextAlign.center,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: titleConfig.bold
+                                              ? FontWeight.bold
+                                              : FontWeight.normal,
+                                          fontStyle: titleConfig.italic
+                                              ? FontStyle.italic
+                                              : FontStyle.normal,
+                                          color: Color(titleConfig.colorInt),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(10),
@@ -340,6 +612,7 @@ Future<void> showPosterPdfExportDialog(
     ),
   );
 
+  titleCtrl.dispose();
   if (confirmed != true || !context.mounted) return;
 
   final activeScope = scopes.firstWhere(
@@ -395,6 +668,7 @@ Future<void> showPosterPdfExportDialog(
       includeTerritoryLabels: includeLabels,
       includeAddresses: includeAddresses,
       includeAnnotations: includeAnnotations,
+      customTitle: titleConfig.isVisible ? titleConfig : null,
       onProgress: (done, total, stage) {
         progressNotifier.value = (done: done, total: total, stage: stage);
       },

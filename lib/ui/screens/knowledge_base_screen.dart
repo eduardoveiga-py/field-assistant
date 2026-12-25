@@ -1561,6 +1561,17 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             !snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
+        if (snapshot.hasError) {
+          return _buildEmptyState(
+            icon: Icons.error_outline_rounded,
+            title: 'Erro ao carregar documentos',
+            subtitle:
+                'Não foi possível ler o banco local neste navegador/dispositivo: ${snapshot.error}',
+            isDark: isDark,
+            actionLabel: 'Anexar Documento',
+            onAction: _pickAndRegisterDocument,
+          );
+        }
 
         final allDocs = snapshot.data ?? [];
         if (allDocs.isEmpty) {
@@ -4903,6 +4914,25 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
     }
 
     if (resolvedBytes == null || resolvedBytes.isEmpty) {
+      resolvedBytes = getCachedWebDocumentBytes(doc.id);
+    }
+
+    if (resolvedBytes == null || resolvedBytes.isEmpty) {
+      if (doc.filePath.startsWith('data:') ||
+          doc.filePath.startsWith('blob:')) {
+        try {
+          resolvedBytes = await readMediaBytes(doc.filePath);
+        } catch (e, st) {
+          AppLogger.warning(
+            'Falha ao decodificar data URI de ${doc.id}',
+            e,
+            st,
+          );
+        }
+      }
+    }
+
+    if (resolvedBytes == null || resolvedBytes.isEmpty) {
       try {
         final appDb = ref.read(databaseProvider);
         final kv = await (appDb.select(
@@ -4960,6 +4990,9 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
               resolvedBytes = await readMediaBytes(refreshed.filePath);
             }
             if (resolvedBytes == null || resolvedBytes.isEmpty) {
+              resolvedBytes = getCachedWebDocumentBytes(doc.id);
+            }
+            if (resolvedBytes == null || resolvedBytes.isEmpty) {
               final kv =
                   await (appDb.select(appDb.appKvStore)
                         ..where((t) => t.key.equals('doc_bytes_${doc.id}')))
@@ -4987,11 +5020,28 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text('Erro ao baixar documento: $e'),
+                content: Text(
+                  'Erro ao baixar documento: $e. Se estiver no PWA do iPad, reconecte o Google Drive em Ajustes.',
+                ),
                 backgroundColor: Colors.red,
               ),
             );
           }
+        }
+      } else if (kIsWeb &&
+          (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(doc.filePath) ||
+              doc.filePath.startsWith('/var/') ||
+              doc.filePath.startsWith('/Users/'))) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '"${doc.title}" ainda está apenas no aparelho de origem. Sincronize lá com o Google Drive/nuvem E2EE para abrir no PWA do iPad.',
+              ),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 5),
+            ),
+          );
         }
       }
     }

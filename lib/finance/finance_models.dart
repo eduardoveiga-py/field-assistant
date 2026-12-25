@@ -1581,6 +1581,64 @@ class FinanceLedger {
     );
   }
 
+  /// Calcula o saldo atualizado (extrato bancário) após cada movimentação `paid`
+  /// vinculada a uma conta (ou carteira), andando do saldo atual para trás em ordem
+  /// cronológica reversa. Compras no cartão de crédito não entram no extrato da conta
+  /// até o pagamento da fatura (`isCreditCardPayment == true`).
+  Map<String, int> computeAccountRunningBalances() {
+    final balanceByAcc = <String, int>{
+      for (final a in accounts) a.id: a.balanceCents,
+    };
+    final result = <String, int>{};
+
+    // Ordena do mais recente para o mais antigo (desempate determinístico por id).
+    final paidAccountTxs =
+        transactions.where((t) {
+          if (t.status != FinanceTransactionStatus.paid) return false;
+          if (t.creditCardId != null && !t.isCreditCardPayment) return false;
+          final hasOrigin = t.accountId != null && t.accountId!.isNotEmpty;
+          final hasDest =
+              t.destinationAccountId != null &&
+              t.destinationAccountId!.isNotEmpty;
+          return hasOrigin || hasDest;
+        }).toList()..sort((a, b) {
+          final cmp = b.dateIso.compareTo(a.dateIso);
+          if (cmp != 0) return cmp;
+          return b.id.compareTo(a.id);
+        });
+
+    for (final t in paidAccountTxs) {
+      if (t.type == FinanceTransactionType.transfer) {
+        final orig = t.accountId;
+        final dest = t.destinationAccountId;
+        if (orig != null && balanceByAcc.containsKey(orig)) {
+          result[t.id] = balanceByAcc[orig]!;
+          // Reverte a saída da conta de origem
+          balanceByAcc[orig] = balanceByAcc[orig]! + t.amountCents;
+        }
+        if (dest != null && balanceByAcc.containsKey(dest)) {
+          // Para transferências, guarda também o saldo de destino se a origem não existir
+          result.putIfAbsent(t.id, () => balanceByAcc[dest]!);
+          // Reverte a entrada na conta de destino
+          balanceByAcc[dest] = balanceByAcc[dest]! - t.amountCents;
+        }
+      } else if (t.type == FinanceTransactionType.income) {
+        final acc = t.accountId;
+        if (acc != null && balanceByAcc.containsKey(acc)) {
+          result[t.id] = balanceByAcc[acc]!;
+          balanceByAcc[acc] = balanceByAcc[acc]! - t.amountCents;
+        }
+      } else if (t.type == FinanceTransactionType.expense) {
+        final acc = t.accountId;
+        if (acc != null && balanceByAcc.containsKey(acc)) {
+          result[t.id] = balanceByAcc[acc]!;
+          balanceByAcc[acc] = balanceByAcc[acc]! + t.amountCents;
+        }
+      }
+    }
+    return result;
+  }
+
   CreditCardStatementSummary cardStatement(
     FinanceCreditCard card,
     DateTime now,

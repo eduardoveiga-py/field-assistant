@@ -969,6 +969,18 @@ class _OfficialDocumentsScreenState
           query: _searchCtrl.text,
         ),
         builder: (ctx, snap) {
+          if (snap.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                  'Erro ao carregar documentos oficiais: ${snap.error}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.redAccent),
+                ),
+              ),
+            );
+          }
           final docs = snap.data ?? const [];
           if (docs.isEmpty) {
             return Center(

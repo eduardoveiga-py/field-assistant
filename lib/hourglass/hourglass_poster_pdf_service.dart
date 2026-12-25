@@ -14,6 +14,57 @@ import 'hourglass_models.dart';
 
 enum PosterColorMode { distinct, health, region }
 
+/// Configuração do título grande opcional e móvel exibido sobre o Mapa Poster PDF.
+class PosterCustomTitleConfig {
+  final String text;
+  final String fontId;
+  final double fontSizePt;
+  final bool bold;
+  final bool italic;
+  final int colorInt;
+  final bool withBackgroundBox;
+
+  /// Posição normalizada dentro da área do mapa (`0.0..1.0`).
+  final double posX;
+  final double posY;
+
+  const PosterCustomTitleConfig({
+    this.text = '',
+    this.fontId = 'lato',
+    this.fontSizePt = 56,
+    this.bold = true,
+    this.italic = false,
+    this.colorInt = 0xFF0F172A,
+    this.withBackgroundBox = true,
+    this.posX = 0.5,
+    this.posY = 0.08,
+  });
+
+  bool get isVisible => text.trim().isNotEmpty;
+
+  PosterCustomTitleConfig copyWith({
+    String? text,
+    String? fontId,
+    double? fontSizePt,
+    bool? bold,
+    bool? italic,
+    int? colorInt,
+    bool? withBackgroundBox,
+    double? posX,
+    double? posY,
+  }) => PosterCustomTitleConfig(
+    text: text ?? this.text,
+    fontId: fontId ?? this.fontId,
+    fontSizePt: (fontSizePt ?? this.fontSizePt).clamp(18, 220),
+    bold: bold ?? this.bold,
+    italic: italic ?? this.italic,
+    colorInt: colorInt ?? this.colorInt,
+    withBackgroundBox: withBackgroundBox ?? this.withBackgroundBox,
+    posX: (posX ?? this.posX).clamp(0.05, 0.95),
+    posY: (posY ?? this.posY).clamp(0.04, 0.96),
+  );
+}
+
 /// Estimativa física e de resolução antes de baixar os azulejos do Mapa Poster em PDF.
 class PosterMapEstimate {
   final HourglassGeoBounds? bounds;
@@ -298,11 +349,15 @@ class HourglassPosterPdfService {
     bool includeAddresses = true,
     bool includeAnnotations = true,
     bool allowLargeTileGrid = false,
+    PosterCustomTitleConfig? customTitle,
     HourglassTileFetcher? tileFetcher,
     void Function(int done, int total, String stage)? onProgress,
   }) async {
     final sans = await OfficialDocFonts.loadPdfBundle('lato');
     final caladea = await OfficialDocFonts.loadPdfBundle('caladea');
+    final titleFontBundle = (customTitle != null && customTitle.isVisible)
+        ? await OfficialDocFonts.loadPdfBundle(customTitle.fontId)
+        : null;
     final estimate = estimatePoster(
       ws,
       territories,
@@ -911,6 +966,65 @@ class HourglassPosterPdfService {
                             ],
                           );
                         }(),
+                    // 6. Título grande customizável e móvel sobre o poster
+                    if (customTitle != null &&
+                        customTitle.isVisible &&
+                        titleFontBundle != null)
+                      () {
+                        final font = titleFontBundle.pick(
+                          isBold: customTitle.bold,
+                          isItalic: customTitle.italic,
+                        );
+                        final fs = customTitle.fontSizePt.clamp(18.0, 220.0);
+                        final estW =
+                            (customTitle.text.trim().length * fs * 0.56 + 36)
+                                .clamp(120.0, mapW * 0.92);
+                        final estH = fs * 1.45 + 16;
+                        final left = (customTitle.posX * mapW - estW / 2)
+                            .clamp(8.0, math.max(8.0, mapW - estW - 8))
+                            .toDouble();
+                        final top = (customTitle.posY * mapH - estH / 2)
+                            .clamp(8.0, math.max(8.0, mapH - estH - 8))
+                            .toDouble();
+                        return pw.Positioned(
+                          left: left,
+                          top: top,
+                          child: pw.Container(
+                            width: estW,
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            decoration: customTitle.withBackgroundBox
+                                ? pw.BoxDecoration(
+                                    color: PdfColor.fromInt(0xE8FFFFFF),
+                                    borderRadius: pw.BorderRadius.circular(10),
+                                    border: pw.Border.all(
+                                      color: PdfColor.fromInt(
+                                        customTitle.colorInt,
+                                      ),
+                                      width: 2.0,
+                                    ),
+                                  )
+                                : null,
+                            child: pw.Text(
+                              customTitle.text.trim(),
+                              textAlign: pw.TextAlign.center,
+                              style: pw.TextStyle(
+                                font: font,
+                                fontSize: fs,
+                                fontWeight: customTitle.bold
+                                    ? pw.FontWeight.bold
+                                    : pw.FontWeight.normal,
+                                fontStyle: customTitle.italic
+                                    ? pw.FontStyle.italic
+                                    : pw.FontStyle.normal,
+                                color: PdfColor.fromInt(customTitle.colorInt),
+                              ),
+                            ),
+                          ),
+                        );
+                      }(),
                   ],
                 ),
               ),

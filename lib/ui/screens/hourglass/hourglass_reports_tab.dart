@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_models.dart';
+import '../../../hourglass/hourglass_official_s21_pdf_service.dart';
+import '../../../reports/binary_file_saver.dart';
 import '../../providers.dart';
 import '../../widgets/collapsible_filter_header.dart';
 import 'hourglass_publisher_dossier_dialog.dart';
@@ -71,11 +75,26 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
                       setState(() => _viewMode = s.first),
                 ),
               ),
-              FilledButton.icon(
-                icon: const Icon(Icons.note_add_outlined, size: 17),
-                label: const Text('Lançar S-21'),
-                onPressed: () =>
-                    showHourglassEditReportDialog(context, ref, workspace: ws),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton.icon(
+                    key: const Key('btn_export_s21_modalities'),
+                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 17),
+                    label: const Text('PDF S-21 Oficial'),
+                    onPressed: () => _openOfficialS21ModalitiesDialog(ws),
+                  ),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.note_add_outlined, size: 17),
+                    label: const Text('Lançar S-21'),
+                    onPressed: () => showHourglassEditReportDialog(
+                      context,
+                      ref,
+                      workspace: ws,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -90,6 +109,410 @@ class _HourglassReportsTabState extends ConsumerState<HourglassReportsTab> {
         ),
       ],
     );
+  }
+
+  Future<void> _openOfficialS21ModalitiesDialog(HourglassWorkspace ws) async {
+    final years = HourglassOfficialS21PdfService.availableServiceYears(ws);
+    final families = HourglassOfficialS21PdfService.buildFamilyGroups(ws);
+    final allActivePubs = ws.publishers.where((p) => !p.isInactive).toList()
+      ..sort((a, b) => a.fullName.compareTo(b.fullName));
+
+    var exportMode = 'individual'; // 'modalities' | 'individual'
+    var selectedYear = years.first;
+    int? selectedGroupId; // null = toda a congregação
+    final selectedKinds = Set<S21ModalityKind>.from(S21ModalityKind.values);
+
+    // Filtros de exportação individual
+    var indScope =
+        'all'; // 'all' | 'group' | 'modality' | 'family' | 'selected'
+    var indModality = 'reg'; // 'pub' | 'aux' | 'reg' | 'spec' | 'elder' | 'ms'
+    int? indFamilyId = families.keys.firstOrNull;
+    final pickedPubIds = <int>{};
+    var pubSearch = '';
+
+    List<HourglassPublisher> resolveTargets() {
+      switch (indScope) {
+        case 'group':
+          if (selectedGroupId == null) return allActivePubs;
+          final grp = ws.resolvedFsGroups
+              .where((g) => g.id == selectedGroupId)
+              .firstOrNull;
+          if (grp == null) return const [];
+          return allActivePubs
+              .where(
+                (p) =>
+                    grp.memberIds.contains(p.id) ||
+                    (!p.isExplicitlyUngrouped && p.groupId == grp.id),
+              )
+              .toList();
+        case 'modality':
+          return allActivePubs.where((p) {
+            return switch (indModality) {
+              'spec' => p.isSpecialPioneer,
+              'reg' => p.isRegularPioneer,
+              'aux' => p.isContinuousAuxPioneer,
+              'elder' => p.isElder,
+              'ms' => p.isMs,
+              _ =>
+                !p.isSpecialPioneer &&
+                    !p.isRegularPioneer &&
+                    !p.isContinuousAuxPioneer,
+            };
+          }).toList();
+        case 'family':
+          return indFamilyId != null
+              ? (families[indFamilyId]?.members ?? const [])
+              : const [];
+        case 'selected':
+          return allActivePubs
+              .where((p) => pickedPubIds.contains(p.id))
+              .toList();
+        default:
+          return allActivePubs;
+      }
+    }
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) {
+          final targets = resolveTargets();
+          final filteredPubs = allActivePubs
+              .where(
+                (p) =>
+                    pubSearch.trim().isEmpty ||
+                    p.fullName.toLowerCase().contains(pubSearch.toLowerCase()),
+              )
+              .toList();
+
+          return AlertDialog(
+            title: const Text('Exportar Cartões S-21-T Oficiais (11/23)'),
+            content: SizedBox(
+              width: 480,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                          value: 'modalities',
+                          label: Text('Por Modalidade'),
+                        ),
+                        ButtonSegment(
+                          value: 'individual',
+                          label: Text('Publicadores / Família'),
+                        ),
+                      ],
+                      selected: {exportMode},
+                      onSelectionChanged: (s) =>
+                          setD(() => exportMode = s.first),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      initialValue: selectedYear,
+                      decoration: const InputDecoration(
+                        labelText: 'Ano de serviço',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        for (final y in years)
+                          DropdownMenuItem(
+                            value: y,
+                            child: Text(
+                              'Ano de serviço $y (Set/${y - 1}–Ago/$y)',
+                            ),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setD(() => selectedYear = v);
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    if (exportMode == 'modalities') ...[
+                      const Text(
+                        'Gera 1 cartão S-21 por modalidade com a quantidade de irmãos nas observações.',
+                        style: TextStyle(fontSize: 11.5, color: Colors.grey),
+                      ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<int?>(
+                        initialValue: selectedGroupId,
+                        decoration: const InputDecoration(
+                          labelText: 'Congregação / Grupo',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('Toda a Congregação (S-1)'),
+                          ),
+                          for (final g in ws.resolvedFsGroups)
+                            DropdownMenuItem<int?>(
+                              value: g.id,
+                              child: Text(g.name),
+                            ),
+                        ],
+                        onChanged: (v) => setD(() => selectedGroupId = v),
+                      ),
+                      const SizedBox(height: 8),
+                      for (final kind in S21ModalityKind.values)
+                        CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(kind.title),
+                          value: selectedKinds.contains(kind),
+                          onChanged: (v) => setD(() {
+                            if (v == true) {
+                              selectedKinds.add(kind);
+                            } else if (selectedKinds.length > 1) {
+                              selectedKinds.remove(kind);
+                            }
+                          }),
+                        ),
+                    ] else ...[
+                      DropdownButtonFormField<String>(
+                        initialValue: indScope,
+                        decoration: const InputDecoration(
+                          labelText: 'Quem exportar (1 cartão por página)',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        items: [
+                          DropdownMenuItem(
+                            value: 'all',
+                            child: Text(
+                              'Todos os publicadores ativos (${allActivePubs.length})',
+                            ),
+                          ),
+                          const DropdownMenuItem(
+                            value: 'group',
+                            child: Text('Um grupo de campo'),
+                          ),
+                          const DropdownMenuItem(
+                            value: 'modality',
+                            child: Text(
+                              'Uma modalidade (Regulares, Aux., Esp., etc.)',
+                            ),
+                          ),
+                          if (families.isNotEmpty)
+                            DropdownMenuItem(
+                              value: 'family',
+                              child: Text(
+                                'Uma família específica (${families.length})',
+                              ),
+                            ),
+                          const DropdownMenuItem(
+                            value: 'selected',
+                            child: Text('Selecionar 1 ou mais pessoas'),
+                          ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setD(() => indScope = v);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      if (indScope == 'group')
+                        DropdownButtonFormField<int?>(
+                          initialValue: selectedGroupId,
+                          decoration: const InputDecoration(
+                            labelText: 'Grupo',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          items: [
+                            const DropdownMenuItem<int?>(
+                              value: null,
+                              child: Text('Todos os grupos'),
+                            ),
+                            for (final g in ws.resolvedFsGroups)
+                              DropdownMenuItem<int?>(
+                                value: g.id,
+                                child: Text(g.name),
+                              ),
+                          ],
+                          onChanged: (v) => setD(() => selectedGroupId = v),
+                        ),
+                      if (indScope == 'modality')
+                        DropdownButtonFormField<String>(
+                          initialValue: indModality,
+                          decoration: const InputDecoration(
+                            labelText: 'Modalidade / Designação',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'reg',
+                              child: Text('Pioneiros regulares'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'aux',
+                              child: Text('Pioneiros auxiliares'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'spec',
+                              child: Text('Pioneiros especiais'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'pub',
+                              child: Text('Publicadores'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'elder',
+                              child: Text('Anciãos'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'ms',
+                              child: Text('Servos ministeriais'),
+                            ),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setD(() => indModality = v);
+                          },
+                        ),
+                      if (indScope == 'family' && families.isNotEmpty)
+                        DropdownButtonFormField<int>(
+                          initialValue: indFamilyId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Família',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          items: [
+                            for (final e in families.entries)
+                              DropdownMenuItem(
+                                value: e.key,
+                                child: Text(
+                                  e.value.label,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: (v) => setD(() => indFamilyId = v),
+                        ),
+                      if (indScope == 'selected') ...[
+                        TextField(
+                          decoration: const InputDecoration(
+                            prefixIcon: Icon(Icons.search, size: 17),
+                            hintText: 'Filtrar nome...',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          onChanged: (v) => setD(() => pubSearch = v),
+                        ),
+                        const SizedBox(height: 6),
+                        SizedBox(
+                          height: 190,
+                          child: ListView.builder(
+                            itemCount: filteredPubs.length,
+                            itemBuilder: (_, i) {
+                              final p = filteredPubs[i];
+                              final sel = pickedPubIds.contains(p.id);
+                              return CheckboxListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(p.fullName),
+                                subtitle: Text(
+                                  p.statusPt,
+                                  style: const TextStyle(fontSize: 10.5),
+                                ),
+                                value: sel,
+                                onChanged: (v) => setD(() {
+                                  if (v == true) {
+                                    pickedPubIds.add(p.id);
+                                  } else {
+                                    pickedPubIds.remove(p.id);
+                                  }
+                                }),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Text(
+                        '${targets.length} cartão(ões) S-21 serão gerados (com observações e crédito de horas preservados).',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.picture_as_pdf_rounded, size: 17),
+                label: const Text('Gerar PDF'),
+                onPressed: (exportMode == 'modalities' || targets.isNotEmpty)
+                    ? () => Navigator.pop(ctx, true)
+                    : null,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      Uint8List bytes;
+      String fileName;
+      if (exportMode == 'modalities') {
+        bytes =
+            await HourglassOfficialS21PdfService.generateOfficialS21PdfBytes(
+              ws,
+              serviceYear: selectedYear,
+              groupId: selectedGroupId,
+              modalities: S21ModalityKind.values
+                  .where(selectedKinds.contains)
+                  .toList(),
+            );
+        fileName =
+            'S-21_T_Modalidades_AS$selectedYear${selectedGroupId != null ? '_Grupo$selectedGroupId' : ''}.pdf';
+      } else {
+        final targets = resolveTargets();
+        bytes =
+            await HourglassOfficialS21PdfService.generateIndividualS21PdfBytes(
+              ws,
+              publishers: targets,
+              serviceYear: selectedYear,
+            );
+        fileName = targets.length == 1
+            ? 'S-21_T_${targets.first.shortDisplayName.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}_AS$selectedYear.pdf'
+            : 'S-21_T_${indScope}_${targets.length}_AS$selectedYear.pdf';
+      }
+      await BinaryFileSaver.saveBytes(
+        fileName: fileName,
+        bytes: bytes,
+        mimeType: 'application/pdf',
+        dialogTitle: 'Salvar Cartões S-21 Oficiais',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('PDF "$fileName" gerado com sucesso!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.warning('Falha ao gerar S-21 oficial', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao gerar S-21 PDF: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
   }
 
   Widget _buildMonthlyS1TotalsView(HourglassWorkspace ws) {

@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/app_theme.dart';
 import '../../../core/date_utils.dart';
 import '../../../hourglass/hourglass_models.dart';
+import '../../../hourglass/hourglass_territory_kml_exporter.dart';
+import '../../../reports/binary_file_saver.dart';
 import '../../../territory/tile_cache/tile_cache_service.dart';
 import '../../providers.dart';
 import 'hourglass_geojson_map_dialog.dart';
@@ -1694,6 +1696,30 @@ class _HourglassOverviewFullscreenScreenState
                                     _mode = HourglassMapInteractionMode
                                         .addAnnotation;
                                   });
+                                } else if (act == 'export_kml') {
+                                  final addrs = ws.territoryAddresses
+                                      .where((a) => a.territoryId == t.id)
+                                      .toList();
+                                  final bytes =
+                                      HourglassTerritoryKmlExporter.buildKmlBytes(
+                                        territory: t,
+                                        addresses: addrs,
+                                      );
+                                  final safe = t.number.trim().replaceAll(
+                                    RegExp(r'[^A-Za-z0-9_-]'),
+                                    '_',
+                                  );
+                                  await BinaryFileSaver.saveBytes(
+                                    fileName: 'territorio_$safe.kml',
+                                    bytes: bytes,
+                                    mimeType:
+                                        'application/vnd.google-earth.kml+xml',
+                                    dialogTitle:
+                                        'Exportar KML para Google My Maps',
+                                  );
+                                  _showSnack(
+                                    'KML "territorio_$safe.kml" exportado!',
+                                  );
                                 } else if (act == 'poster_pdf') {
                                   await showPosterPdfExportDialog(
                                     context,
@@ -1801,6 +1827,10 @@ class _HourglassOverviewFullscreenScreenState
                                     value: 'pdf',
                                     child: Text('Exportar PDF do cartão'),
                                   ),
+                                const PopupMenuItem(
+                                  value: 'export_kml',
+                                  child: Text('Exportar KML (Google My Maps)'),
+                                ),
                                 const PopupMenuItem(
                                   value: 'poster_pdf',
                                   child: Text(

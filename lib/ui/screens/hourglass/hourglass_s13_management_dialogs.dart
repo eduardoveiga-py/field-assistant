@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../hourglass/hourglass_s13_tools.dart';
+import '../../../hourglass/hourglass_territory_kml_exporter.dart';
+import '../../../reports/binary_file_saver.dart';
 import '../../providers.dart';
 
 /// Paleta visual de cores distintas para alterar a cor de qualquer polígono.
@@ -120,6 +122,7 @@ Future<HourglassTerritory?> showTerritoryDetailsEditorDialog(
   final notesCtrl = TextEditingController(text: territory.notes);
   final meetPtCtrl = TextEditingController(text: territory.meetingPointPt);
   final meetTicCtrl = TextEditingController(text: territory.meetingPointTicuna);
+  final urlCtrl = TextEditingController(text: territory.url);
   var isBusiness = territory.business;
   var isDisabled = territory.disabled;
   var colorHex = territory.resolvedPolygonColorHex();
@@ -225,6 +228,95 @@ Future<HourglassTerritory?> showTerritoryDetailsEditorDialog(
                 ),
                 const SizedBox(height: 10),
                 TextField(
+                  key: const Key('field_territory_map_url'),
+                  controller: urlCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Link online do mapa (Google Maps / My Maps)',
+                    hintText: 'Deixe vazio para link GPS automático no PDF',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    TextButton.icon(
+                      icon: const Icon(Icons.my_location_rounded, size: 15),
+                      label: const Text(
+                        'Gerar link GPS',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      onPressed: () {
+                        final ws =
+                            ref.read(hourglassWorkspaceStreamProvider).value ??
+                            const HourglassWorkspace();
+                        final addrs = ws.territoryAddresses
+                            .where((a) => a.territoryId == territory.id)
+                            .toList();
+                        final autoUrl =
+                            HourglassTerritoryKmlExporter.buildAutoGoogleMapsUrl(
+                              territory: territory,
+                              addresses: addrs,
+                            );
+                        if (autoUrl.isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Desenhe um polígono ou adicione GPS antes de gerar o link.',
+                              ),
+                            ),
+                          );
+                          return;
+                        }
+                        urlCtrl.text = autoUrl;
+                      },
+                    ),
+                    TextButton.icon(
+                      key: const Key('btn_export_territory_kml'),
+                      icon: const Icon(Icons.download_rounded, size: 15),
+                      label: const Text(
+                        'Exportar KML (Google My Maps)',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      onPressed: () async {
+                        final ws =
+                            ref.read(hourglassWorkspaceStreamProvider).value ??
+                            const HourglassWorkspace();
+                        final addrs = ws.territoryAddresses
+                            .where((a) => a.territoryId == territory.id)
+                            .toList();
+                        final bytes =
+                            HourglassTerritoryKmlExporter.buildKmlBytes(
+                              territory: territory,
+                              addresses: addrs,
+                            );
+                        final safe = territory.number.trim().replaceAll(
+                          RegExp(r'[^A-Za-z0-9_-]'),
+                          '_',
+                        );
+                        await BinaryFileSaver.saveBytes(
+                          fileName: 'territorio_$safe.kml',
+                          bytes: bytes,
+                          mimeType: 'application/vnd.google-earth.kml+xml',
+                          dialogTitle: 'Exportar KML para Google My Maps',
+                        );
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'KML "territorio_$safe.kml" exportado! Importe no Google My Maps para atualizar a camada.',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
                   controller: notesCtrl,
                   maxLines: 3,
                   decoration: const InputDecoration(
@@ -272,6 +364,7 @@ Future<HourglassTerritory?> showTerritoryDetailsEditorDialog(
                 notes: notesCtrl.text.trim(),
                 meetingPointPt: meetPtCtrl.text.trim(),
                 meetingPointTicuna: meetTicCtrl.text.trim(),
+                url: urlCtrl.text.trim(),
                 business: isBusiness,
                 disabled: isDisabled,
                 polygonColorHex: colorHex,
@@ -291,6 +384,7 @@ Future<HourglassTerritory?> showTerritoryDetailsEditorDialog(
   notesCtrl.dispose();
   meetPtCtrl.dispose();
   meetTicCtrl.dispose();
+  urlCtrl.dispose();
   return saved;
 }
 

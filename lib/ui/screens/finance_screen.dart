@@ -1612,6 +1612,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     final list = _filterTransactions(ledger);
     final accountById = {for (final a in ledger.accounts) a.id: a};
     final cardById = {for (final c in ledger.creditCards) c.id: c};
+    final runningBalances = ledger.computeAccountRunningBalances();
 
     return CollapsibleFilterHeader(
       hasActiveFilters:
@@ -1810,18 +1811,54 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                             Expanded(
                               child: Text(
                                 t.displayDescription,
+                                overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   fontWeight: FontWeight.bold,
                                 ),
                               ),
                             ),
+                            const SizedBox(width: 8),
                             Text(
                               '${isExp ? '-' : (isInc ? '+' : '')} ${FinanceFormatters.brl(t.amountCents, masked: _maskValues)}',
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,
                                 color: color,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
                             ),
+                            if (runningBalances.containsKey(t.id)) ...[
+                              const SizedBox(width: 10),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .surfaceContainerHighest
+                                      .withValues(alpha: 0.7),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  'Saldo ${FinanceFormatters.brl(runningBalances[t.id]!, masked: _maskValues)}',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: runningBalances[t.id]! < 0
+                                        ? Colors.redAccent
+                                        : Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                         subtitle: Column(

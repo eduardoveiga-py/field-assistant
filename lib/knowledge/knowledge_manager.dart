@@ -953,10 +953,12 @@ class KnowledgeManager {
     if (category != null && category.isNotEmpty && category != 'all') {
       q.where((t) => t.category.equals(category));
     } else {
-      // Categorias internas de documentos oficiais / templates / Hourglass possuem fluxo próprio
+      // Categorias internas de templates / Hourglass possuem fluxo próprio,
+      // mas 'official_letter' (PDFs arquivados em Documentos) DEVE ficar visível.
       q.where(
         (t) =>
-            t.category.like('official_%').not() &
+            (t.category.like('official_%').not() |
+                t.category.equals('official_letter')) &
             t.category.like('hourglass_%').not(),
       );
     }
