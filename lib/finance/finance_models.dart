@@ -1591,38 +1591,109 @@ class FinanceLedger {
     return accounts.first;
   }
 
+  /// Calcula o saldo atualizado **por linha** do extrato, cobrindo:
+  /// - Conta bancária padrão (ex.: Mercado Pago): parte do saldo real atual,
+  ///   **reverte** lançamentos `paid` (mais recente → mais antigo) para o histórico,
+  ///   e **projeta** lançamentos `pending` (mais antigo → mais recente) para mostrar
+  ///   exatamente o impacto futuro (ex.: `+4.646,00` e `-38,90`)!
+  /// - Carteira `Dinheiro em mãos`: calcula a mesma linha do tempo própria e devolve
+  ///   o total atualizado de dinheiro em mãos sempre que a linha envolver a carteira!
+  /// - Compras no cartão (`creditCardId != null && !isCreditCardPayment`) ficam fora
+  ///   do extrato da conta corrente (não alteram o saldo bancário até o pagamento da fatura).
+  Map<
+    String,
+    ({int balanceCents, bool isProjected, String label, bool isWallet})
+  >
+  computeStatementBalancesInOrder(List<FinanceTransaction> allSortedDesc) {
+    final def = defaultBankAccount;
+    final walletsById = {
+      for (final a in accounts)
+        if (a.type == FinanceAccountType.wallet) a.id: a,
+    };
+    final result =
+        <
+          String,
+          ({int balanceCents, bool isProjected, String label, bool isWallet})
+        >{};
+
+    void computeForAccount(
+      FinanceAccount acc, {
+      required String label,
+      required bool isWallet,
+    }) {
+      bool touchesAccount(FinanceTransaction t) {
+        if (t.creditCardId != null && !t.isCreditCardPayment) return false;
+        return t.accountId == acc.id || t.destinationAccountId == acc.id;
+      }
+
+      int signedDeltaFor(FinanceTransaction t) {
+        if (t.type == FinanceTransactionType.transfer) {
+          if (t.accountId == acc.id && t.destinationAccountId == acc.id) {
+            return 0;
+          }
+          if (t.accountId == acc.id) return -t.amountCents;
+          if (t.destinationAccountId == acc.id) return t.amountCents;
+          return 0;
+        }
+        if (t.accountId != acc.id) return 0;
+        return t.type == FinanceTransactionType.income
+            ? t.amountCents
+            : -t.amountCents;
+      }
+
+      // 1. Passado/realizado (paid): mais recente -> mais antigo, revertendo a partir do saldo real atual.
+      var histBal = acc.balanceCents;
+      for (final t in allSortedDesc) {
+        if (!touchesAccount(t) || t.status != FinanceTransactionStatus.paid) {
+          continue;
+        }
+        result[t.id] = (
+          balanceCents: histBal,
+          isProjected: false,
+          label: label,
+          isWallet: isWallet,
+        );
+        histBal -= signedDeltaFor(t);
+      }
+
+      // 2. Futuro/pendente (pending): mais antigo -> mais recente, somando/subtraindo do saldo real atual!
+      var projBal = acc.balanceCents;
+      for (final t in allSortedDesc.reversed) {
+        if (!touchesAccount(t) ||
+            t.status != FinanceTransactionStatus.pending) {
+          continue;
+        }
+        projBal += signedDeltaFor(t);
+        result[t.id] = (
+          balanceCents: projBal,
+          isProjected: true,
+          label: label,
+          isWallet: isWallet,
+        );
+      }
+    }
+
+    // Calcula primeiro a conta padrão; depois sobrescreve linhas de carteira com o total de Dinheiro em mãos.
+    if (def != null) {
+      computeForAccount(def, label: def.name, isWallet: false);
+    }
+    for (final w in walletsById.values) {
+      if (w.id == def?.id) continue;
+      computeForAccount(w, label: 'Mãos', isWallet: true);
+    }
+    return result;
+  }
+
   /// Calcula o saldo atualizado da **conta padrão** (ex.: Mercado Pago) após cada
   /// movimentação em [displayOrder] (ordem mais recente → mais antiga).
-  /// Mesmo quando uma linha é de outra conta (ex.: Dinheiro em mãos) ou compra no
-  /// cartão, devolve o saldo que a conta padrão tinha naquele exato ponto do extrato
-  /// para evitar misturar saldos de contas diferentes!
   Map<String, int> computeDefaultAccountBalancesInOrder(
     List<FinanceTransaction> displayOrder,
   ) {
-    final def = defaultBankAccount;
-    if (def == null) return const {};
-    var running = def.balanceCents;
-    final result = <String, int>{};
-
-    for (final t in displayOrder) {
-      result[t.id] = running;
-      if (t.status != FinanceTransactionStatus.paid) continue;
-      if (t.creditCardId != null && !t.isCreditCardPayment) continue;
-      if (t.type == FinanceTransactionType.transfer) {
-        if (t.accountId == def.id) {
-          running += t.amountCents;
-        } else if (t.destinationAccountId == def.id) {
-          running -= t.amountCents;
-        }
-      } else if (t.accountId == def.id) {
-        if (t.type == FinanceTransactionType.income) {
-          running -= t.amountCents;
-        } else if (t.type == FinanceTransactionType.expense) {
-          running += t.amountCents;
-        }
-      }
-    }
-    return result;
+    final full = computeStatementBalancesInOrder(displayOrder);
+    return {
+      for (final e in full.entries)
+        if (!e.value.isWallet) e.key: e.value.balanceCents,
+    };
   }
 
   /// Calcula o saldo atualizado (extrato bancário) após cada movimentação `paid`

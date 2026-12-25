@@ -112,8 +112,89 @@ void main() {
     expect(ledger.defaultBankAccount?.id, 'mp');
     final map = ledger.computeDefaultAccountBalancesInOrder(txs);
     // Saída em dinheiro não altera o saldo de Mercado Pago (627,51)
-    expect(map['tx-cash'], 62751);
+    expect(map['tx-cash'], isNull);
     expect(map['tx-mp-1'], 62751);
     expect(map['tx-mp-2'], 65951);
+
+    final full = ledger.computeStatementBalancesInOrder(txs);
+    // Carteira Dinheiro em mãos mostra o próprio total (107,00)
+    expect(full['tx-cash']?.isWallet, isTrue);
+    expect(full['tx-cash']?.balanceCents, 10700);
+  });
+
+  test('computeStatementBalancesInOrder projects future pending movements forward from current balance', () {
+    final now = DateTime(2026, 12, 25);
+    const mp = FinanceAccount(
+      id: 'mp',
+      name: 'Mercado Pago',
+      type: FinanceAccountType.checking,
+      balanceCents: 54571, // R$ 545,71
+    );
+    final txsDesc = const [
+      FinanceTransaction(
+        id: 'tx-tim',
+        type: FinanceTransactionType.expense,
+        amountCents: 3890, // -38,90 pendente
+        description: 'TIM Black',
+        accountId: 'mp',
+        dateIso: '2026-12-30',
+        status: FinanceTransactionStatus.pending,
+      ),
+      FinanceTransaction(
+        id: 'tx-ajuda',
+        type: FinanceTransactionType.income,
+        amountCents: 464600, // +4.646,00 pendente
+        description: 'Ajuda de manutenção',
+        accountId: 'mp',
+        dateIso: '2026-12-30',
+        status: FinanceTransactionStatus.pending,
+      ),
+      FinanceTransaction(
+        id: 'tx-card',
+        type: FinanceTransactionType.expense,
+        amountCents: 1390, // compra no cartão não altera conta corrente
+        description: 'Prime Vídeo (1/12)',
+        creditCardId: 'card-mp',
+        dateIso: '2026-12-28',
+        status: FinanceTransactionStatus.pending,
+      ),
+      FinanceTransaction(
+        id: 'tx-shopee',
+        type: FinanceTransactionType.expense,
+        amountCents: 1990, // -19,90 pago
+        description: 'Shopee VIP',
+        accountId: 'mp',
+        dateIso: '2026-12-24',
+        status: FinanceTransactionStatus.paid,
+      ),
+      FinanceTransaction(
+        id: 'tx-bolacha',
+        type: FinanceTransactionType.expense,
+        amountCents: 1500, // -15,00 pago
+        description: 'Bolacha',
+        accountId: 'mp',
+        dateIso: '2026-12-20',
+        status: FinanceTransactionStatus.paid,
+      ),
+    ];
+    final ledger = FinanceLedger(
+      updatedAt: now,
+      accounts: const [mp],
+      transactions: txsDesc,
+    );
+    final full = ledger.computeStatementBalancesInOrder(txsDesc);
+    // Histórico (paid): andando para trás a partir de 545,71
+    expect(full['tx-shopee']?.isProjected, isFalse);
+    expect(full['tx-shopee']?.balanceCents, 54571);
+    expect(full['tx-bolacha']?.balanceCents, 56561);
+    // Cartão não afeta saldo bancário diretamente
+    expect(full.containsKey('tx-card'), isFalse);
+    // Projeção (pending): andando para frente (mais antigo -> mais recente)
+    // tx-ajuda vem primeiro na ordem reversa: 545,71 + 4.646,00 = 5.191,71
+    expect(full['tx-ajuda']?.isProjected, isTrue);
+    expect(full['tx-ajuda']?.balanceCents, 519171);
+    // tx-tim vem depois: 5.191,71 - 38,90 = 5.152,81
+    expect(full['tx-tim']?.isProjected, isTrue);
+    expect(full['tx-tim']?.balanceCents, 515281);
   });
 }

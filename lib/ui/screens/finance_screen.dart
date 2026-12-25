@@ -1657,13 +1657,11 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
     final list = _filterTransactions(ledger);
     final accountById = {for (final a in ledger.accounts) a.id: a};
     final cardById = {for (final c in ledger.creditCards) c.id: c};
-    final defaultAcc = ledger.defaultBankAccount;
     final allSortedDesc = List<FinanceTransaction>.from(ledger.transactions)
       ..sort((a, b) => b.dateIso.compareTo(a.dateIso));
-    final defaultBalances = ledger.computeDefaultAccountBalancesInOrder(
+    final statementBalances = ledger.computeStatementBalancesInOrder(
       allSortedDesc,
     );
-    final runningBalances = ledger.computeAccountRunningBalances();
 
     return CollapsibleFilterHeader(
       hasActiveFilters:
@@ -1879,67 +1877,57 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen>
                                 ],
                               ),
                             ),
-                            if (defaultAcc != null &&
-                                defaultBalances.containsKey(t.id)) ...[
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .surfaceContainerHighest
-                                      .withValues(alpha: 0.7),
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: Text(
-                                  'Saldo ${defaultAcc.name}: ${FinanceFormatters.brl(defaultBalances[t.id]!, masked: _maskValues)}',
-                                  style: TextStyle(
-                                    fontSize: 10.2,
-                                    fontWeight: FontWeight.w600,
-                                    color: defaultBalances[t.id]! < 0
-                                        ? Colors.redAccent
-                                        : Theme.of(context)
-                                              .colorScheme
-                                              .onSurfaceVariant,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
+                            if (statementBalances.containsKey(t.id)) ...[
+                              () {
+                                final sb = statementBalances[t.id]!;
+                                final prefix = sb.isProjected
+                                    ? 'Proj. ${sb.label}'
+                                    : 'Saldo ${sb.label}';
+                                return Padding(
+                                  padding: const EdgeInsets.only(left: 8),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: sb.isProjected
+                                          ? AppTheme.primaryBlue.withValues(
+                                              alpha: 0.14,
+                                            )
+                                          : (sb.isWallet
+                                                ? const Color(0xFF0D9488)
+                                                      .withValues(alpha: 0.14)
+                                                : Theme.of(context)
+                                                      .colorScheme
+                                                      .surfaceContainerHighest
+                                                      .withValues(alpha: 0.7)),
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Text(
+                                      '$prefix: ${FinanceFormatters.brl(sb.balanceCents, masked: _maskValues)}',
+                                      style: TextStyle(
+                                        fontSize: 10.2,
+                                        fontWeight: FontWeight.w600,
+                                        color: sb.balanceCents < 0
+                                            ? Colors.redAccent
+                                            : (sb.isProjected
+                                                  ? AppTheme.primaryBlue
+                                                  : (sb.isWallet
+                                                        ? const Color(
+                                                            0xFF0D9488,
+                                                          )
+                                                        : Theme.of(context)
+                                                              .colorScheme
+                                                              .onSurfaceVariant)),
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ),
-                            ] else if (runningBalances.containsKey(t.id)) ...[
-                              const SizedBox(width: 10),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .surfaceContainerHighest
-                                      .withValues(alpha: 0.7),
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: Text(
-                                  'Saldo ${FinanceFormatters.brl(runningBalances[t.id]!, masked: _maskValues)}',
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: runningBalances[t.id]! < 0
-                                        ? Colors.redAccent
-                                        : Theme.of(context)
-                                              .colorScheme
-                                              .onSurfaceVariant,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                              ),
+                                );
+                              }(),
                             ],
                           ],
                         ),

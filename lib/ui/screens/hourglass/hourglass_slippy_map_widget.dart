@@ -106,6 +106,8 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
   double _lastTrackpadScale = 1.0;
   bool _hasFittedInitial = false;
   Size _lastViewportSize = const Size(520, 360);
+  int? _draggingVertexIndex;
+  GeoPointLatLng? _draggingVertexGeo;
 
   @override
   void initState() {
@@ -562,50 +564,76 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                     : const Color(0xFFE2E8F0),
                 child: Stack(
                   children: [
-                    // 1. Azulejos reais do mapa (cache disco + OSM Z17+ detalhado + .mbtiles offline)
-                    for (var tx = minTx; tx <= maxTx; tx++)
-                      for (var ty = minTy; ty <= maxTy; ty++)
-                        Positioned(
-                          key: ValueKey('hg_pos_${tileZoom}_${tx}_$ty'),
-                          left: tx * tileDrawSize - originPx,
-                          top: ty * tileDrawSize - originPy,
-                          child: CachedTileWidget(
-                            key: ValueKey(
-                              'hg_tile_${_style.id}_${_preferStreetDetail ? 1 : 0}_${tileZoom}_${tx}_$ty',
-                            ),
-                            z: tileZoom,
-                            x: tx,
-                            y: ty,
-                            size: tileDrawSize,
-                            isDark: isDark,
-                            layerStyle: _style,
-                            preferOnlineStreetDetail: _preferStreetDetail,
-                          ),
+                    // 1. Azulejos reais do mapa isolados em RepaintBoundary para não repintar
+                    //    durante arraste de vértices / edição de polígonos (60 FPS no iPad/Web).
+                    Positioned.fill(
+                      child: RepaintBoundary(
+                        child: Stack(
+                          children: [
+                            for (var tx = minTx; tx <= maxTx; tx++)
+                              for (var ty = minTy; ty <= maxTy; ty++)
+                                Positioned(
+                                  key: ValueKey('hg_pos_${tileZoom}_${tx}_$ty'),
+                                  left: tx * tileDrawSize - originPx,
+                                  top: ty * tileDrawSize - originPy,
+                                  child: CachedTileWidget(
+                                    key: ValueKey(
+                                      'hg_tile_${_style.id}_${_preferStreetDetail ? 1 : 0}_${tileZoom}_${tx}_$ty',
+                                    ),
+                                    z: tileZoom,
+                                    x: tx,
+                                    y: ty,
+                                    size: tileDrawSize,
+                                    isDark: isDark,
+                                    layerStyle: _style,
+                                    preferOnlineStreetDetail:
+                                        _preferStreetDetail,
+                                  ),
+                                ),
+                          ],
                         ),
+                      ),
+                    ),
 
                     // 2. Polígonos vetoriais GeoJSON & rascunho em edição & hastes de pinos
                     Positioned.fill(
-                      child: IgnorePointer(
-                        child: CustomPaint(
-                          key: ValueKey(
-                            'hg_poly_${widget.layers.length}_${widget.layers.fold<int>(0, (s, l) => s + l.polygons.fold<int>(0, (ps, r) => ps + r.length))}_${widget.backdropPolygons.length}_${widget.backdropFillOpacity.toStringAsFixed(2)}_${draftPts.length}_${widget.editingTerritoryId ?? -1}_${widget.editingPolygonIndex ?? -1}',
-                          ),
-                          painter: _SlippyPolygonPainter(
-                            layers: widget.layers,
-                            backdropPolygons: widget.backdropPolygons,
-                            backdropFillOpacity: widget.backdropFillOpacity,
-                            draftRing: draftPts,
-                            editingTerritoryId: widget.editingTerritoryId,
-                            editingPolygonIndex: widget.editingPolygonIndex,
-                            project: toScreen,
-                            displacedPins: [
-                              for (final p in singleLayerPins)
-                                if (p.isDisplaced)
-                                  (
-                                    exact: Offset(p.x, p.y),
-                                    pin: Offset(p.pinX, p.pinY),
-                                  ),
-                            ],
+                      child: RepaintBoundary(
+                        child: IgnorePointer(
+                          child: CustomPaint(
+                            key: ValueKey(
+                              'hg_poly_${widget.layers.length}_${widget.layers.fold<int>(0, (s, l) => s + l.polygons.fold<int>(0, (ps, r) => ps + r.length))}_${widget.backdropPolygons.length}_${widget.backdropFillOpacity.toStringAsFixed(2)}_${draftPts.length}_${widget.editingTerritoryId ?? -1}_${widget.editingPolygonIndex ?? -1}',
+                            ),
+                            painter: _SlippyPolygonPainter(
+                              layers: widget.layers,
+                              backdropPolygons: widget.backdropPolygons,
+                              backdropFillOpacity: widget.backdropFillOpacity,
+                              draftRing:
+                                  (_draggingVertexIndex != null &&
+                                      _draggingVertexGeo != null &&
+                                      _draggingVertexIndex! < draftPts.length)
+                                  ? [
+                                      for (
+                                        var di = 0;
+                                        di < draftPts.length;
+                                        di++
+                                      )
+                                        di == _draggingVertexIndex
+                                            ? _draggingVertexGeo!
+                                            : draftPts[di],
+                                    ]
+                                  : draftPts,
+                              editingTerritoryId: widget.editingTerritoryId,
+                              editingPolygonIndex: widget.editingPolygonIndex,
+                              project: toScreen,
+                              displacedPins: [
+                                for (final p in singleLayerPins)
+                                  if (p.isDisplaced)
+                                    (
+                                      exact: Offset(p.x, p.y),
+                                      pin: Offset(p.pinX, p.pinY),
+                                    ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -896,9 +924,11 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                             );
                           }(),
 
-                    // 6. Pontos médios (+) para inserir vértices entre marcações + alças arrastáveis
+                    // 6. Pontos médios (+) apenas em segmentos >= 34px e fora do arraste ativo
+                    //    (evita centenas de widgets pesados em polígonos grandes como Bairros.kmz!)
                     if (widget.mode ==
                             HourglassMapInteractionMode.drawPolygon &&
+                        _draggingVertexIndex == null &&
                         draftPts.length >= 2 &&
                         widget.onDraftMidpointTap != null)
                       for (
@@ -912,11 +942,19 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                         () {
                           final a = draftPts[i];
                           final b = draftPts[(i + 1) % draftPts.length];
+                          final spA = toScreen(a);
+                          final spB = toScreen(b);
+                          if ((spA - spB).distance < 34.0) {
+                            return const SizedBox.shrink();
+                          }
                           final mid = GeoPointLatLng(
                             (a.latitude + b.latitude) / 2.0,
                             (a.longitude + b.longitude) / 2.0,
                           );
-                          final sp = toScreen(mid);
+                          final sp = Offset(
+                            (spA.dx + spB.dx) / 2.0,
+                            (spA.dy + spB.dy) / 2.0,
+                          );
                           if (sp.dx < -20 ||
                               sp.dy < -20 ||
                               sp.dx > vw + 20 ||
@@ -926,34 +964,25 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                           return Positioned(
                             left: sp.dx - 10,
                             top: sp.dy - 10,
-                            child: Tooltip(
-                              message: 'Inserir novo vértice aqui',
-                              child: GestureDetector(
-                                onTap: () =>
-                                    widget.onDraftMidpointTap?.call(i, mid),
-                                child: Container(
-                                  width: 20,
-                                  height: 20,
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.92),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: const Color(0xFFD97706),
-                                      width: 1.6,
-                                    ),
-                                    boxShadow: const [
-                                      BoxShadow(
-                                        color: Colors.black26,
-                                        blurRadius: 2,
-                                      ),
-                                    ],
+                            child: GestureDetector(
+                              onTap: () =>
+                                  widget.onDraftMidpointTap?.call(i, mid),
+                              child: Container(
+                                width: 20,
+                                height: 20,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.92),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: const Color(0xFFD97706),
+                                    width: 1.5,
                                   ),
-                                  child: const Icon(
-                                    Icons.add,
-                                    size: 13,
-                                    color: Color(0xFFD97706),
-                                  ),
+                                ),
+                                child: const Icon(
+                                  Icons.add,
+                                  size: 13,
+                                  color: Color(0xFFD97706),
                                 ),
                               ),
                             ),
@@ -962,7 +991,12 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                     if (widget.mode == HourglassMapInteractionMode.drawPolygon)
                       for (var i = 0; i < draftPts.length; i++)
                         () {
-                          final sp = toScreen(draftPts[i]);
+                          final isDraggingThis = _draggingVertexIndex == i;
+                          final activePt =
+                              (isDraggingThis && _draggingVertexGeo != null)
+                              ? _draggingVertexGeo!
+                              : draftPts[i];
+                          final sp = toScreen(activePt);
                           if (sp.dx < -24 ||
                               sp.dy < -24 ||
                               sp.dx > vw + 24 ||
@@ -977,19 +1011,42 @@ class _HourglassSlippyMapWidgetState extends State<HourglassSlippyMapWidget> {
                               onTap: () => widget.onDraftVertexTap?.call(i),
                               onLongPress: () =>
                                   widget.onDraftVertexLongPress?.call(i),
+                              onPanStart: (_) {
+                                setState(() {
+                                  _draggingVertexIndex = i;
+                                  _draggingVertexGeo = draftPts[i];
+                                });
+                              },
                               onPanUpdate: (details) {
-                                final curScreen = toScreen(draftPts[i]);
+                                final curPt = _draggingVertexGeo ?? draftPts[i];
+                                final curScreen = toScreen(curPt);
                                 final movedGeo = toGeo(
                                   curScreen + details.delta,
                                 );
-                                widget.onDraftVertexMoved?.call(i, movedGeo);
+                                setState(() => _draggingVertexGeo = movedGeo);
+                              },
+                              onPanEnd: (_) {
+                                final finalGeo = _draggingVertexGeo;
+                                setState(() {
+                                  _draggingVertexIndex = null;
+                                  _draggingVertexGeo = null;
+                                });
+                                if (finalGeo != null) {
+                                  widget.onDraftVertexMoved?.call(i, finalGeo);
+                                }
+                              },
+                              onPanCancel: () {
+                                setState(() {
+                                  _draggingVertexIndex = null;
+                                  _draggingVertexGeo = null;
+                                });
                               },
                               child: Container(
-                                width: 28,
-                                height: 28,
+                                width: isDraggingThis ? 32 : 24,
+                                height: isDraggingThis ? 32 : 24,
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
-                                  color: selected
+                                  color: selected || isDraggingThis
                                       ? const Color(0xFFDC2626)
                                       : const Color(0xFF0284C7),
                                   shape: BoxShape.circle,
@@ -1370,11 +1427,13 @@ class _SlippyPolygonPainter extends CustomPainter {
       for (final ring in bg.rings) {
         if (ring.length < 3) continue;
         final path = Path();
-        final first = project(ring.first);
-        path.moveTo(first.dx, first.dy);
+        var lastPt = project(ring.first);
+        path.moveTo(lastPt.dx, lastPt.dy);
         for (var i = 1; i < ring.length; i++) {
           final p = project(ring[i]);
+          if ((p - lastPt).distanceSquared < 0.36) continue;
           path.lineTo(p.dx, p.dy);
+          lastPt = p;
         }
         path.close();
         canvas.drawPath(path, bgFill);
