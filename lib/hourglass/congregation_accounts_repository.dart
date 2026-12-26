@@ -1,13 +1,15 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:drift/drift.dart' as drift;
+import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
 import '../database/app_database.dart';
+import '../database/repository.dart';
+import '../sync/supabase_sync_service.dart';
 import 'congregation_accounts_models.dart';
 
 /// Resultado da geração do arquivo ZIP das contas da congregação.
@@ -25,18 +27,23 @@ class CongregationAuditZipResult {
   });
 }
 
-/// Repositório Offline-First + E2EE para o módulo Contas da Congregação (S-27b-T Ba 2/26).
+/// Repositório Offline-First + E2EE Multi-dispositivo para Contas da Congregação (S-27b-T Ba 2/26).
 ///
-/// - Metadados sincronizados via slice dedicado em `knowledge_notes`
-///   (`hourglass-cong-accounts-v1`).
-/// - Bytes dos documentos (PDFs, comprovantes, extratos, planilhas) armazenados em
-///   `app_kv_store` (`cong_acc_doc_<id>`) para visualização, assinatura e exportação ZIP
-///   100% offline em Web/iOS/Windows/Linux/macOS (sem `dart:io`).
+/// - Metadados sincronizados via slice dedicado em `knowledge_notes` (`hourglass-cong-accounts-v1`).
+/// - Binários (PDFs, imagens, comprovantes, planilhas) salvos localmente em `app_kv_store`
+///   (`doc_bytes_<id>`) **E** registrados em `knowledge_documents` (`category: 'hourglass_cong_account'`)
+///   + `sync_queue`, reutilizando o pipeline E2EE AES-256-GCM já existente do app (`knowledge_vault`
+///   / Google Drive cifrado) para sincronização simultânea entre iPad, iPhone, PC PWA e Desktop!
 class CongregationAccountsRepository {
   static const String sliceId = 'hourglass-cong-accounts-v1';
   static const String category = 'hourglass_cong_accounts';
-  static const String docBytesKeyPrefix = 'cong_acc_doc_';
+  static const String docCategory = 'hourglass_cong_account';
+  static const String docBytesKeyPrefix = 'doc_bytes_';
+  static const String legacyDocBytesKeyPrefix = 'cong_acc_doc_';
   static const int webWarningSizeBytes = 4 * 1024 * 1024; // 4 MiB
+
+  /// Cache em RAM de sessão para PDFs > 4 MiB na Web/PWA (evita estourar cota IndexedDB/Safari).
+  static final Map<String, Uint8List> _sessionLargeCache = {};
 
   final AppDatabase db;
   final Uuid _uuid = const Uuid();
@@ -82,21 +89,7 @@ class CongregationAccountsRepository {
       final inserted = await (db.select(
         db.knowledgeNotes,
       )..where((t) => t.id.equals(sliceId))).getSingle();
-      await db
-          .into(db.syncQueue)
-          .insert(
-            SyncQueueCompanion.insert(
-              id: _uuid.v4(),
-              entityType: 'knowledge_notes',
-              entityId: sliceId,
-              operation: 'INSERT',
-              payload: jsonEncode(
-                SyncTimestamp.normalizeMapDates(inserted.toJson()),
-              ),
-              createdAt: now,
-              status: const drift.Value('pending'),
-            ),
-          );
+      await _enqueueKnowledgeNoteSync(inserted, 'INSERT', now);
     } else {
       await (db.update(
         db.knowledgeNotes,
@@ -110,13 +103,111 @@ class CongregationAccountsRepository {
       final updated = await (db.select(
         db.knowledgeNotes,
       )..where((t) => t.id.equals(sliceId))).getSingle();
+      await _enqueueKnowledgeNoteSync(updated, 'UPDATE', now);
+    }
+  }
+
+  Future<void> _enqueueKnowledgeNoteSync(
+    KnowledgeNoteEntry entry,
+    String op,
+    DateTime now,
+  ) async {
+    await db
+        .into(db.syncQueue)
+        .insert(
+          SyncQueueCompanion.insert(
+            id: _uuid.v4(),
+            entityType: 'knowledge_notes',
+            entityId: entry.id,
+            operation: op,
+            payload: jsonEncode(
+              SyncTimestamp.normalizeMapDates(entry.toJson()),
+            ),
+            createdAt: now,
+            status: const drift.Value('pending'),
+          ),
+        );
+  }
+
+  Future<void> _upsertSyncedKnowledgeDocument({
+    required String docId,
+    required String fileName,
+    required String fileType,
+    required int fileSize,
+    required String periodKey,
+    required String slotKey,
+    required String notes,
+    bool deleted = false,
+  }) async {
+    final now = DateTime.now().toUtc();
+    final existing = await (db.select(
+      db.knowledgeDocuments,
+    )..where((t) => t.id.equals(docId))).getSingleOrNull();
+
+    if (existing == null) {
+      await db
+          .into(db.knowledgeDocuments)
+          .insert(
+            KnowledgeDocumentsCompanion.insert(
+              id: docId,
+              title: fileName,
+              fileName: fileName,
+              fileType: fileType,
+              fileSize: fileSize,
+              filePath: 'doc_bytes://$docId',
+              description: drift.Value(notes),
+              tags: drift.Value(
+                jsonEncode(['hourglass_contas', 's27b', periodKey, slotKey]),
+              ),
+              category: const drift.Value(docCategory),
+              createdAt: now,
+              updatedAt: now,
+              deletedAt: deleted ? drift.Value(now) : const drift.Value(null),
+            ),
+          );
+      final inserted = await (db.select(
+        db.knowledgeDocuments,
+      )..where((t) => t.id.equals(docId))).getSingle();
       await db
           .into(db.syncQueue)
           .insert(
             SyncQueueCompanion.insert(
               id: _uuid.v4(),
-              entityType: 'knowledge_notes',
-              entityId: sliceId,
+              entityType: 'knowledge_documents',
+              entityId: docId,
+              operation: 'INSERT',
+              payload: jsonEncode(
+                SyncTimestamp.normalizeMapDates(inserted.toJson()),
+              ),
+              createdAt: now,
+              status: const drift.Value('pending'),
+            ),
+          );
+    } else {
+      await (db.update(
+        db.knowledgeDocuments,
+      )..where((t) => t.id.equals(docId))).write(
+        KnowledgeDocumentsCompanion(
+          title: drift.Value(fileName),
+          fileName: drift.Value(fileName),
+          fileType: drift.Value(fileType),
+          fileSize: drift.Value(fileSize),
+          description: drift.Value(notes),
+          updatedAt: drift.Value(now),
+          deletedAt: deleted ? drift.Value(now) : const drift.Value(null),
+          revision: drift.Value(existing.revision + 1),
+        ),
+      );
+      final updated = await (db.select(
+        db.knowledgeDocuments,
+      )..where((t) => t.id.equals(docId))).getSingle();
+      await db
+          .into(db.syncQueue)
+          .insert(
+            SyncQueueCompanion.insert(
+              id: _uuid.v4(),
+              entityType: 'knowledge_documents',
+              entityId: docId,
               operation: 'UPDATE',
               payload: jsonEncode(
                 SyncTimestamp.normalizeMapDates(updated.toJson()),
@@ -128,7 +219,8 @@ class CongregationAccountsRepository {
     }
   }
 
-  /// Salva os bytes de um documento em `app_kv_store` e retorna o registro atualizado.
+  /// Adiciona um documento com **renomeação padronizada S-27b** e enfileira
+  /// automaticamente para sincronização E2EE multi-dispositivo!
   Future<CongregationAccountDoc> addDocument({
     required AccountFolderScope scope,
     required String periodKey,
@@ -138,15 +230,53 @@ class CongregationAccountsRepository {
     required Uint8List bytes,
     String notes = '',
     bool signed = false,
+    bool autoRename = true,
   }) async {
+    final state = await loadState();
+    final seq =
+        state.documents
+            .where(
+              (d) =>
+                  d.scope == scope &&
+                  d.normalizedMonthKey ==
+                      (periodKey.contains('/')
+                          ? periodKey.split('/').last
+                          : periodKey) &&
+                  d.slotKey == slotKey,
+            )
+            .length +
+        1;
+    final finalName = autoRename
+        ? CongregationAccountsState.buildStandardizedFileName(
+            scope: scope,
+            periodKey: periodKey,
+            slotKey: slotKey,
+            originalFileName: fileName,
+            sequenceNumber: seq,
+            signed: signed,
+          )
+        : fileName;
+
     final docId = _uuid.v4();
     await _saveBinaryBytes(docId, bytes);
+    final ext = _extractExt(finalName);
+    await _upsertSyncedKnowledgeDocument(
+      docId: docId,
+      fileName: finalName,
+      fileType: ext,
+      fileSize: bytes.length,
+      periodKey: periodKey,
+      slotKey: slotKey,
+      notes: notes,
+    );
+
     final doc = CongregationAccountDoc(
       id: docId,
       scope: scope,
       periodKey: periodKey,
       slotKey: slotKey,
-      fileName: fileName,
+      fileName: finalName,
+      originalFileName: fileName,
       mimeType: mimeType,
       sizeBytes: bytes.length,
       uploadedAt: DateTime.now().toUtc(),
@@ -154,12 +284,11 @@ class CongregationAccountsRepository {
       signed: signed,
       hasBinary: true,
     );
-    final state = await loadState();
     await saveState(state.copyWith(documents: [doc, ...state.documents]));
     return doc;
   }
 
-  /// Substitui os bytes de um documento existente (ex.: após assinar o PDF).
+  /// Substitui os bytes de um documento existente (ex.: após assinar o PDF) e re-sincroniza via E2EE.
   Future<void> replaceDocumentBytes({
     required String docId,
     required Uint8List newBytes,
@@ -168,17 +297,83 @@ class CongregationAccountsRepository {
   }) async {
     await _saveBinaryBytes(docId, newBytes);
     final state = await loadState();
+    CongregationAccountDoc? target;
     final updated = state.documents.map((d) {
       if (d.id != docId) return d;
-      return d.copyWith(
+      final isSigned = signed ?? d.signed;
+      var fname = newFileName ?? d.fileName;
+      if (isSigned && !fname.toLowerCase().contains('_assinado')) {
+        final dot = fname.lastIndexOf('.');
+        fname = dot != -1
+            ? '${fname.substring(0, dot)}_assinado${fname.substring(dot)}'
+            : '${fname}_assinado.pdf';
+      }
+      target = d.copyWith(
         sizeBytes: newBytes.length,
-        fileName: newFileName ?? d.fileName,
-        signed: signed ?? d.signed,
+        fileName: fname,
+        signed: isSigned,
         hasBinary: true,
         uploadedAt: DateTime.now().toUtc(),
       );
+      return target!;
     }).toList();
+    if (target != null) {
+      await _upsertSyncedKnowledgeDocument(
+        docId: docId,
+        fileName: target!.fileName,
+        fileType: _extractExt(target!.fileName),
+        fileSize: newBytes.length,
+        periodKey: target!.periodKey,
+        slotKey: target!.slotKey,
+        notes: target!.notes,
+      );
+    }
     await saveState(state.copyWith(documents: updated));
+  }
+
+  /// Padroniza os nomes de todos os arquivos já cadastrados conforme S-27b-T Ba 2/26.
+  Future<int> standardizeAllFileNames() async {
+    final state = await loadState();
+    final counters = <String, int>{};
+    int changed = 0;
+    final updated = <CongregationAccountDoc>[];
+
+    // Percorre em ordem cronológica ascendente para manter _01, _02 estáveis
+    final ordered = List<CongregationAccountDoc>.from(state.documents)
+      ..sort((a, b) => a.uploadedAt.compareTo(b.uploadedAt));
+
+    for (final d in ordered) {
+      final bucket = '${d.scope.id}|${d.normalizedMonthKey}|${d.slotKey}';
+      final seq = (counters[bucket] ?? 0) + 1;
+      counters[bucket] = seq;
+      final stdName = CongregationAccountsState.buildStandardizedFileName(
+        scope: d.scope,
+        periodKey: d.periodKey,
+        slotKey: d.slotKey,
+        originalFileName: d.originalFileName.isNotEmpty
+            ? d.originalFileName
+            : d.fileName,
+        sequenceNumber: seq,
+        signed: d.signed,
+      );
+      if (stdName != d.fileName) {
+        changed++;
+        await _upsertSyncedKnowledgeDocument(
+          docId: d.id,
+          fileName: stdName,
+          fileType: _extractExt(stdName),
+          fileSize: d.sizeBytes,
+          periodKey: d.periodKey,
+          slotKey: d.slotKey,
+          notes: d.notes,
+        );
+      }
+      updated.add(d.copyWith(fileName: stdName));
+    }
+
+    updated.sort((a, b) => b.uploadedAt.compareTo(a.uploadedAt));
+    await saveState(state.copyWith(documents: updated));
+    return changed;
   }
 
   Future<void> updateDocumentMeta({
@@ -188,107 +383,194 @@ class CongregationAccountsRepository {
     bool? signed,
   }) async {
     final state = await loadState();
+    CongregationAccountDoc? target;
     final updated = state.documents.map((d) {
       if (d.id != docId) return d;
-      return d.copyWith(
+      target = d.copyWith(
         notes: notes ?? d.notes,
         fileName: fileName ?? d.fileName,
         signed: signed ?? d.signed,
       );
+      return target!;
     }).toList();
+    if (target != null) {
+      await _upsertSyncedKnowledgeDocument(
+        docId: docId,
+        fileName: target!.fileName,
+        fileType: _extractExt(target!.fileName),
+        fileSize: target!.sizeBytes,
+        periodKey: target!.periodKey,
+        slotKey: target!.slotKey,
+        notes: target!.notes,
+      );
+    }
     await saveState(state.copyWith(documents: updated));
   }
 
   Future<void> deleteDocument(String docId) async {
+    _sessionLargeCache.remove(docId);
     await (db.delete(
       db.appKvStore,
     )..where((t) => t.key.equals('$docBytesKeyPrefix$docId'))).go();
+    await (db.delete(
+      db.appKvStore,
+    )..where((t) => t.key.equals('$legacyDocBytesKeyPrefix$docId'))).go();
+
     final state = await loadState();
+    final target = state.documents.where((d) => d.id == docId).firstOrNull;
+    if (target != null) {
+      await _upsertSyncedKnowledgeDocument(
+        docId: docId,
+        fileName: target.fileName,
+        fileType: _extractExt(target.fileName),
+        fileSize: target.sizeBytes,
+        periodKey: target.periodKey,
+        slotKey: target.slotKey,
+        notes: target.notes,
+        deleted: true,
+      );
+    }
     final updated = state.documents.where((d) => d.id != docId).toList();
     await saveState(state.copyWith(documents: updated));
   }
 
-  Future<Uint8List?> loadDocumentBytes(String docId) async {
-    final row =
-        await (db.select(db.appKvStore)
-              ..where((t) => t.key.equals('$docBytesKeyPrefix$docId')))
-            .getSingleOrNull();
-    if (row == null || row.value.isEmpty) return null;
-    try {
-      return base64Decode(row.value);
-    } catch (e, st) {
-      AppLogger.warning('Falha ao decodificar anexo de contas ($docId)', e, st);
-      return null;
-    }
-  }
+  /// Carrega os bytes de um documento tentando:
+  /// 1. Cache RAM de sessão (arquivos grandes Web > 4 MiB);
+  /// 2. `app_kv_store` (`doc_bytes_<id>` sincronizado via E2EE);
+  /// 3. Chave legada `cong_acc_doc_<id>` (retrocompatibilidade total);
+  /// 4. Cache Web grande do `SupabaseSyncService`;
+  /// 5. Download sob demanda cifrado via E2EE (`knowledge_vault` / Google Drive).
+  Future<Uint8List?> loadDocumentBytes(
+    String docId, {
+    bool fetchRemoteIfMissing = false,
+  }) async {
+    final mem = _sessionLargeCache[docId];
+    if (mem != null && mem.isNotEmpty) return mem;
 
-  /// Move todos os documentos de um mês do Arquivo Corrente para o Arquivo de 7 Anos (§ 52 / Ap. F § 2).
-  Future<int> archiveMonthTo7Years(String monthKey) async {
-    final state = await loadState();
-    final sy = CongregationAccountsState.serviceYearForMonth(monthKey)
-        .replaceAll(' ', '_');
-    int moved = 0;
-    final updatedDocs = state.documents.map((d) {
-      if (d.scope == AccountFolderScope.currentMonth &&
-          d.periodKey == monthKey) {
-        moved++;
-        return d.copyWith(
-          scope: AccountFolderScope.archive7y,
-          periodKey: '$sy/$monthKey',
+    final webCached = getCachedWebDocumentBytes(docId);
+    if (webCached != null && webCached.isNotEmpty) return webCached;
+
+    for (final key in [
+      '$docBytesKeyPrefix$docId',
+      '$legacyDocBytesKeyPrefix$docId',
+    ]) {
+      final row = await (db.select(
+        db.appKvStore,
+      )..where((t) => t.key.equals(key))).getSingleOrNull();
+      if (row != null && row.value.isNotEmpty) {
+        try {
+          return base64Decode(row.value);
+        } catch (e, st) {
+          AppLogger.warning(
+            'Falha ao decodificar anexo de contas ($key)',
+            e,
+            st,
+          );
+        }
+      }
+    }
+
+    if (fetchRemoteIfMissing) {
+      try {
+        final syncService = SupabaseSyncService(
+          db: db,
+          repository: AppRepository(db),
+        );
+        final ok = await syncService.downloadEncryptedMediaOnDemand(
+          tableName: 'knowledge_documents',
+          entityId: docId,
+        );
+        if (ok) {
+          return await loadDocumentBytes(docId, fetchRemoteIfMissing: false);
+        }
+      } catch (e, st) {
+        AppLogger.warning(
+          'Falha ao baixar anexo E2EE sob demanda ($docId)',
+          e,
+          st,
         );
       }
-      return d;
-    }).toList();
-    final remainingMonths = state.currentMonths
-        .where((m) => m != monthKey)
-        .toList();
-    await saveState(
-      state.copyWith(
-        documents: updatedDocs,
-        currentMonths: remainingMonths.isEmpty
-            ? CongregationAccountsState.defaultCurrentMonths()
-            : remainingMonths,
-      ),
-    );
-    return moved;
+    }
+    return null;
   }
 
-  /// Restaura um mês do Arquivo de 7 anos de volta ao Arquivo Corrente.
+  /// Arquiva um mês no Arquivo de 7 Anos (§ 52 / Ap. F § 2) **mantendo-o visível
+  /// no Arquivo Corrente** com o selo `Arquivado (7 anos)`!
+  Future<int> archiveMonthTo7Years(String monthKey) async {
+    final state = await loadState();
+    int count = 0;
+    for (final d in state.documents) {
+      if (d.scope != AccountFolderScope.permanent &&
+          d.normalizedMonthKey == monthKey) {
+        count++;
+      }
+    }
+    final archived = <String>{...state.archivedMonthKeys, monthKey};
+    final months = <String>{...state.currentMonths, monthKey}.toList()
+      ..sort((a, b) => b.compareTo(a));
+    await saveState(
+      state.copyWith(archivedMonthKeys: archived, currentMonths: months),
+    );
+    return count;
+  }
+
+  /// Desarquiva um mês (remove do selo `Arquivado (7 anos)`).
   Future<int> restoreMonthFromArchive(String serviceYearAndMonth) async {
-    final parts = serviceYearAndMonth.split('/');
-    final monthKey = parts.length > 1 ? parts.last : parts.first;
+    final monthKey = serviceYearAndMonth.contains('/')
+        ? serviceYearAndMonth.split('/').last
+        : serviceYearAndMonth;
     final state = await loadState();
     int restored = 0;
     final updatedDocs = state.documents.map((d) {
       if (d.scope == AccountFolderScope.archive7y &&
-          d.periodKey == serviceYearAndMonth) {
+          d.normalizedMonthKey == monthKey) {
         restored++;
         return d.copyWith(
           scope: AccountFolderScope.currentMonth,
           periodKey: monthKey,
         );
       }
+      if (d.normalizedMonthKey == monthKey) restored++;
       return d;
     }).toList();
+    final archived = Set<String>.from(state.archivedMonthKeys)
+      ..remove(monthKey);
     final months = <String>{monthKey, ...state.currentMonths}.toList()
       ..sort((a, b) => b.compareTo(a));
     await saveState(
-      state.copyWith(documents: updatedDocs, currentMonths: months),
+      state.copyWith(
+        documents: updatedDocs,
+        archivedMonthKeys: archived,
+        currentMonths: months,
+      ),
     );
     return restored;
   }
 
-  /// Gera pacote `.zip` organizado segundo S-27b-T Ba 2/26 para Verificação / Viajante.
+  /// Salva/atualiza o lançamento mensal estruturado (alimenta Saldo Limite automático!).
+  Future<void> saveMonthlyLedger(CongregationMonthlyLedger ledger) async {
+    final state = await loadState();
+    final updated = Map<String, CongregationMonthlyLedger>.from(
+      state.monthlyLedgers,
+    );
+    updated[ledger.monthKey] = ledger;
+    await saveState(state.copyWith(monthlyLedgers: updated));
+  }
+
+  /// Gera pacote `.zip` completo e organizado segundo S-27b-T Ba 2/26.
+  /// Inclui **todos os meses selecionados (mesmo arquivados)** e tenta baixar via E2EE
+  /// qualquer arquivo cujo binário ainda não esteja salvo neste dispositivo.
   Future<CongregationAuditZipResult> exportAuditZipBytes({
     List<String>? monthsFilter,
     bool includePermanent = true,
     bool includeArchive7Years = false,
+    bool fetchMissingFromCloud = true,
   }) async {
     final state = await loadState();
     final monthsIncluded =
-        (monthsFilter != null && monthsFilter.isNotEmpty)
-              ? monthsFilter
-              : state.currentMonths
+        ((monthsFilter != null && monthsFilter.isNotEmpty)
+              ? List<String>.from(monthsFilter)
+              : List<String>.from(state.currentMonths))
           ..sort();
 
     final archive = Archive();
@@ -296,21 +578,19 @@ class CongregationAccountsRepository {
     final missingMandatory = <String>[];
     final missingBinary = <String>[];
 
-    // 1. Verificar itens obrigatórios faltantes
     if (includePermanent) {
       final permComp = state.evaluatePermanentCompleteness();
       for (final m in permComp.missingRequiredSlots) {
-        missingMandatory.add('Aprovações Permanentes → ${m.title}');
+        missingMandatory.add('Aprovações Permanentes -> ${m.title}');
       }
     }
     for (final mk in monthsIncluded) {
       final comp = state.evaluateMonthCompleteness(mk);
       for (final m in comp.missingRequiredSlots) {
-        missingMandatory.add('${comp.label} → ${m.title}');
+        missingMandatory.add('${comp.label} -> ${m.title}');
       }
     }
 
-    // 2. Adicionar relatório consolidado na raiz do ZIP
     final reportText = state.buildCompletenessReportText(
       monthsIncluded: monthsIncluded,
     );
@@ -330,61 +610,82 @@ class CongregationAccountsRepository {
       for (final s in CongregationAccountsState.permanentSlots) s.key: s,
     };
 
-    // 3. Pasta 01 — Arquivo Corrente
-    for (final doc in state.documents) {
-      if (doc.scope != AccountFolderScope.currentMonth) continue;
-      if (!monthsIncluded.contains(doc.periodKey)) continue;
-      final folder =
-          monthlyByKey[doc.slotKey]?.folderName ?? _sanitize(doc.slotKey);
-      final bytes = await loadDocumentBytes(doc.id);
-      if (bytes == null || bytes.isEmpty) {
-        missingBinary.add('${doc.periodKey}/${doc.fileName}');
-        continue;
+    final addedPaths = <String>{};
+    void addUniqueFile(String rawPath, Uint8List bytes) {
+      var candidate = rawPath;
+      int n = 2;
+      while (addedPaths.contains(candidate)) {
+        final dot = rawPath.lastIndexOf('.');
+        candidate = dot != -1
+            ? '${rawPath.substring(0, dot)}_$n${rawPath.substring(dot)}'
+            : '${rawPath}_$n';
+        n++;
       }
-      final path =
-          '01_Arquivo_Corrente/${_sanitize(doc.periodKey)}/$folder/${_sanitizeFileName(doc.fileName)}';
-      archive.addFile(ArchiveFile(path, bytes.length, bytes));
+      addedPaths.add(candidate);
+      archive.addFile(ArchiveFile(candidate, bytes.length, bytes));
       includedFiles++;
     }
 
-    // 4. Pasta 02 — Aprovações Permanentes
+    // 1. Meses selecionados (inclui arquivados se estiverem na seleção!)
+    for (final doc in state.documents) {
+      if (doc.scope == AccountFolderScope.permanent) continue;
+      final mk = doc.normalizedMonthKey;
+      if (!monthsIncluded.contains(mk)) continue;
+      final folder =
+          monthlyByKey[doc.slotKey]?.folderName ?? _sanitize(doc.slotKey);
+      final bytes = await loadDocumentBytes(
+        doc.id,
+        fetchRemoteIfMissing: fetchMissingFromCloud,
+      );
+      if (bytes == null || bytes.isEmpty) {
+        missingBinary.add('$mk/${doc.fileName}');
+        continue;
+      }
+      final path =
+          '01_Arquivo_Corrente/${_sanitize(mk)}/$folder/${_sanitizeFileName(doc.fileName)}';
+      addUniqueFile(path, bytes);
+    }
+
+    // 2. Aprovações Permanentes
     if (includePermanent) {
       for (final doc in state.docsForPermanent()) {
         final folder =
             permanentByKey[doc.slotKey]?.folderName ?? _sanitize(doc.slotKey);
-        final bytes = await loadDocumentBytes(doc.id);
+        final bytes = await loadDocumentBytes(
+          doc.id,
+          fetchRemoteIfMissing: fetchMissingFromCloud,
+        );
         if (bytes == null || bytes.isEmpty) {
           missingBinary.add('Aprovacoes_Permanentes/${doc.fileName}');
           continue;
         }
         final path =
             '02_Aprovacoes_Permanentes/$folder/${_sanitizeFileName(doc.fileName)}';
-        archive.addFile(ArchiveFile(path, bytes.length, bytes));
-        includedFiles++;
+        addUniqueFile(path, bytes);
       }
     }
 
-    // 5. Pasta 03 — Arquivo 7 Anos
+    // 3. Arquivo de 7 Anos (separado por Ano de Serviço)
     if (includeArchive7Years) {
       for (final doc in state.docsForArchive()) {
+        final mk = doc.normalizedMonthKey;
+        final sy = CongregationAccountsState.serviceYearForMonth(mk)
+            .replaceAll(' ', '_');
         final folder =
             monthlyByKey[doc.slotKey]?.folderName ??
             permanentByKey[doc.slotKey]?.folderName ??
             _sanitize(doc.slotKey);
-        final bytes = await loadDocumentBytes(doc.id);
+        final bytes = await loadDocumentBytes(
+          doc.id,
+          fetchRemoteIfMissing: fetchMissingFromCloud,
+        );
         if (bytes == null || bytes.isEmpty) {
-          missingBinary.add('Arquivo_7_Anos/${doc.periodKey}/${doc.fileName}');
+          missingBinary.add('Arquivo_7_Anos/$sy/$mk/${doc.fileName}');
           continue;
         }
-        final safePeriod = doc.periodKey
-            .split('/')
-            .map(_sanitize)
-            .where((e) => e.isNotEmpty)
-            .join('/');
         final path =
-            '03_Arquivo_7_Anos/$safePeriod/$folder/${_sanitizeFileName(doc.fileName)}';
-        archive.addFile(ArchiveFile(path, bytes.length, bytes));
-        includedFiles++;
+            '03_Arquivo_7_Anos/$sy/${_sanitize(mk)}/$folder/${_sanitizeFileName(doc.fileName)}';
+        addUniqueFile(path, bytes);
       }
     }
 
@@ -398,15 +699,30 @@ class CongregationAccountsRepository {
   }
 
   Future<void> _saveBinaryBytes(String docId, Uint8List bytes) async {
-    await db
-        .into(db.appKvStore)
-        .insertOnConflictUpdate(
-          AppKvStoreCompanion(
-            key: drift.Value('$docBytesKeyPrefix$docId'),
-            value: drift.Value(base64Encode(bytes)),
-            updatedAt: drift.Value(DateTime.now().toUtc()),
-          ),
-        );
+    _sessionLargeCache[docId] = bytes;
+    if (!kIsWeb || bytes.length <= webWarningSizeBytes) {
+      await db
+          .into(db.appKvStore)
+          .insertOnConflictUpdate(
+            AppKvStoreCompanion(
+              key: drift.Value('$docBytesKeyPrefix$docId'),
+              value: drift.Value(base64Encode(bytes)),
+              updatedAt: drift.Value(DateTime.now().toUtc()),
+            ),
+          );
+    } else {
+      AppLogger.warning(
+        'Anexo de contas > 4 MiB na Web ($docId, ${bytes.length} bytes): mantido em cache RAM de sessão e enfileirado para upload E2EE.',
+      );
+    }
+  }
+
+  static String _extractExt(String fileName) {
+    final dot = fileName.lastIndexOf('.');
+    if (dot != -1 && dot < fileName.length - 1) {
+      return fileName.substring(dot + 1).toLowerCase();
+    }
+    return 'pdf';
   }
 
   static String _sanitize(String raw) => raw

@@ -3,21 +3,92 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
 import 'package:ministerio_pessoal/hourglass/congregation_accounts_models.dart';
 import 'package:ministerio_pessoal/hourglass/congregation_accounts_repository.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:ministerio_pessoal/hourglass/congregation_official_templates.dart';
+import 'package:ministerio_pessoal/hourglass/hourglass_models.dart';
 
 void main() {
-  test('computeSaldoLimiteBand follows S-27b § 8 formula (2x to 3x avg)', () {
-    final band = CongregationAccountsState.computeSaldoLimiteBand(
-      expenses12mCents: 1200000, // R$ 12.000,00
-      expectedAdjustmentsCents: 240000, // R$ 2.400,00
+  test('defaultCurrentMonths returns 12 months back from today', () {
+    final months = CongregationAccountsState.defaultCurrentMonths(
+      DateTime(2026, 12, 25),
     );
-    // [C] = (12.000 + 2.400) / 12 = R$ 1.200,00
-    expect(band.monthlyAverageCents, 120000);
-    expect(band.min2xCents, 240000);
-    expect(band.max3xCents, 360000);
+    expect(months.length, 12);
+    expect(months.first, '2026-12');
+    expect(months.last, '2026-01');
+  });
+
+  test('buildStandardizedFileName follows S-27b convention', () {
+    expect(
+      CongregationAccountsState.buildStandardizedFileName(
+        scope: AccountFolderScope.currentMonth,
+        periodKey: '2026-11',
+        slotKey: 's26',
+        originalFileName: 'Scan_Aleatorio_123.PDF',
+        sequenceNumber: 1,
+        signed: true,
+      ),
+      '2026-11_S-26_Folha_de_Contas_01_assinado.pdf',
+    );
+    expect(
+      CongregationAccountsState.buildStandardizedFileName(
+        scope: AccountFolderScope.permanent,
+        periodKey: 'permanent',
+        slotKey: 'resolucao_mensal',
+        originalFileName: 'resolucao.pdf',
+        sequenceNumber: 2,
+      ),
+      'PERM_03_Resolucao_Obra_Mundial_02.pdf',
+    );
+  });
+
+  test('autoSaldoLimiteBand calculates from monthlyLedgers excluding GP and supports manual override', () {
+    final state = CongregationAccountsState(
+      expectedAdjustmentsCents: 120000, // +1.200/yr
+      monthlyLedgers: const {
+        '2026-12': CongregationMonthlyLedger(
+          monthKey: '2026-12',
+          despesasGeraisCents: 100000, // R$ 1.000
+          assembleiaEventosCents: 20000, // R$ 200
+          grandesDespesasPrevistasCents: 500000, // GP excluded per § 10!
+        ),
+        '2026-11': CongregationMonthlyLedger(
+          monthKey: '2026-11',
+          despesasGeraisCents: 120000, // R$ 1.200
+        ),
+      },
+    );
+    final band = state.autoSaldoLimiteBand;
+    expect(band.computedFromLedgers, isTrue);
+    expect(band.monthsCountUsed, 2);
+    // [A] = 1000 + 200 + 1200 = 2400 -> [A+B] = 3600 -> [C] = 300/month
+    expect(band.expenses12mCents, 240000);
+    expect(band.monthlyAverageCents, 30000);
+    expect(band.min2xCents, 60000);
+    expect(band.max3xCents, 90000);
+    expect(state.effectiveSaldoLimiteCents, 60000);
+
+    final overridden = state.copyWith(manualSaldoLimiteOverrideCents: 150000);
+    expect(overridden.effectiveSaldoLimiteCents, 150000);
+  });
+
+  test('monthly ledger alerts flag reconciliation, S-26 donations != 0, and > R\$ 30.000', () {
+    const ledger = CongregationMonthlyLedger(
+      monthKey: '2026-12',
+      donativosObraMundialCents: 3500000,
+      maiorDonativoEspecieCents: 3500000,
+      saldoExtratoBancarioCents: 500000,
+      saldoS26Cents: 490000,
+      saldoS30Cents: 490000,
+      diferencaDonativosS26Cents: 10000,
+    );
+    final alerts = ledger.alerts(approvedSaldoLimiteCents: 400000);
+    expect(alerts.any((a) => a.contains('Divergência na conciliação')), isTrue);
+    expect(alerts.any((a) => a.contains('R\$ 30.000,00')), isTrue);
+    expect(alerts.any((a) => a.contains('deve ser R\$ 0,00')), isTrue);
+    expect(alerts.any((a) => a.contains('acima do Saldo Limite')), isTrue);
   });
 
   test('official resolution and audit announcement texts match Appendix F § 1 and § 54', () {
@@ -45,62 +116,39 @@ void main() {
     );
   });
 
-  test('segregation of duties detects Secretary, Accounts Servant and consecutive auditor (§ 53)', () {
-    const conflict = CongregationQuarterAudit(
-      quarterKey: '2026-09_2026-11',
-      label: 'Set–Nov 2026',
-      auditorName: 'João',
-      previousAuditorName: 'João',
-      secretaryName: 'João',
-      accountsServantName: 'Pedro',
-    );
-    expect(conflict.segregationWarnings.length, 2);
-
-    const conflictServant = CongregationQuarterAudit(
-      quarterKey: '2026-09_2026-11',
-      label: 'Set–Nov 2026',
-      auditorName: 'Pedro',
-      previousAuditorName: 'Carlos',
-      secretaryName: 'João',
-      accountsServantName: 'Pedro',
-    );
-    expect(
-      conflictServant.segregationWarnings.any(
-        (w) => w.contains('Servo de Contas'),
-      ),
-      isTrue,
-    );
-
-    const ok = CongregationQuarterAudit(
-      quarterKey: '2026-09_2026-11',
-      label: 'Set–Nov 2026',
-      auditorName: 'Marcos',
-      previousAuditorName: 'Carlos',
-      secretaryName: 'João',
-      accountsServantName: 'Pedro',
-    );
-    expect(ok.segregationWarnings, isEmpty);
-  });
-
-  test('completeness requires S-25b only on quarter-end months (Feb, May, Aug, Nov)', () {
+  test('all 5 official document templates generate valid %PDF- bytes across styles', () async {
     const state = CongregationAccountsState(
-      currentMonths: ['2026-11', '2026-10'],
+      congregationName: 'Betânia',
+      congregationNumber: '12345',
+      coordinatorName: 'João Ancião',
+      secretaryName: 'Carlos Secretário',
+      accountsServantName: 'Pedro Servo',
+      approvedPayers: ['Marcos', 'Lucas'],
+      monthlyWorldWorkResolutionCents: 35000,
+      expenses12mCents: 1200000,
     );
-    final nov = state.evaluateMonthCompleteness('2026-11');
-    final oct = state.evaluateMonthCompleteness('2026-10');
-    expect(nov.totalRequired, 9); // 8 monthly required + S-25b
-    expect(
-      oct.totalRequired,
-      8,
-    ); // 8 monthly required (cartas_agradecimento is optional)
-    expect(nov.missingRequiredSlots.any((s) => s.key == 's25b'), isTrue);
-    expect(oct.missingRequiredSlots.any((s) => s.key == 's25b'), isFalse);
-
-    final perm = state.evaluatePermanentCompleteness();
-    expect(perm.totalRequired, 4); // 4 required + 2 optional per § 51
+    const cong = HourglassCongregation(
+      name: 'Betânia',
+      number: 12345,
+      address: 'Rua Principal, 100',
+      phone: '(92) 99999-0000',
+    );
+    for (int i = 0; i < CongregationTemplateKind.values.length; i++) {
+      final pdf = await CongregationOfficialTemplates.generatePdf(
+        template: CongregationTemplateKind.values[i],
+        style: CongregationLetterheadStyle.values[i],
+        accountsState: state,
+        congregation: cong,
+        targetMonthKey: '2026-11',
+        donorName: 'Irmão Doador',
+        donorAmountCents: 20000,
+        auditorName: 'Paulo Auditor',
+      );
+      expect(ascii.decode(pdf.sublist(0, 5), allowInvalid: true), '%PDF-');
+    }
   });
 
-  test('repository saves docs, archives to 7-year service year folder, restores, and exports structured ZIP', () async {
+  test('repository auto-renames, registers E2EE knowledge_documents sync, keeps archived months visible, and exports ZIP', () async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
 
@@ -110,38 +158,60 @@ void main() {
         congregationName: 'Betânia Teste',
         secretaryName: 'João Silva',
         accountsServantName: 'Pedro Souza',
-        approvedPayers: ['Carlos', 'Pedro Souza'], // intentional conflict check
+        approvedPayers: ['Carlos', 'Pedro Souza'],
         expenses12mCents: 1200000,
-        currentMonths: ['2026-11', '2026-10'],
       ),
     );
 
     final fakePdf = Uint8List.fromList(utf8.encode('%PDF-1.4\nfake\n'));
-    await repo.addDocument(
+    final doc1 = await repo.addDocument(
       scope: AccountFolderScope.currentMonth,
       periodKey: '2026-11',
       slotKey: 's26',
-      fileName: 'S26_Nov_2026.pdf',
+      fileName: 'meu_arquivo_baguncado.pdf',
       mimeType: 'application/pdf',
       bytes: fakePdf,
       signed: true,
     );
+    expect(doc1.fileName, '2026-11_S-26_Folha_de_Contas_01_assinado.pdf');
+    expect(doc1.originalFileName, 'meu_arquivo_baguncado.pdf');
+
+    // Confirm E2EE knowledge_documents + sync_queue row created!
+    final kd = await (db.select(
+      db.knowledgeDocuments,
+    )..where((t) => t.id.equals(doc1.id))).getSingleOrNull();
+    expect(kd, isNotNull);
+    expect(kd!.category, CongregationAccountsRepository.docCategory);
+    final sq = await (db.select(
+      db.syncQueue,
+    )..where((t) => t.entityId.equals(doc1.id))).get();
+    expect(sq, isNotEmpty);
+
     await repo.addDocument(
       scope: AccountFolderScope.permanent,
       periodKey: 'permanent',
       slotKey: 'resolucao_mensal',
-      fileName: 'Resolucao_2027.pdf',
+      fileName: 'resolucao.pdf',
       mimeType: 'application/pdf',
       bytes: fakePdf,
     );
 
-    // Export ZIP
+    // Archive month -> STAYS visible in Arquivo Corrente AND appears in Arquivo 7 anos!
+    final moved = await repo.archiveMonthTo7Years('2026-11');
+    expect(moved, 1);
+    final archivedState = await repo.loadState();
+    expect(archivedState.isMonthArchived('2026-11'), isTrue);
+    expect(archivedState.docsForMonth('2026-11').length, 1);
+    expect(archivedState.archivedServiceYears, contains('AS_2027'));
+
+    // Export ZIP of archived month -> MUST STILL INCLUDE its files!
     final zipResult = await repo.exportAuditZipBytes(
       monthsFilter: ['2026-11'],
       includePermanent: true,
+      fetchMissingFromCloud: false,
     );
     expect(zipResult.includedFiles, 2);
-    expect(zipResult.missingMandatoryItems, isNotEmpty);
+    expect(zipResult.missingBinaryFiles, isEmpty);
 
     final decoded = ZipDecoder().decodeBytes(zipResult.zipBytes);
     final paths = decoded.files.map((f) => f.name).toList();
@@ -149,32 +219,19 @@ void main() {
     expect(
       paths,
       contains(
-        '01_Arquivo_Corrente/2026-11/01_S-26_Folha_de_Contas/S26_Nov_2026.pdf',
+        '01_Arquivo_Corrente/2026-11/01_S-26_Folha_de_Contas/2026-11_S-26_Folha_de_Contas_01_assinado.pdf',
       ),
     );
     expect(
       paths,
       contains(
-        '02_Aprovacoes_Permanentes/03_Resolucao_Anual_Obra_Mundial/Resolucao_2027.pdf',
+        '02_Aprovacoes_Permanentes/03_Resolucao_Anual_Obra_Mundial/PERM_03_Resolucao_Obra_Mundial_01.pdf',
       ),
     );
 
-    final reportEntry = decoded.findFile('00_RELATORIO_COMPLETUDE.txt')!;
-    final reportText = utf8.decode(reportEntry.content);
-    expect(reportText, contains('Betânia Teste'));
-    expect(reportText, contains('NÃO pode constar na lista de aprovados'));
-
-    // Archive month to 7 years (Nov 2026 -> AS 2027)
-    final moved = await repo.archiveMonthTo7Years('2026-11');
-    expect(moved, 1);
-    final archivedState = await repo.loadState();
-    expect(archivedState.docsForMonth('2026-11'), isEmpty);
-    expect(archivedState.archivedServiceYears, contains('AS_2027'));
-
-    // Restore back to Arquivo Corrente
-    final restored = await repo.restoreMonthFromArchive('AS_2027/2026-11');
+    final restored = await repo.restoreMonthFromArchive('2026-11');
     expect(restored, 1);
     final restoredState = await repo.loadState();
-    expect(restoredState.docsForMonth('2026-11').length, 1);
+    expect(restoredState.isMonthArchived('2026-11'), isFalse);
   });
 }

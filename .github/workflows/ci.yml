@@ -30,6 +30,16 @@ on:
         type: boolean
         required: false
         default: true
+      ios_runner:
+        description: 'Runner macOS para build iOS/IPA (macos-15-intel evita fila/timeout do pool arm64)'
+        type: choice
+        required: false
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-latest
+          - macos-15
+          - macos-14
 
 permissions:
   contents: read
@@ -475,7 +485,8 @@ jobs:
 
   ios_build_check:
     name: iOS Build Verification & IPA Packaging
-    runs-on: macos-latest
+    runs-on: ${{ inputs.ios_runner || 'macos-15-intel' }}
+    timeout-minutes: 45
     needs: [ test_and_lint ]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.build_native_platforms == true || (github.ref != 'refs/heads/master' && inputs.publish_beta_ipa == true)))
     steps:

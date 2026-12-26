@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -7,6 +8,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../database/app_database.dart';
+import '../../hourglass/reliable_file_picker.dart';
 import '../../pdf/pdf_annotation_service.dart';
 import '../../pdf/saved_signatures_store.dart';
 import '../../reports/binary_file_saver.dart';
@@ -56,6 +58,224 @@ Future<SavedSignature?> showDrawSignatureDialog(
   );
 }
 
+/// Importa uma imagem de assinatura pessoal (PNG/JPG/WebP) com opção de remover o fundo branco.
+Future<SavedSignature?> showImportSignatureDialog(
+  BuildContext context, {
+  required AppDatabase db,
+  required Uint8List rawBytes,
+  String suggestedName = 'Assinatura Importada',
+}) {
+  return showDialog<SavedSignature>(
+    context: context,
+    builder: (_) => _ImportSignatureDialog(
+      db: db,
+      rawBytes: rawBytes,
+      suggestedName: suggestedName,
+    ),
+  );
+}
+
+class _ImportSignatureDialog extends StatefulWidget {
+  final AppDatabase db;
+  final Uint8List rawBytes;
+  final String suggestedName;
+
+  const _ImportSignatureDialog({
+    required this.db,
+    required this.rawBytes,
+    required this.suggestedName,
+  });
+
+  @override
+  State<_ImportSignatureDialog> createState() => _ImportSignatureDialogState();
+}
+
+class _ImportSignatureDialogState extends State<_ImportSignatureDialog> {
+  final TextEditingController _nameCtrl = TextEditingController();
+  bool _isInitials = false;
+  bool _removeWhiteBg = true;
+  double _threshold = 225;
+  bool _saving = false;
+  Uint8List? _previewBytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl.text = widget.suggestedName.trim().isEmpty
+        ? 'Assinatura Importada'
+        : widget.suggestedName.trim();
+    _rebuildPreview();
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<Uint8List> _convertToCleanPng({
+    required Uint8List input,
+    required bool stripWhite,
+    required double threshold,
+  }) async {
+    final codec = await ui.instantiateImageCodec(input, targetWidth: 920);
+    final frame = await codec.getNextFrame();
+    final src = frame.image;
+    final byteData = await src.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (byteData == null) {
+      src.dispose();
+      codec.dispose();
+      return input;
+    }
+    final rgba = Uint8List.fromList(byteData.buffer.asUint8List());
+    final t = threshold.round().clamp(140, 252);
+    if (stripWhite) {
+      for (int i = 0; i < rgba.length; i += 4) {
+        final r = rgba[i];
+        final g = rgba[i + 1];
+        final b = rgba[i + 2];
+        if (r >= t && g >= t && b >= t) {
+          rgba[i + 3] = 0; // Fundo transparente
+        }
+      }
+    }
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      rgba,
+      src.width,
+      src.height,
+      ui.PixelFormat.rgba8888,
+      completer.complete,
+    );
+    final cleanImg = await completer.future;
+    final pngData = await cleanImg.toByteData(format: ui.ImageByteFormat.png);
+    cleanImg.dispose();
+    src.dispose();
+    codec.dispose();
+    return pngData?.buffer.asUint8List() ?? input;
+  }
+
+  Future<void> _rebuildPreview() async {
+    try {
+      final png = await _convertToCleanPng(
+        input: widget.rawBytes,
+        stripWhite: _removeWhiteBg,
+        threshold: _threshold,
+      );
+      if (mounted) setState(() => _previewBytes = png);
+    } catch (_) {
+      if (mounted) setState(() => _previewBytes = widget.rawBytes);
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    try {
+      final finalPng = _previewBytes ?? widget.rawBytes;
+      final saved = await SavedSignaturesStore.addSignature(
+        widget.db,
+        name: _nameCtrl.text.trim(),
+        pngBytes: finalPng,
+        isInitials: _isInitials,
+      );
+      if (mounted) Navigator.pop(context, saved);
+    } catch (e, st) {
+      AppLogger.warning('Falha ao salvar assinatura importada', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Erro ao salvar: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Importar Assinatura Pessoal'),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Nome da assinatura',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilterChip(
+                    label: const Text('Remover fundo branco'),
+                    selected: _removeWhiteBg,
+                    onSelected: (v) {
+                      setState(() => _removeWhiteBg = v);
+                      _rebuildPreview();
+                    },
+                  ),
+                  FilterChip(
+                    label: const Text('Rubrica curta'),
+                    selected: _isInitials,
+                    onSelected: (v) => setState(() => _isInitials = v),
+                  ),
+                ],
+              ),
+              if (_removeWhiteBg)
+                Row(
+                  children: [
+                    const Text(
+                      'Sensibilidade:',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    Expanded(
+                      child: Slider(
+                        value: _threshold,
+                        min: 150,
+                        max: 250,
+                        onChanged: (v) => setState(() => _threshold = v),
+                        onChangeEnd: (_) => _rebuildPreview(),
+                      ),
+                    ),
+                  ],
+                ),
+              Container(
+                height: 160,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF1F5F9),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFCBD5E1)),
+                ),
+                child: _previewBytes != null
+                    ? Image.memory(_previewBytes!, fit: BoxFit.contain)
+                    : const Center(child: CircularProgressIndicator()),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton.icon(
+          icon: const Icon(Icons.save_outlined, size: 18),
+          label: const Text('Salvar assinatura'),
+          onPressed: _saving ? null : _save,
+        ),
+      ],
+    );
+  }
+}
+
 class _SavedSignaturesManagerDialog extends StatefulWidget {
   final AppDatabase db;
   const _SavedSignaturesManagerDialog({required this.db});
@@ -83,6 +303,32 @@ class _SavedSignaturesManagerDialogState
       _items = loaded;
       _loading = false;
     });
+  }
+
+  Future<void> _importFromImage() async {
+    try {
+      final picked = await ReliableFilePicker.pickFiles(
+        allowMultiple: false,
+        allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+      );
+      if (picked.isEmpty) return;
+      final file = picked.first;
+      if (!mounted) return;
+      final imported = await showImportSignatureDialog(
+        context,
+        db: widget.db,
+        rawBytes: file.bytes,
+        suggestedName: file.name.replaceAll(RegExp(r'\.[^.]+$'), ''),
+      );
+      if (imported != null) await _reload();
+    } catch (e, st) {
+      AppLogger.warning('Falha ao importar imagem de assinatura', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erro ao importar assinatura: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _rename(SavedSignature sig) async {
@@ -231,6 +477,11 @@ class _SavedSignaturesManagerDialogState
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('Fechar'),
+        ),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.upload_file_outlined, size: 18),
+          label: const Text('Importar imagem'),
+          onPressed: _importFromImage,
         ),
         OutlinedButton.icon(
           icon: const Icon(Icons.short_text_rounded, size: 18),
@@ -622,10 +873,16 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
           ),
         ];
       } else {
-        pages = await PdfAnnotationService.rasterizePdf(
-          widget.sourceBytes,
-          dpi: 150,
-        );
+        pages =
+            await PdfAnnotationService.rasterizePdf(
+              widget.sourceBytes,
+              dpi: 150,
+            ).timeout(
+              const Duration(seconds: 20),
+              onTimeout: () => throw TimeoutException(
+                'Tempo limite ao renderizar o PDF no navegador. Verifique a conexão ou use "Baixar PDF original".',
+              ),
+            );
       }
       if (!mounted) return;
       setState(() {
@@ -880,6 +1137,33 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
                       _addSignatureOverlay(sig);
                     },
                   ),
+                  const SizedBox(width: 6),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.upload_file_outlined, size: 17),
+                    label: const Text('Importar'),
+                    onPressed: () async {
+                      final dialogCtx = context;
+                      final picked = await ReliableFilePicker.pickFiles(
+                        allowMultiple: false,
+                        allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+                      );
+                      if (picked.isEmpty || !dialogCtx.mounted) return;
+                      final sig = await showImportSignatureDialog(
+                        dialogCtx,
+                        db: widget.db,
+                        rawBytes: picked.first.bytes,
+                        suggestedName: picked.first.name.replaceAll(
+                          RegExp(r'\.[^.]+$'),
+                          '',
+                        ),
+                      );
+                      if (sig == null) return;
+                      final all = await SavedSignaturesStore.loadAll(widget.db);
+                      if (!mounted) return;
+                      setState(() => _savedSignatures = all);
+                      _addSignatureOverlay(sig);
+                    },
+                  ),
                   const SizedBox(width: 8),
                   for (final sig in _savedSignatures) ...[
                     ActionChip(
@@ -924,10 +1208,48 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
                 child: _loading
                     ? const CircularProgressIndicator()
                     : _error != null
-                    ? Text(
-                        _error!,
-                        style: const TextStyle(color: Colors.redAccent),
-                        textAlign: TextAlign.center,
+                    ? Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.picture_as_pdf_outlined,
+                              size: 46,
+                              color: Colors.redAccent,
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              _error!,
+                              style: const TextStyle(color: Colors.redAccent),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              alignment: WrapAlignment.center,
+                              children: [
+                                OutlinedButton.icon(
+                                  icon: const Icon(Icons.refresh, size: 17),
+                                  label: const Text('Tentar novamente'),
+                                  onPressed: _init,
+                                ),
+                                FilledButton.tonalIcon(
+                                  icon: const Icon(
+                                    Icons.download_rounded,
+                                    size: 17,
+                                  ),
+                                  label: const Text('Baixar PDF original'),
+                                  onPressed: () => BinaryFileSaver.saveBytes(
+                                    fileName: widget.fileName,
+                                    bytes: widget.sourceBytes,
+                                    mimeType: 'application/pdf',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       )
                     : currentPageObj == null
                     ? const Text('Nenhuma página encontrada.')

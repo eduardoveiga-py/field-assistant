@@ -35,8 +35,23 @@ class FinanceAttachmentStore {
   }
 
   static Future<Uint8List?> readPickedFileBytes(PlatformFile file) async {
-    final b = await file.readAsBytes();
-    return b.isEmpty ? null : b;
+    try {
+      final b = await file.readAsBytes();
+      if (b.isNotEmpty) return b;
+    } catch (_) {}
+    try {
+      final b = await file.xFile.readAsBytes();
+      if (b.isNotEmpty) return b;
+    } catch (_) {}
+    try {
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in file.readAsByteStream()) {
+        builder.add(chunk);
+      }
+      final b = builder.takeBytes();
+      if (b.isNotEmpty) return b;
+    } catch (_) {}
+    return null;
   }
 
   static Future<void> deleteLocal(String? localPath) async {
