@@ -24,6 +24,7 @@ class ExtractedAccountPdfData {
   final int? assembleiaEventosCents;
   final int? grandesDespesasPrevistasCents; // GP
   final int? transferenciaBetelTo62Cents; // Para Betel / TO-62
+  final String? to62ConfirmationRef; // Ex.: #3341522
   final int?
   diferencaDonativosS26Cents; // Resumo -> Entradas -> Total (ideal 0,00)
   final int? saldoFinalCents;
@@ -45,6 +46,7 @@ class ExtractedAccountPdfData {
     this.assembleiaEventosCents,
     this.grandesDespesasPrevistasCents,
     this.transferenciaBetelTo62Cents,
+    this.to62ConfirmationRef,
     this.diferencaDonativosS26Cents,
     this.saldoFinalCents,
   });
@@ -79,11 +81,33 @@ class ExtractedAccountPdfData {
       assembleiaEventosCents: assembleiaEventosCents,
       grandesDespesasPrevistasCents: grandesDespesasPrevistasCents,
       transferenciaBetelTo62Cents: transferenciaBetelTo62Cents,
+      to62ConfirmationRef: to62ConfirmationRef,
       diferencaDonativosS26Cents: diferencaDonativosS26Cents,
       saldoExtratoBancarioCents: isExtrato ? saldoFinalCents : null,
       saldoS26Cents: isS26 ? saldoFinalCents : null,
       saldoS30Cents: isS30 ? saldoFinalCents : null,
     );
+  }
+
+  /// Mapeia o formulário detectado para a chave oficial do slot S-27b.
+  String get targetSlotKey {
+    switch (detectedForm) {
+      case 'S-26':
+        return 's26';
+      case 'S-30':
+        return 's30';
+      case 'TO-62':
+        return 'to62';
+      case 'S-25b':
+        return 's25b';
+      case 'Carta ATV':
+      case 'Betel':
+        return 'correspondencia_betel';
+      case 'Extrato':
+        return 'extratos_bancarios';
+      default:
+        return 'despesas';
+    }
   }
 }
 
@@ -301,6 +325,7 @@ class PdfTextExtractor {
 
     int? saldoFinal;
     int? diferencaDonativos;
+    String? to62Ref;
 
     // Agrupa os streams do mesmo bloco de página por coordenada Y aproximada;
     // quando descrição e valor estão em linhas consecutivas (ex.: Extrato de Betel / ATV),
@@ -312,6 +337,7 @@ class PdfTextExtractor {
       r'^\s*\d{1,2}\s+.*para\s+betel.*?(\d{1,3}(?:\.\d{3})*,\d{2})\s*$',
       caseSensitive: false,
     );
+    final confRefRe = RegExp(r'#(\d{4,12})');
 
     bool insideResumoEntradas = false;
     bool seenResumoConta = false;
@@ -340,6 +366,8 @@ class PdfTextExtractor {
           to62 += val;
           hasTo62 = true;
           txCount++;
+          final rm = confRefRe.firstMatch(line);
+          if (rm != null) to62Ref = '#${rm.group(1)}';
           continue;
         }
       }
@@ -469,12 +497,13 @@ class PdfTextExtractor {
       despesasGeraisCents: hasG ? sumG : null,
       grandesDespesasPrevistasCents: hasGP ? sumGP : null,
       transferenciaBetelTo62Cents: hasTo62 ? to62 : null,
+      to62ConfirmationRef: to62Ref,
       diferencaDonativosS26Cents: diferencaDonativos,
       saldoFinalCents: saldoFinal,
     );
   }
 
-  /// Parser dedicado ao **Relatório Mensal de Contas (S-30)** do JW Hub.
+  /// Parser dedicado ao **Relatório Mensal de Contas (S-30)** do JW Hub (labels exatos!).
   static ExtractedAccountPdfData _parseS30(
     String text,
     String? monthKey,
@@ -482,9 +511,9 @@ class PdfTextExtractor {
     String? hint,
   ) {
     final saldoFinal = _findAmountNear(text, const [
+      'fundos da congrega.*dispon',
+      'saldo dispon.*final do m',
       'saldo.*final',
-      'total de fundos',
-      'saldo dispon',
     ]);
     return ExtractedAccountPdfData(
       rawText: text,
@@ -492,30 +521,29 @@ class PdfTextExtractor {
       detectedMonthKey: monthKey,
       extractionHint: hint,
       allAmountsCents: allAmounts,
-      donativosObraMundialCents: _findAmountNear(text, const ['obra mundial']),
+      donativosObraMundialCents: _findAmountNear(text, const [
+        'resolu.*donativo mensal',
+        'obra mundial',
+      ]),
       donativosCongregacaoCents: _findAmountNear(text, const [
-        'donativos.*congrega',
-        'total.*recebimentos',
+        'donativos para a congrega.*caixas',
       ]),
       donativosEletronicosCents: _findAmountNear(text, const [
+        'donativos para a congrega.*eletr',
         'donativos eletr',
       ]),
-      fundosBetelCents: _findAmountNear(text, const ['fundos.*betel']),
+      fundosBetelCents: _findAmountNear(text, const ['fundos de betel']),
       jurosRendimentosCents: _findAmountNear(text, const [
-        'juros',
+        'juros banc',
         'rendiment',
       ]),
       despesasGeraisCents: _findAmountNear(text, const [
-        'total.*despesas',
-        'despesas.*congrega',
+        'total das despesas da congrega',
+        'total das despesas',
       ]),
       grandesDespesasPrevistasCents: _findAmountNear(text, const [
+        'total de grandes despesas futuras',
         'grandes despesas',
-      ]),
-      transferenciaBetelTo62Cents: _findAmountNear(text, const [
-        'remessa.*betel',
-        'to-62',
-        'obra mundial.*resolu',
       ]),
       saldoFinalCents: saldoFinal,
     );
@@ -543,15 +571,17 @@ class PdfTextExtractor {
     return _parseBrlToCents(matches.last.group(1));
   }
 
+  /// **ORDEM CRÍTICA**: checa `S-30` ANTES de `S-26`, porque o cabeçalho de instruções
+  /// do formulário oficial `S-30` cita `(S-26)`!
   static String _detectFormType(String text) {
     final upper = text.toUpperCase();
-    if (upper.contains('S-26') || upper.contains('FOLHA DE CONTAS')) {
-      return 'S-26';
-    }
     if (upper.contains('S-30') ||
         upper.contains('RELATÓRIO MENSAL') ||
         upper.contains('RELATORIO MENSAL')) {
       return 'S-30';
+    }
+    if (upper.contains('S-26') || upper.contains('FOLHA DE CONTAS')) {
+      return 'S-26';
     }
     if (upper.contains('TO-62') || upper.contains('REGISTRO DE TRANSFER')) {
       return 'TO-62';

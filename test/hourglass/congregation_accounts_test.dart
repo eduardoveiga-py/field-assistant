@@ -23,7 +23,7 @@ void main() {
     expect(months.last, '2026-01');
   });
 
-  test('buildStandardizedFileName follows S-27b convention', () {
+  test('buildStandardizedFileName produces simple human names without underscore overload', () {
     expect(
       CongregationAccountsState.buildStandardizedFileName(
         scope: AccountFolderScope.currentMonth,
@@ -33,7 +33,17 @@ void main() {
         sequenceNumber: 1,
         signed: true,
       ),
-      '2026-11_S-26_Folha_de_Contas_01_assinado.pdf',
+      'S-26 (assinado).pdf',
+    );
+    expect(
+      CongregationAccountsState.buildStandardizedFileName(
+        scope: AccountFolderScope.currentMonth,
+        periodKey: '2026-11',
+        slotKey: 'correspondencia_betel',
+        originalFileName: 'carta.pdf',
+        sequenceNumber: 1,
+      ),
+      'Carta de Agradecimento 01.pdf',
     );
     expect(
       CongregationAccountsState.buildStandardizedFileName(
@@ -43,9 +53,89 @@ void main() {
         originalFileName: 'resolucao.pdf',
         sequenceNumber: 2,
       ),
-      'PERM_03_Resolucao_Obra_Mundial_02.pdf',
+      'Resolução Anual 2.pdf',
     );
   });
+
+  test(
+    'CongregationBankReconciliation computes items 1..9 and Dec/2026+ Hub rule',
+    () {
+      expect(
+        CongregationBankReconciliation.usesHubBalanceRemittanceRule('2026-11'),
+        isFalse,
+      );
+      expect(
+        CongregationBankReconciliation.usesHubBalanceRemittanceRule('2026-12'),
+        isTrue,
+      );
+      const rec = CongregationBankReconciliation(
+        filledDate: '01/12/2026',
+        item1BankEndingBalanceCents: 149496, // R$ 1.494,96
+        item2DepositsNotInStatementCents: 0,
+        item3UnrecordedBankFeesCents: 0,
+        item5PendingTransfers: [
+          PendingReconciliationItem(
+            reference: 'Betel #1234',
+            amountCents: 23200,
+          ),
+          PendingReconciliationItem(
+            reference: 'Despesa pend.',
+            amountCents: 5000,
+          ),
+        ],
+      );
+      expect(rec.item4Total1To3Cents, 149496);
+      expect(rec.item6TotalPendingCents, 28200);
+      // 1.494,96 - 282,00 = 1.212,96 (EXACT S-26 balance!)
+      expect(rec.item9ReconciledBalanceCents, 121296);
+
+      const ledger = CongregationMonthlyLedger(
+        monthKey: '2026-11',
+        saldoExtratoBancarioCents: 149496,
+        saldoS26Cents: 121296,
+        saldoS30Cents: 121296,
+        reconciliation: rec,
+      );
+      final alerts = ledger.alerts(hasSignedBankStatement: true);
+      expect(
+        alerts.any((a) => a.contains('Divergência na conciliação')),
+        isFalse,
+      );
+      expect(alerts.any((a) => a.contains('rubrica do Secretário')), isFalse);
+    },
+  );
+
+  test(
+    'S-30 is detected BEFORE S-26 even when instructions mention (S-26)',
+    () {
+      const s30Sample = '''
+RELATORIO MENSAL DE CONTAS DA CONGREGACAO (S-30)
+Instrucoes: arquivar junto com a Folha de Contas (S-26).
+Congregacao Teste (99999) abril de 2026
+Donativos para a congregacao (caixas de donativos) 154,00
+Donativos para a congregacao (transferencias eletronicas) 55,98
+Fundos de Betel 465,00
+Juros bancarios 4,58
+Resolucao de donativo mensal 51,00
+Total das despesas da congregacao 514,00
+Total de grandes despesas futuras 0,00
+FUNDOS DA CONGREGACAO DISPONIVEIS NO FINAL DO MES 498,64
+''';
+      final parsed = PdfTextExtractor.parseAccountPdf(
+        Uint8List(0),
+        fileName: 'Relatorio.pdf',
+        preExtractedText: s30Sample,
+      );
+      expect(parsed.detectedForm, 'S-30');
+      expect(parsed.targetSlotKey, 's30');
+      expect(parsed.saldoFinalCents, 49864);
+      expect(parsed.donativosCongregacaoCents, 15400);
+      expect(parsed.donativosEletronicosCents, 5598);
+      expect(parsed.fundosBetelCents, 46500);
+      expect(parsed.jurosRendimentosCents, 458);
+      expect(parsed.despesasGeraisCents, 51400);
+    },
+  );
 
   test('autoSaldoLimiteBand calculates from monthlyLedgers excluding GP and supports manual override', () {
     final state = CongregationAccountsState(
@@ -176,7 +266,7 @@ void main() {
       bytes: fakePdf,
       signed: true,
     );
-    expect(doc1.fileName, '2026-11_S-26_Folha_de_Contas_01_assinado.pdf');
+    expect(doc1.fileName, 'S-26 (assinado).pdf');
     expect(doc1.originalFileName, 'meu_arquivo_baguncado.pdf');
 
     // Confirm E2EE knowledge_documents + sync_queue row created!
@@ -222,18 +312,11 @@ void main() {
     expect(paths, contains('00_SHA256SUMS.txt'));
     final shaText = utf8.decode(decoded.findFile('00_SHA256SUMS.txt')!.content);
     expect(shaText, contains('HASH CONSOLIDADO DO PACOTE:'));
-    expect(shaText, contains('2026-11_S-26_Folha_de_Contas_01_assinado.pdf'));
+    expect(shaText, contains('S-26 (assinado).pdf'));
+    expect(paths, contains('01 Arquivo Corrente/2026-11/S-26 (assinado).pdf'));
     expect(
       paths,
-      contains(
-        '01_Arquivo_Corrente/2026-11/01_S-26_Folha_de_Contas/2026-11_S-26_Folha_de_Contas_01_assinado.pdf',
-      ),
-    );
-    expect(
-      paths,
-      contains(
-        '02_Aprovacoes_Permanentes/03_Resolucao_Anual_Obra_Mundial/PERM_03_Resolucao_Obra_Mundial_01.pdf',
-      ),
+      contains('02 Aprovações Permanentes/Resolução Anual/Resolução Anual.pdf'),
     );
 
     final restored = await repo.restoreMonthFromArchive('2026-11');

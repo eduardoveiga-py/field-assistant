@@ -27,6 +27,7 @@ class AccountSlotSpec {
   final String sectionRef;
   final bool required;
   final bool onlyLastMonthOfQuarter;
+  final bool storeInMonthRoot;
 
   const AccountSlotSpec({
     required this.key,
@@ -37,7 +38,149 @@ class AccountSlotSpec {
     required this.sectionRef,
     this.required = true,
     this.onlyLastMonthOfQuarter = false,
+    this.storeInMonthRoot = false,
   });
+}
+
+/// Transferência eletrônica ou cheque registrado no S-26 mas ainda não compensado no banco (Item 5 do Confronto).
+class PendingReconciliationItem {
+  final String reference;
+  final int amountCents;
+
+  const PendingReconciliationItem({
+    required this.reference,
+    required this.amountCents,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'reference': reference,
+    'amountCents': amountCents,
+  };
+
+  factory PendingReconciliationItem.fromJson(Map<String, dynamic> json) =>
+      PendingReconciliationItem(
+        reference: json['reference']?.toString() ?? '',
+        amountCents: (json['amountCents'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// **Confronto — Conta Bancária** (Folha 2 da `S-26`, itens 1 a 9).
+/// A partir de **Dezembro/2026**, as remessas para Betel saem automaticamente do
+/// saldo de `donate.jw.org` no JW Hub (enviando pelo banco apenas eventual diferença).
+class CongregationBankReconciliation {
+  final String filledDate; // DD/MM/AAAA
+  final int item1BankEndingBalanceCents;
+  final int item2DepositsNotInStatementCents;
+  final int item3UnrecordedBankFeesCents;
+  final List<PendingReconciliationItem> item5PendingTransfers;
+  final int item7UnrecordedInterestCents;
+  final int item8UnrecordedElectronicDonationsCents;
+  final bool confirmed;
+
+  const CongregationBankReconciliation({
+    this.filledDate = '',
+    this.item1BankEndingBalanceCents = 0,
+    this.item2DepositsNotInStatementCents = 0,
+    this.item3UnrecordedBankFeesCents = 0,
+    this.item5PendingTransfers = const [],
+    this.item7UnrecordedInterestCents = 0,
+    this.item8UnrecordedElectronicDonationsCents = 0,
+    this.confirmed = false,
+  });
+
+  /// 4. Total dos itens 1 a 3.
+  int get item4Total1To3Cents =>
+      item1BankEndingBalanceCents +
+      item2DepositsNotInStatementCents +
+      item3UnrecordedBankFeesCents;
+
+  /// 6. Total das transferências eletrônicas/cheques ainda não processados (-).
+  int get item6TotalPendingCents =>
+      item5PendingTransfers.fold(0, (s, e) => s + e.amountCents);
+
+  /// 9. Saldo após confronto = Item 4 - Item 6 - Item 7 - Item 8.
+  int get item9ReconciledBalanceCents =>
+      item4Total1To3Cents -
+      item6TotalPendingCents -
+      item7UnrecordedInterestCents -
+      item8UnrecordedElectronicDonationsCents;
+
+  /// Regra organizacional: a partir de Dez/2026, remessas saem direto do saldo `donate.jw.org`.
+  static bool usesHubBalanceRemittanceRule(String monthKey) =>
+      monthKey.compareTo('2026-12') >= 0;
+
+  CongregationBankReconciliation copyWith({
+    String? filledDate,
+    int? item1BankEndingBalanceCents,
+    int? item2DepositsNotInStatementCents,
+    int? item3UnrecordedBankFeesCents,
+    List<PendingReconciliationItem>? item5PendingTransfers,
+    int? item7UnrecordedInterestCents,
+    int? item8UnrecordedElectronicDonationsCents,
+    bool? confirmed,
+  }) {
+    return CongregationBankReconciliation(
+      filledDate: filledDate ?? this.filledDate,
+      item1BankEndingBalanceCents:
+          item1BankEndingBalanceCents ?? this.item1BankEndingBalanceCents,
+      item2DepositsNotInStatementCents:
+          item2DepositsNotInStatementCents ??
+          this.item2DepositsNotInStatementCents,
+      item3UnrecordedBankFeesCents:
+          item3UnrecordedBankFeesCents ?? this.item3UnrecordedBankFeesCents,
+      item5PendingTransfers:
+          item5PendingTransfers ?? this.item5PendingTransfers,
+      item7UnrecordedInterestCents:
+          item7UnrecordedInterestCents ?? this.item7UnrecordedInterestCents,
+      item8UnrecordedElectronicDonationsCents:
+          item8UnrecordedElectronicDonationsCents ??
+          this.item8UnrecordedElectronicDonationsCents,
+      confirmed: confirmed ?? this.confirmed,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'filledDate': filledDate,
+    'item1BankEndingBalanceCents': item1BankEndingBalanceCents,
+    'item2DepositsNotInStatementCents': item2DepositsNotInStatementCents,
+    'item3UnrecordedBankFeesCents': item3UnrecordedBankFeesCents,
+    'item5PendingTransfers': item5PendingTransfers
+        .map((e) => e.toJson())
+        .toList(),
+    'item7UnrecordedInterestCents': item7UnrecordedInterestCents,
+    'item8UnrecordedElectronicDonationsCents':
+        item8UnrecordedElectronicDonationsCents,
+    'confirmed': confirmed,
+  };
+
+  factory CongregationBankReconciliation.fromJson(Map<String, dynamic> json) {
+    final items = json['item5PendingTransfers'];
+    return CongregationBankReconciliation(
+      filledDate: json['filledDate']?.toString() ?? '',
+      item1BankEndingBalanceCents:
+          (json['item1BankEndingBalanceCents'] as num?)?.toInt() ?? 0,
+      item2DepositsNotInStatementCents:
+          (json['item2DepositsNotInStatementCents'] as num?)?.toInt() ?? 0,
+      item3UnrecordedBankFeesCents:
+          (json['item3UnrecordedBankFeesCents'] as num?)?.toInt() ?? 0,
+      item5PendingTransfers: items is List
+          ? items
+                .whereType<Map>()
+                .map(
+                  (e) => PendingReconciliationItem.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList()
+          : const [],
+      item7UnrecordedInterestCents:
+          (json['item7UnrecordedInterestCents'] as num?)?.toInt() ?? 0,
+      item8UnrecordedElectronicDonationsCents:
+          (json['item8UnrecordedElectronicDonationsCents'] as num?)?.toInt() ??
+          0,
+      confirmed: json['confirmed'] == true,
+    );
+  }
 }
 
 /// Resumo financeiro estruturado de um mês conforme S-27b-T Ba 2/26.
@@ -62,6 +205,8 @@ class CongregationMonthlyLedger {
   final int diferencaDonativosS26Cents; // ideal = 0 (§ 37)
   final bool to62EnviadoNoPrazo;
   final bool extratoRubricadoSecretario;
+  final String to62ConfirmationRef;
+  final CongregationBankReconciliation? reconciliation;
   final String notas;
 
   const CongregationMonthlyLedger({
@@ -83,6 +228,8 @@ class CongregationMonthlyLedger {
     this.diferencaDonativosS26Cents = 0,
     this.to62EnviadoNoPrazo = false,
     this.extratoRubricadoSecretario = false,
+    this.to62ConfirmationRef = '',
+    this.reconciliation,
     this.notas = '',
   });
 
@@ -113,15 +260,23 @@ class CongregationMonthlyLedger {
       saldoS30Cents != 0;
 
   /// Alertas automáticos conforme S-27b-T Ba 2/26.
-  List<String> alerts({int approvedSaldoLimiteCents = 0}) {
+  List<String> alerts({
+    int approvedSaldoLimiteCents = 0,
+    bool hasSignedBankStatement = false,
+  }) {
     final out = <String>[];
+    final reconciledOk =
+        reconciliation != null &&
+        reconciliation!.item9ReconciledBalanceCents == saldoS26Cents &&
+        saldoS26Cents > 0;
     if (hasAnyValue &&
+        !reconciledOk &&
         (saldoExtratoBancarioCents != saldoS26Cents ||
             saldoS26Cents != saldoS30Cents)) {
       out.add(
         'Divergência na conciliação: Extrato (${CongregationAccountsState.formatBrl(saldoExtratoBancarioCents)}), '
         'S-26 (${CongregationAccountsState.formatBrl(saldoS26Cents)}) e '
-        'S-30 (${CongregationAccountsState.formatBrl(saldoS30Cents)}) devem fechar iguais (§§ 38, 44).',
+        'S-30 (${CongregationAccountsState.formatBrl(saldoS30Cents)}) devem fechar iguais — use o Confronto (S-26 pág. 2) (§§ 38, 44).',
       );
     }
     if (diferencaDonativosS26Cents != 0) {
@@ -136,8 +291,8 @@ class CongregationMonthlyLedger {
       );
     }
     if (approvedSaldoLimiteCents > 0 &&
-        saldoExtratoBancarioCents > approvedSaldoLimiteCents) {
-      final excess = saldoExtratoBancarioCents - approvedSaldoLimiteCents;
+        saldoS26Cents > approvedSaldoLimiteCents) {
+      final excess = saldoS26Cents - approvedSaldoLimiteCents;
       out.add(
         'Saldo acima do Saldo Limite aprovado em ${CongregationAccountsState.formatBrl(excess)} (§ 9 / Ap. F § 1).',
       );
@@ -145,8 +300,10 @@ class CongregationMonthlyLedger {
     if (hasAnyValue && !to62EnviadoNoPrazo) {
       out.add('Pendente confirmar envio do TO-62 até o dia 6 (§ 26).');
     }
-    if (hasAnyValue && !extratoRubricadoSecretario) {
-      out.add('Pendente confirmar rubrica do Secretário no extrato (§ 5).');
+    if (hasAnyValue && !extratoRubricadoSecretario && !hasSignedBankStatement) {
+      out.add(
+        'Pendente confirmar rubrica do Secretário no extrato (ou assine o extrato no app — § 5).',
+      );
     }
     return out;
   }
@@ -170,6 +327,8 @@ class CongregationMonthlyLedger {
     int? diferencaDonativosS26Cents,
     bool? to62EnviadoNoPrazo,
     bool? extratoRubricadoSecretario,
+    String? to62ConfirmationRef,
+    CongregationBankReconciliation? reconciliation,
     String? notas,
   }) {
     return CongregationMonthlyLedger(
@@ -203,6 +362,8 @@ class CongregationMonthlyLedger {
       to62EnviadoNoPrazo: to62EnviadoNoPrazo ?? this.to62EnviadoNoPrazo,
       extratoRubricadoSecretario:
           extratoRubricadoSecretario ?? this.extratoRubricadoSecretario,
+      to62ConfirmationRef: to62ConfirmationRef ?? this.to62ConfirmationRef,
+      reconciliation: reconciliation ?? this.reconciliation,
       notas: notas ?? this.notas,
     );
   }
@@ -226,10 +387,13 @@ class CongregationMonthlyLedger {
     'diferencaDonativosS26Cents': diferencaDonativosS26Cents,
     'to62EnviadoNoPrazo': to62EnviadoNoPrazo,
     'extratoRubricadoSecretario': extratoRubricadoSecretario,
+    'to62ConfirmationRef': to62ConfirmationRef,
+    if (reconciliation != null) 'reconciliation': reconciliation!.toJson(),
     'notas': notas,
   };
 
   factory CongregationMonthlyLedger.fromJson(Map<String, dynamic> json) {
+    final recRaw = json['reconciliation'];
     return CongregationMonthlyLedger(
       monthKey: json['monthKey']?.toString() ?? '',
       donativosObraMundialCents:
@@ -260,6 +424,12 @@ class CongregationMonthlyLedger {
           (json['diferencaDonativosS26Cents'] as num?)?.toInt() ?? 0,
       to62EnviadoNoPrazo: json['to62EnviadoNoPrazo'] == true,
       extratoRubricadoSecretario: json['extratoRubricadoSecretario'] == true,
+      to62ConfirmationRef: json['to62ConfirmationRef']?.toString() ?? '',
+      reconciliation: recRaw is Map
+          ? CongregationBankReconciliation.fromJson(
+              Map<String, dynamic>.from(recRaw),
+            )
+          : null,
       notas: json['notas']?.toString() ?? '',
     );
   }
@@ -613,28 +783,30 @@ class S26SymbolInfo {
 class CongregationAccountsState {
   static const int cashDonationAlertThresholdCents = 3000000; // R$ 30.000,00
 
-  /// 10 pastas oficiais mensais do Arquivo Corrente (§ 50).
+  /// 10 itens oficiais mensais do Arquivo Corrente (§ 50) — nomes limpos e simples!
+  /// `S-26`, `S-30`, `TO-62` e `Extrato Bancário` ficam direto na raiz da pasta do mês.
   static const List<AccountSlotSpec> monthlySlots = [
     AccountSlotSpec(
       key: 's26',
-      folderName: '01_S-26_Folha_de_Contas',
-      shortCode: 'S-26_Folha_de_Contas',
+      folderName: '',
+      shortCode: 'S-26',
       title: 'Folha de Contas (S-26)',
       description: 'Folha de contas mensal conferida; Total de Donativos deve fechar em R\$ 0,00.',
       sectionRef: '§§ 32–37',
+      storeInMonthRoot: true,
     ),
     AccountSlotSpec(
       key: 's24_donativos',
-      folderName: '02_S-24_Recibos_Donativos',
-      shortCode: 'S-24_Donativos',
+      folderName: 'Donativos S-24',
+      shortCode: 'S-24',
       title: 'Recibos de Donativos (S-24)',
       description: 'Recibos em ordem cronológica (incluindo S-24 zerado se houver) seguidos dos comprovantes bancários.',
       sectionRef: '§ 12, § 50.2',
     ),
     AccountSlotSpec(
       key: 'donativos_eletronicos',
-      folderName: '03_Donativos_Eletronicos',
-      shortCode: 'Donativos_Eletronicos',
+      folderName: 'Donativos Eletrônicos',
+      shortCode: 'Donativo Eletrônico',
       title: 'Donativos Eletrônicos',
       description:
           'Comprovantes de transferências/PIX/donate.jw.org (dispensa S-24).',
@@ -642,24 +814,25 @@ class CongregationAccountsState {
     ),
     AccountSlotSpec(
       key: 'despesas',
-      folderName: '04_Despesas_Faturas_S-24',
-      shortCode: 'Despesas_Comprovante',
+      folderName: 'Despesas',
+      shortCode: 'Despesa',
       title: 'Despesas (Faturas, Recibos & Resoluções)',
       description: 'Faturas, extratos, comprovantes de pagamento, recibos S-24 de despesa e resoluções únicas.',
       sectionRef: '§§ 20–21, § 50.4',
     ),
     AccountSlotSpec(
       key: 'to62',
-      folderName: '05_TO-62_Transferencias_Betel',
-      shortCode: 'TO-62_Betel',
+      folderName: '',
+      shortCode: 'TO-62',
       title: 'TO-62 (Transferência p/ Betel)',
       description: 'Registro de transferência de fundos enviado até o dia 6 do mês seguinte.',
       sectionRef: '§§ 26–27, § 50.5',
+      storeInMonthRoot: true,
     ),
     AccountSlotSpec(
       key: 'cartas_agradecimento',
-      folderName: '06_Cartas_Agradecimento_Doadores',
-      shortCode: 'Carta_Agradecimento',
+      folderName: 'Cartas Doadores',
+      shortCode: 'Carta Doador',
       title: 'Cartas de Agradecimento (Doadores)',
       description: 'Cópias das cartas de agradecimento fornecidas aos doadores da congregação.',
       sectionRef: '§ 16, § 50.6',
@@ -667,33 +840,35 @@ class CongregationAccountsState {
     ),
     AccountSlotSpec(
       key: 'correspondencia_betel',
-      folderName: '07_Correspondencia_Extrato_Betel',
-      shortCode: 'Betel_Extrato',
-      title: 'Correspondência / Extrato de Betel',
+      folderName: 'Carta de Agradecimento',
+      shortCode: 'Carta de Agradecimento',
+      title: 'Carta de Agradecimento (Betel)',
       description: 'Carta de agradecimento e extrato mensal emitido pelo Escritório (Betel).',
       sectionRef: '§§ 46–48, § 50.7',
     ),
     AccountSlotSpec(
       key: 's30',
-      folderName: '08_S-30_Relatorio_Mensal',
-      shortCode: 'S-30_Relatorio_Mensal',
+      folderName: '',
+      shortCode: 'S-30',
       title: 'Relatório Mensal de Contas (S-30)',
       description:
           'Relatório mensal consolidado pronto para o anúncio à congregação.',
       sectionRef: '§§ 40–45, § 50.8',
+      storeInMonthRoot: true,
     ),
     AccountSlotSpec(
       key: 'extratos_bancarios',
-      folderName: '09_Extratos_Bancarios_Rubricados',
-      shortCode: 'Extrato_Bancario',
-      title: 'Extratos Bancários (Rubricados)',
-      description: 'Extratos mensais inspecionados e rubricados pelo Secretário antes da conciliação.',
+      folderName: '',
+      shortCode: 'Extrato Bancário',
+      title: 'Extrato Bancário (Rubricado)',
+      description: 'Extrato mensal inspecionado e rubricado pelo Secretário antes da conciliação.',
       sectionRef: '§ 5, § 38, § 50.9',
+      storeInMonthRoot: true,
     ),
     AccountSlotSpec(
       key: 's25b',
-      folderName: '10_S-25b_Verificacao_Auditoria',
-      shortCode: 'S-25b_Verificacao_Contas',
+      folderName: 'Auditoria S-25b',
+      shortCode: 'S-25b',
       title: 'Verificação das Contas / Auditoria (S-25b)',
       description: 'Obrigatório no 3º mês de cada trimestre (Nov, Fev, Mai e Ago) — anexe o relatório assinado da verificação trimestral.',
       sectionRef: '§ 50.10, § 53',
@@ -701,44 +876,44 @@ class CongregationAccountsState {
     ),
   ];
 
-  /// 6 documentos oficiais da Pasta de Aprovações Permanentes (§ 51).
+  /// 6 documentos oficiais da Pasta de Aprovações Permanentes (§ 51) — nomes simples!
   static const List<AccountSlotSpec> permanentSlots = [
     AccountSlotSpec(
       key: 'lista_aprovados_pagamento',
-      folderName: '01_Lista_Irmaos_Aprovados_Pagamentos',
-      shortCode: '01_Aprovados_Pagamentos',
+      folderName: 'Irmãos Aprovados Pagamentos',
+      shortCode: 'Lista Aprovados Pagamentos',
       title: 'Lista de Irmãos Aprovados (Pagamentos)',
       description: 'Lista assinada com 2 a 5 irmãos aprovados para pagamentos. O Servo de Contas NÃO deve constar.',
       sectionRef: '§ 4, § 51.1',
     ),
     AccountSlotSpec(
       key: 'saldo_limite',
-      folderName: '02_Saldo_Limite_Aprovado',
-      shortCode: '02_Saldo_Limite',
+      folderName: 'Saldo Limite',
+      shortCode: 'Saldo Limite',
       title: 'Valor do Saldo Limite Aprovado',
       description: 'Documento assinado pela Comissão de Serviço definindo o saldo limite (2× a 3× média mensal).',
       sectionRef: '§ 8, § 51.2',
     ),
     AccountSlotSpec(
       key: 'resolucao_mensal',
-      folderName: '03_Resolucao_Anual_Obra_Mundial',
-      shortCode: '03_Resolucao_Obra_Mundial',
+      folderName: 'Resolução Anual',
+      shortCode: 'Resolução Anual',
       title: 'Resolução Anual — Obra Mundial',
       description: 'Texto oficial aprovado anualmente pela congregação (Apêndice F § 1).',
       sectionRef: '§§ 22–24, § 51.3',
     ),
     AccountSlotSpec(
       key: 'acordos_eletronicos',
-      folderName: '04_Acordos_Debito_Transferencia',
-      shortCode: '04_Acordos_Eletronicos',
+      folderName: 'Acordos Eletrônicos',
+      shortCode: 'Acordo Eletrônico',
       title: 'Acordos de Transferência / Débito Automático',
       description: 'Autorizações para terceiros realizarem débito automático, PIX automático ou transferência.',
       sectionRef: '§ 51.4, Ap. E § 5',
     ),
     AccountSlotSpec(
       key: 'aprovacao_depositos',
-      folderName: '05_Aprovacao_Frequencia_Depositos',
-      shortCode: '05_Frequencia_Depositos',
+      folderName: 'Frequência de Depósitos',
+      shortCode: 'Frequência de Depósitos',
       title: 'Aprovação de Frequência de Depósitos',
       description: 'Aprovação formal caso os depósitos ocorram com frequência menor que semanal (mín. 1/mês).',
       sectionRef: '§ 14, § 51.5',
@@ -746,8 +921,8 @@ class CongregationAccountsState {
     ),
     AccountSlotSpec(
       key: 'limite_coordenador_cfsr',
-      folderName: '06_Limite_Coordenador_CFSR_Aprovacoes',
-      shortCode: '06_Limite_Coordenador_CFSR',
+      folderName: 'Limite Coordenador e CFSR',
+      shortCode: 'Limite Coordenador e CFSR',
       title: 'Limite do Coordenador / Acordo CFSR',
       description: 'Limite para despesas não rotineiras, acordo CFSR e aprovação para lançar donativo em espécie como despesa.',
       sectionRef: '§ 20.3, Ap. C § 3, § 51.6',
@@ -899,7 +1074,9 @@ class CongregationAccountsState {
     );
   }
 
-  /// Padrão oficial de nome de arquivo S-27b-T Ba 2/26.
+  /// Padrão simples e humano de nome de arquivo S-27b (mínimo de `_`!).
+  /// Exemplos: `S-26.pdf`, `S-30.pdf`, `TO-62.pdf`, `Extrato Bancário.pdf`,
+  /// `Carta de Agradecimento 01.pdf`, `Despesa 01.pdf`.
   static String buildStandardizedFileName({
     required AccountFolderScope scope,
     required String periodKey,
@@ -915,21 +1092,23 @@ class CongregationAccountsState {
               .toLowerCase()
               .replaceAll(RegExp(r'[^a-z0-9]'), '')
         : 'pdf';
-    final seq = sequenceNumber.toString().padLeft(2, '0');
-    final signedSuffix = signed ? '_assinado' : '';
+    final signedSuffix = signed ? ' (assinado)' : '';
 
     if (scope == AccountFolderScope.permanent) {
       final spec = permanentSlots.where((s) => s.key == slotKey).firstOrNull;
       final code = spec?.shortCode ?? _sanitizeSegment(slotKey);
-      return 'PERM_${code}_$seq$signedSuffix.$ext';
+      final seqSuffix = sequenceNumber > 1 ? ' $sequenceNumber' : '';
+      return '$code$seqSuffix$signedSuffix.$ext';
     }
 
-    final cleanMonth = periodKey.contains('/')
-        ? periodKey.split('/').last
-        : periodKey;
     final spec = monthlySlots.where((s) => s.key == slotKey).firstOrNull;
     final code = spec?.shortCode ?? _sanitizeSegment(slotKey);
-    return '${cleanMonth}_${code}_$seq$signedSuffix.$ext';
+    if (spec != null && spec.storeInMonthRoot) {
+      final seqSuffix = sequenceNumber > 1 ? ' ($sequenceNumber)' : '';
+      return '$code$seqSuffix$signedSuffix.$ext';
+    }
+    final seq = sequenceNumber.toString().padLeft(2, '0');
+    return '$code $seq$signedSuffix.$ext';
   }
 
   static String _sanitizeSegment(String raw) => raw
@@ -1113,6 +1292,7 @@ class CongregationAccountsState {
         'Instruções para as Contas da Congregação (S-27b).';
   }
 
+  /// Texto literal do Anúncio Mensal oficial (página 2 do formulário `S-30`).
   static String buildMonthlyAnnouncementText({
     required String monthKey,
     required int totalReceiptsCents,
@@ -1121,13 +1301,11 @@ class CongregationAccountsState {
     required int endingBalanceCents,
   }) {
     final lbl = monthLabel(monthKey);
-    return 'Relatório Mensal de Contas — $lbl (S-27b § 45)\n'
-        '• Total de recebimentos: ${formatBrl(totalReceiptsCents)}\n'
-        '• Total de despesas: ${formatBrl(totalExpensesCents)}\n'
-        '• Donativo para a obra mundial: ${formatBrl(worldWorkCents)}\n'
-        '• Saldo atual das contas: ${formatBrl(endingBalanceCents)}\n\n'
-        'Agradecemos a todos os irmãos pelos seus donativos voluntários em apoio '
-        'aos interesses do Reino.';
+    return 'Uma cópia do Relatório Mensal de Contas da Congregação do mês de $lbl '
+        'será colocada no quadro de anúncios. Em resumo, a congregação recebeu um '
+        'total de ${formatBrl(totalReceiptsCents)}. As despesas da congregação para '
+        'o mês deram um total de ${formatBrl(totalExpensesCents)}. Isso deixa no '
+        'final do mês um saldo de ${formatBrl(endingBalanceCents)}.';
   }
 
   static String buildAuditAnnouncementText({required String periodLabel}) {

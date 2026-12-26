@@ -303,11 +303,11 @@ class CongregationAccountsRepository {
       if (d.id != docId) return d;
       final isSigned = signed ?? d.signed;
       var fname = newFileName ?? d.fileName;
-      if (isSigned && !fname.toLowerCase().contains('_assinado')) {
+      if (isSigned && !fname.toLowerCase().contains('assinado')) {
         final dot = fname.lastIndexOf('.');
         fname = dot != -1
-            ? '${fname.substring(0, dot)}_assinado${fname.substring(dot)}'
-            : '${fname}_assinado.pdf';
+            ? '${fname.substring(0, dot)} (assinado)${fname.substring(dot)}'
+            : '$fname (assinado).pdf';
       }
       target = d.copyWith(
         sizeBytes: newBytes.length,
@@ -329,7 +329,23 @@ class CongregationAccountsRepository {
         notes: target!.notes,
       );
     }
-    await saveState(state.copyWith(documents: updated));
+    // Se o usuário assinou/rubricou um extrato bancário, marca automaticamente
+    // `extratoRubricadoSecretario = true` no mês correspondente (§ 5)!
+    var updatedLedgers = state.monthlyLedgers;
+    if (target != null &&
+        target!.signed &&
+        target!.slotKey == 'extratos_bancarios' &&
+        target!.normalizedMonthKey.length == 7) {
+      final mk = target!.normalizedMonthKey;
+      final existingLedger =
+          updatedLedgers[mk] ?? CongregationMonthlyLedger(monthKey: mk);
+      updatedLedgers = Map<String, CongregationMonthlyLedger>.from(
+        updatedLedgers,
+      )..[mk] = existingLedger.copyWith(extratoRubricadoSecretario: true);
+    }
+    await saveState(
+      state.copyWith(documents: updated, monthlyLedgers: updatedLedgers),
+    );
   }
 
   /// Padroniza os nomes de todos os arquivos já cadastrados conforme S-27b-T Ba 2/26.
@@ -405,7 +421,23 @@ class CongregationAccountsRepository {
         notes: target!.notes,
       );
     }
-    await saveState(state.copyWith(documents: updated));
+    // Se o usuário assinou/rubricou um extrato bancário, marca automaticamente
+    // `extratoRubricadoSecretario = true` no mês correspondente (§ 5)!
+    var updatedLedgers = state.monthlyLedgers;
+    if (target != null &&
+        target!.signed &&
+        target!.slotKey == 'extratos_bancarios' &&
+        target!.normalizedMonthKey.length == 7) {
+      final mk = target!.normalizedMonthKey;
+      final existingLedger =
+          updatedLedgers[mk] ?? CongregationMonthlyLedger(monthKey: mk);
+      updatedLedgers = Map<String, CongregationMonthlyLedger>.from(
+        updatedLedgers,
+      )..[mk] = existingLedger.copyWith(extratoRubricadoSecretario: true);
+    }
+    await saveState(
+      state.copyWith(documents: updated, monthlyLedgers: updatedLedgers),
+    );
   }
 
   Future<void> deleteDocument(String docId) async {
@@ -630,13 +662,13 @@ class CongregationAccountsRepository {
       includedFiles++;
     }
 
-    // 1. Meses selecionados (inclui arquivados se estiverem na seleção!)
+    // 1. Meses selecionados — S-26, S-30, TO-62 e Extrato na raiz do mês; demais em subpastas simples!
     for (final doc in state.documents) {
       if (doc.scope == AccountFolderScope.permanent) continue;
       final mk = doc.normalizedMonthKey;
       if (!monthsIncluded.contains(mk)) continue;
-      final folder =
-          monthlyByKey[doc.slotKey]?.folderName ?? _sanitize(doc.slotKey);
+      final spec = monthlyByKey[doc.slotKey];
+      final folder = spec?.folderName ?? _sanitize(doc.slotKey);
       final bytes = await loadDocumentBytes(
         doc.id,
         fetchRemoteIfMissing: fetchMissingFromCloud,
@@ -645,8 +677,9 @@ class CongregationAccountsRepository {
         missingBinary.add('$mk/${doc.fileName}');
         continue;
       }
-      final path =
-          '01_Arquivo_Corrente/${_sanitize(mk)}/$folder/${_sanitizeFileName(doc.fileName)}';
+      final path = (spec != null && spec.storeInMonthRoot) || folder.isEmpty
+          ? '01 Arquivo Corrente/$mk/${_sanitizeFileName(doc.fileName)}'
+          : '01 Arquivo Corrente/$mk/$folder/${_sanitizeFileName(doc.fileName)}';
       addUniqueFile(path, bytes);
     }
 
@@ -660,11 +693,11 @@ class CongregationAccountsRepository {
           fetchRemoteIfMissing: fetchMissingFromCloud,
         );
         if (bytes == null || bytes.isEmpty) {
-          missingBinary.add('Aprovacoes_Permanentes/${doc.fileName}');
+          missingBinary.add('Aprovações Permanentes/${doc.fileName}');
           continue;
         }
         final path =
-            '02_Aprovacoes_Permanentes/$folder/${_sanitizeFileName(doc.fileName)}';
+            '02 Aprovações Permanentes/$folder/${_sanitizeFileName(doc.fileName)}';
         addUniqueFile(path, bytes);
       }
     }
@@ -673,22 +706,20 @@ class CongregationAccountsRepository {
     if (includeArchive7Years) {
       for (final doc in state.docsForArchive()) {
         final mk = doc.normalizedMonthKey;
-        final sy = CongregationAccountsState.serviceYearForMonth(mk)
-            .replaceAll(' ', '_');
-        final folder =
-            monthlyByKey[doc.slotKey]?.folderName ??
-            permanentByKey[doc.slotKey]?.folderName ??
-            _sanitize(doc.slotKey);
+        final sy = CongregationAccountsState.serviceYearForMonth(mk);
+        final spec = monthlyByKey[doc.slotKey] ?? permanentByKey[doc.slotKey];
+        final folder = spec?.folderName ?? _sanitize(doc.slotKey);
         final bytes = await loadDocumentBytes(
           doc.id,
           fetchRemoteIfMissing: fetchMissingFromCloud,
         );
         if (bytes == null || bytes.isEmpty) {
-          missingBinary.add('Arquivo_7_Anos/$sy/$mk/${doc.fileName}');
+          missingBinary.add('Arquivo 7 Anos/$sy/$mk/${doc.fileName}');
           continue;
         }
-        final path =
-            '03_Arquivo_7_Anos/$sy/${_sanitize(mk)}/$folder/${_sanitizeFileName(doc.fileName)}';
+        final path = (spec != null && spec.storeInMonthRoot) || folder.isEmpty
+            ? '03 Arquivo 7 Anos/$sy/$mk/${_sanitizeFileName(doc.fileName)}'
+            : '03 Arquivo 7 Anos/$sy/$mk/$folder/${_sanitizeFileName(doc.fileName)}';
         addUniqueFile(path, bytes);
       }
     }
