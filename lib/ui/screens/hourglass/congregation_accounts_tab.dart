@@ -16,6 +16,7 @@ import '../../../hourglass/hourglass_models.dart';
 import '../../../hourglass/pdf_text_extractor.dart';
 import '../../../hourglass/reliable_file_picker.dart';
 import '../../../notifications/local_reminder_service.dart';
+import '../../../pdf/pdf_annotation_service.dart';
 import '../../../pdf/saved_signatures_store.dart';
 import '../../../pdf/web_pdf_rasterizer.dart';
 import '../../../reports/binary_file_saver.dart';
@@ -342,7 +343,7 @@ class _CongregationAccountsTabState
     final refCtrl = TextEditingController();
     final valCtrl = TextEditingController();
 
-    final saved = await showDialog<bool>(
+    final resultAction = await showDialog<String>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) {
@@ -567,20 +568,25 @@ class _CongregationAccountsTabState
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
+                onPressed: () => Navigator.pop(ctx, 'cancel'),
                 child: const Text('Cancelar'),
+              ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.edit_document, size: 17),
+                label: const Text('Salvar e escrever no S-26'),
+                onPressed: () => Navigator.pop(ctx, 'save_and_stamp'),
               ),
               FilledButton.icon(
                 icon: const Icon(Icons.check_circle_outline, size: 17),
                 label: const Text('Confirmar Confronto'),
-                onPressed: () => Navigator.pop(ctx, true),
+                onPressed: () => Navigator.pop(ctx, 'save'),
               ),
             ],
           );
         },
       ),
     );
-    if (saved != true) return;
+    if (resultAction == null || resultAction == 'cancel') return;
     final finalRec = CongregationBankReconciliation(
       filledDate: dateCtrl.text.trim(),
       item1BankEndingBalanceCents: parseCents(item1Ctrl.text),
@@ -597,9 +603,153 @@ class _CongregationAccountsTabState
         saldoExtratoBancarioCents: finalRec.item1BankEndingBalanceCents,
       ),
     );
+    if (resultAction == 'save_and_stamp') {
+      await _stampReconciliationIntoS26(state, monthKey, finalRec);
+      return;
+    }
     _snack(
       'Confronto bancário salvo para ${CongregationAccountsState.monthLabel(monthKey)}!',
     );
+  }
+
+  /// Escreve todos os valores do Confronto diretamente nas linhas em branco da **página 2** do `S-26.pdf`,
+  /// salva de volta no slot `s26` (com sync E2EE) e oferece visualização/download imediato.
+  Future<void> _stampReconciliationIntoS26(
+    CongregationAccountsState state,
+    String monthKey,
+    CongregationBankReconciliation rec,
+  ) async {
+    final s26Docs = state
+        .docsForMonth(monthKey)
+        .where((d) => d.slotKey == 's26' && d.isPdf)
+        .toList();
+    if (s26Docs.isEmpty) {
+      _snack(
+        'Confronto salvo! Anexe primeiro o PDF do S-26 em ${CongregationAccountsState.monthLabel(monthKey)} para escrever na página 2.',
+        error: true,
+      );
+      return;
+    }
+    // Dá preferência ao S-26 mais recente salvo.
+    s26Docs.sort((a, b) => b.uploadedAt.compareTo(a.uploadedAt));
+    final targetDoc = s26Docs.first;
+
+    setState(() => _busy = true);
+    try {
+      final srcBytes = await _repo.loadDocumentBytes(
+        targetDoc.id,
+        fetchRemoteIfMissing: true,
+      );
+      if (srcBytes == null || srcBytes.isEmpty) {
+        _snack(
+          'Não foi possível carregar "${targetDoc.fileName}". Sincronize e tente novamente.',
+          error: true,
+        );
+        return;
+      }
+
+      // Garante que cabem até 7 linhas no item 5 (agrupa excedentes na linha 7 para nunca perder centavos!).
+      final rows = <({String reference, String amountFormatted})>[];
+      final pending = rec.item5PendingTransfers;
+      if (pending.length <= 7) {
+        for (final p in pending) {
+          rows.add((
+            reference: p.reference,
+            amountFormatted: CongregationAccountsState.formatBrl(p.amountCents),
+          ));
+        }
+      } else {
+        for (int i = 0; i < 6; i++) {
+          rows.add((
+            reference: pending[i].reference,
+            amountFormatted: CongregationAccountsState.formatBrl(
+              pending[i].amountCents,
+            ),
+          ));
+        }
+        int restSum = 0;
+        for (int i = 6; i < pending.length; i++) {
+          restSum += pending[i].amountCents;
+        }
+        rows.add((
+          reference: 'Outros (${pending.length - 6} itens)',
+          amountFormatted: CongregationAccountsState.formatBrl(restSum),
+        ));
+      }
+
+      final stampedBytes = await PdfAnnotationService.stampConfrontoOnS26(
+        sourcePdfBytes: srcBytes,
+        filledDate: rec.filledDate,
+        item1Formatted: CongregationAccountsState.formatBrl(
+          rec.item1BankEndingBalanceCents,
+        ),
+        item2Formatted: CongregationAccountsState.formatBrl(
+          rec.item2DepositsNotInStatementCents,
+        ),
+        item3Formatted: CongregationAccountsState.formatBrl(
+          rec.item3UnrecordedBankFeesCents,
+        ),
+        item4Formatted: CongregationAccountsState.formatBrl(
+          rec.item4Total1To3Cents,
+        ),
+        item5Rows: rows,
+        item6Formatted: CongregationAccountsState.formatBrl(
+          rec.item6TotalPendingCents,
+        ),
+        item7Formatted: CongregationAccountsState.formatBrl(
+          rec.item7UnrecordedInterestCents,
+        ),
+        item8Formatted: CongregationAccountsState.formatBrl(
+          rec.item8UnrecordedElectronicDonationsCents,
+        ),
+        item9Formatted: CongregationAccountsState.formatBrl(
+          rec.item9ReconciledBalanceCents,
+        ),
+      );
+
+      final outName = targetDoc.fileName.toLowerCase().contains('confronto')
+          ? targetDoc.fileName
+          : targetDoc.fileName.replaceFirst(
+              RegExp(r'\.pdf$', caseSensitive: false),
+              ' (Confronto).pdf',
+            );
+
+      await _repo.replaceDocumentBytes(
+        docId: targetDoc.id,
+        newBytes: stampedBytes,
+        newFileName: outName,
+      );
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Confronto gravado na página 2 de "$outName" (salvo e sincronizado via E2EE)!',
+          ),
+          action: SnackBarAction(
+            label: 'Visualizar',
+            onPressed: () {
+              showUniversalAttachmentViewer(
+                context,
+                filePath: outName,
+                title: outName,
+                fileType: 'pdf',
+                bytes: stampedBytes,
+              );
+            },
+          ),
+        ),
+      );
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha ao escrever Confronto na página 2 do S-26',
+        e,
+        st,
+      );
+      _snack('Erro ao gravar no S-26: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _openAndViewDoc(CongregationAccountDoc doc) async {
@@ -2319,15 +2469,25 @@ class _CongregationAccountsTabState
   Widget _buildToolsAndAuditSection(CongregationAccountsState state) {
     final band = state.autoSaldoLimiteBand;
     final effLimit = state.effectiveSaldoLimiteCents;
+    final effCongName = state.congregationName.isNotEmpty
+        ? state.congregationName
+        : widget.workspace.congregation.name;
+    final effCongNumber = state.congregationNumber.isNotEmpty
+        ? state.congregationNumber
+        : (widget.workspace.congregation.number != 0
+              ? widget.workspace.congregation.number.toString()
+              : '');
+    final effSecretary = state.autoSecretaryName;
+    final effAccountsServant = state.autoAccountsServantName;
+    final effResolution = state.autoMonthlyResolutionCents;
+    final effLargeExpenses = state.autoLargeExpensesCents;
     final now = DateTime.now();
     final currentQuarter = CongregationAccountsState.quarterForMonth(
       '${now.year}-${now.month.toString().padLeft(2, '0')}',
     );
     final resText = CongregationAccountsState.buildMonthlyResolutionText(
-      congregationName: state.congregationName.isNotEmpty
-          ? state.congregationName
-          : widget.workspace.congregation.name,
-      monthlyAmountCents: state.monthlyWorldWorkResolutionCents,
+      congregationName: effCongName,
+      monthlyAmountCents: effResolution,
       serviceYear: now.month >= 9 ? now.year + 1 : now.year,
     );
 
@@ -2362,11 +2522,22 @@ class _CongregationAccountsTabState
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
+                if (effCongName.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Congregação: $effCongName${effCongNumber.isNotEmpty ? ' ($effCongNumber)' : ''}'
+                    '${state.congregationName.isEmpty ? ' (auto)' : ''}',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 4),
                 Text(
                   band.computedFromLedgers
-                      ? 'Cálculo AUTOMÁTICO com ${band.monthsCountUsed} mês(es) lançados (sem GP).'
-                      : 'Cálculo manual (preencha os valores mensais no Arquivo Corrente para automatizar).',
+                      ? 'Cálculo AUTOMÁTICO com ${band.monthsCountUsed} mês(es) lançados (sem GP) — soma: ${CongregationAccountsState.formatBrl(band.expenses12mCents)}.'
+                      : 'Cálculo manual (importe PDFs S-26/S-30 ou informe os valores mensais para automatizar).',
                   style: const TextStyle(fontSize: 12, color: Colors.grey),
                 ),
                 const SizedBox(height: 4),
@@ -2374,17 +2545,46 @@ class _CongregationAccountsTabState
                   'Média mensal [C] = ${CongregationAccountsState.formatBrl(band.monthlyAverageCents)}  •  '
                   'Faixa oficial (2× a 3×): ${CongregationAccountsState.formatBrl(band.min2xCents)} a ${CongregationAccountsState.formatBrl(band.max3xCents)}',
                 ),
+                if (band.computedFromLedgers &&
+                    band.monthsCountUsed > 0 &&
+                    band.monthsCountUsed < 12) ...[
+                  const SizedBox(height: 4),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primaryBlue.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Projeção anualizada (${band.monthsCountUsed}/12 meses disponíveis): '
+                      '${CongregationAccountsState.formatBrl(band.projectedAnnualized12mCents)}/ano  •  '
+                      'Média proj.: ${CongregationAccountsState.formatBrl(band.projectedMonthlyAverageCents)}  •  '
+                      'Faixa proj. (2×–3×): ${CongregationAccountsState.formatBrl(band.projectedMin2xCents)} a ${CongregationAccountsState.formatBrl(band.projectedMax3xCents)}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 4),
                 Text(
                   'Saldo limite efetivo: ${CongregationAccountsState.formatBrl(effLimit)}'
                   '${state.manualSaldoLimiteOverrideCents != null ? ' (ajuste manual ativo)' : ''}  •  '
-                  'Grandes despesas previstas (§ 10): ${CongregationAccountsState.formatBrl(state.expectedLargeExpensesCents)}',
+                  'Grandes despesas previstas (§ 10): ${CongregationAccountsState.formatBrl(effLargeExpenses)}'
+                  '${state.isLargeExpensesAutoInferred ? ' (auto)' : ''}',
+                  style: const TextStyle(fontSize: 12.5, color: Colors.grey),
+                ),
+                Text(
+                  'Resolução Obra Mundial: ${CongregationAccountsState.formatBrl(effResolution)}'
+                  '${state.isMonthlyResolutionAutoInferred ? ' (auto do último mês)' : ''}',
                   style: const TextStyle(fontSize: 12.5, color: Colors.grey),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   'Coordenador: ${state.coordinatorName.isEmpty ? '—' : state.coordinatorName}  ·  '
-                  'Secretário: ${state.secretaryName.isEmpty ? '—' : state.secretaryName}  ·  '
-                  'Servo de Contas: ${state.accountsServantName.isEmpty ? '—' : state.accountsServantName}',
+                  'Secretário: ${effSecretary.isEmpty ? '—' : '$effSecretary${state.secretaryName.isEmpty ? ' (auto)' : ''}'}  ·  '
+                  'Servo de Contas: ${effAccountsServant.isEmpty ? '—' : '$effAccountsServant${state.accountsServantName.isEmpty ? ' (auto)' : ''}'}',
                   style: const TextStyle(fontSize: 12),
                 ),
                 Text(
@@ -2696,13 +2896,13 @@ class _CongregationAccountsTabState
                 : ''),
     );
     final coordCtrl = TextEditingController(text: state.coordinatorName);
-    final secCtrl = TextEditingController(text: state.secretaryName);
-    final srvCtrl = TextEditingController(text: state.accountsServantName);
+    final secCtrl = TextEditingController(text: state.autoSecretaryName);
+    final srvCtrl = TextEditingController(text: state.autoAccountsServantName);
     final payersCtrl = TextEditingController(
       text: state.approvedPayers.join(', '),
     );
     final expCtrl = TextEditingController(
-      text: fmtInput(state.expenses12mCents),
+      text: fmtInput(state.autoExpenses12mCents),
     );
     final adjCtrl = TextEditingController(
       text: fmtInput(state.expectedAdjustmentsCents),
@@ -2713,10 +2913,10 @@ class _CongregationAccountsTabState
           : '',
     );
     final bigCtrl = TextEditingController(
-      text: fmtInput(state.expectedLargeExpensesCents),
+      text: fmtInput(state.autoLargeExpensesCents),
     );
     final resCtrl = TextEditingController(
-      text: fmtInput(state.monthlyWorldWorkResolutionCents),
+      text: fmtInput(state.autoMonthlyResolutionCents),
     );
     final coordLimCtrl = TextEditingController(
       text: fmtInput(state.coordinatorLimitCents),
@@ -2732,6 +2932,13 @@ class _CongregationAccountsTabState
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'Campos pré-preenchidos automaticamente com todos os dados já disponíveis no app (Congregação, S-26/S-30 importados e Auditorias). Revise e clique em Salvar.',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                ),
                 TextField(
                   controller: congCtrl,
                   decoration: const InputDecoration(labelText: 'Congregação'),

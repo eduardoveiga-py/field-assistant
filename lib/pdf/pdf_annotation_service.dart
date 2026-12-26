@@ -198,6 +198,143 @@ class PdfAnnotationService {
     return buildSignedPdfFromPages(pages: pages, annotations: annotations);
   }
 
+  /// Constrói as anotações de texto posicionadas com precisão milimétrica sobre
+  /// as linhas em branco da **página 2 (`pageIndex: 1`) do formulário `S-26` (Confronto — Conta Bancária)**.
+  ///
+  /// Coordenadas medidas diretamente da geometria A4 (`594.96 x 841.92 pt`) do PDF oficial do JW Hub.
+  static List<PdfOverlayAnnotation> buildConfrontoAnnotationsOnS26Page2({
+    required String filledDate,
+    required String item1Formatted,
+    required String item2Formatted,
+    required String item3Formatted,
+    required String item4Formatted,
+    required List<({String reference, String amountFormatted})> item5Rows,
+    required String item6Formatted,
+    required String item7Formatted,
+    required String item8Formatted,
+    required String item9Formatted,
+    int pageIndex = 1,
+    int inkColorArgb = 0xFF0F2C59,
+  }) {
+    const double leftValueX = 0.335;
+    const double refColX = 0.095;
+    const double valColX = 0.308;
+    const double rowLineOffset = 0.0130;
+    const List<double> pendingRowLinesY = [
+      0.4263,
+      0.4554,
+      0.4845,
+      0.5136,
+      0.5426,
+      0.5717,
+      0.6008,
+    ];
+
+    PdfOverlayAnnotation txt(
+      String id,
+      double x,
+      double lineY,
+      String value, {
+      double fontSize = 8.2,
+      bool bold = false,
+    }) => PdfOverlayAnnotation(
+      id: id,
+      pageIndex: pageIndex,
+      kind: PdfOverlayKind.text,
+      posX: x,
+      posY: (lineY - rowLineOffset).clamp(0.0, 0.96).toDouble(),
+      text: value,
+      fontSizePt: fontSize,
+      colorArgb: inkColorArgb,
+      bold: bold,
+    );
+
+    final out = <PdfOverlayAnnotation>[
+      if (filledDate.trim().isNotEmpty)
+        txt('s26_date', 0.252, 0.1559, filledDate.trim(), fontSize: 8.5),
+      txt('s26_i1', leftValueX, 0.1973, item1Formatted, bold: true),
+      txt('s26_i2', leftValueX, 0.2457, item2Formatted),
+      txt('s26_i3', leftValueX, 0.2801, item3Formatted),
+      txt('s26_i4', leftValueX, 0.3004, item4Formatted, bold: true),
+      for (
+        int i = 0;
+        i < item5Rows.length && i < pendingRowLinesY.length;
+        i++
+      ) ...[
+        txt(
+          's26_i5_ref_$i',
+          refColX,
+          pendingRowLinesY[i],
+          _truncate(item5Rows[i].reference, 26),
+          fontSize: 7.4,
+        ),
+        txt(
+          's26_i5_val_$i',
+          valColX,
+          pendingRowLinesY[i],
+          item5Rows[i].amountFormatted,
+          fontSize: 7.8,
+        ),
+      ],
+      txt('s26_i6', leftValueX, 0.6686, item6Formatted, bold: true),
+      txt('s26_i7', leftValueX, 0.7030, item7Formatted),
+      txt('s26_i8', leftValueX, 0.7373, item8Formatted),
+      txt('s26_i9', leftValueX, 0.7858, item9Formatted, bold: true),
+    ];
+    return out;
+  }
+
+  /// Estampa os dados do Confronto na página 2 usando páginas já rasterizadas
+  /// (útil tanto em testes unitários puros quanto após prévia).
+  static Future<Uint8List> stampConfrontoOnS26Pages({
+    required List<RasterizedPdfPage> pages,
+    required List<PdfOverlayAnnotation> annotations,
+  }) async {
+    if (pages.length < 2) {
+      throw StateError(
+        'O PDF do S-26 selecionado possui apenas ${pages.length} página(s); a folha de Confronto fica na página 2.',
+      );
+    }
+    return buildSignedPdfFromPages(pages: pages, annotations: annotations);
+  }
+
+  /// Rasteriza o PDF do `S-26` e escreve todos os campos do Confronto na página 2.
+  static Future<Uint8List> stampConfrontoOnS26({
+    required Uint8List sourcePdfBytes,
+    required String filledDate,
+    required String item1Formatted,
+    required String item2Formatted,
+    required String item3Formatted,
+    required String item4Formatted,
+    required List<({String reference, String amountFormatted})> item5Rows,
+    required String item6Formatted,
+    required String item7Formatted,
+    required String item8Formatted,
+    required String item9Formatted,
+    double dpi = 180,
+  }) async {
+    final pages = await rasterizePdf(sourcePdfBytes, dpi: dpi);
+    final annotations = buildConfrontoAnnotationsOnS26Page2(
+      filledDate: filledDate,
+      item1Formatted: item1Formatted,
+      item2Formatted: item2Formatted,
+      item3Formatted: item3Formatted,
+      item4Formatted: item4Formatted,
+      item5Rows: item5Rows,
+      item6Formatted: item6Formatted,
+      item7Formatted: item7Formatted,
+      item8Formatted: item8Formatted,
+      item9Formatted: item9Formatted,
+    );
+    return stampConfrontoOnS26Pages(pages: pages, annotations: annotations);
+  }
+
+  static String _truncate(String s, int maxLen) {
+    final clean = s.trim();
+    if (clean.length <= maxLen) return clean;
+    return '${clean.substring(0, maxLen - 1)}...';
+  }
+
   /// Constrói um PDF de página única a partir de uma imagem (ex.: recibo fotografado)
   /// opcionalmente já com assinatura e anotações de texto.
   static Future<Uint8List> buildSignedPdfFromImage({

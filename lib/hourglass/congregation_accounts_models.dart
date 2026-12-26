@@ -740,6 +740,7 @@ class SaldoLimiteBand {
   final int max3xCents;
   final bool computedFromLedgers;
   final int monthsCountUsed;
+  final int projectedAnnualized12mCents;
 
   const SaldoLimiteBand({
     required this.expenses12mCents,
@@ -749,7 +750,19 @@ class SaldoLimiteBand {
     required this.max3xCents,
     this.computedFromLedgers = false,
     this.monthsCountUsed = 0,
+    this.projectedAnnualized12mCents = 0,
   });
+
+  /// Média mensal projetada quando há menos de 12 meses lançados.
+  int get projectedMonthlyAverageCents {
+    final base = projectedAnnualized12mCents > 0
+        ? projectedAnnualized12mCents
+        : expenses12mCents;
+    return ((base + expectedAdjustmentsCents).clamp(0, 1 << 60) / 12.0).round();
+  }
+
+  int get projectedMin2xCents => projectedMonthlyAverageCents * 2;
+  int get projectedMax3xCents => projectedMonthlyAverageCents * 3;
 }
 
 class OfficialBankInfo {
@@ -1074,8 +1087,48 @@ class CongregationAccountsState {
     );
   }
 
+  /// Detecta se um nome de arquivo refere-se ao **Extrato da Conta da Congregação em Betel**
+  /// (e não a uma carta de agradecimento ATV).
+  static bool isBetelStatementFileName(String raw) {
+    final lower = raw.toLowerCase();
+    final isThankYouLetter =
+        lower.contains('carta') ||
+        lower.contains('agradec') ||
+        lower.contains('atv');
+    if (isThankYouLetter && !lower.contains('extrato')) return false;
+    return lower.contains('extrato') ||
+        lower.contains('betel') ||
+        lower.contains('statement');
+  }
+
+  /// Nome completo do mês em português (ex.: `'2026-11'` → `'Novembro 2026'`).
+  static String monthFullLabel(String monthKey) {
+    const names = [
+      '',
+      'Janeiro',
+      'Fevereiro',
+      'Março',
+      'Abril',
+      'Maio',
+      'Junho',
+      'Julho',
+      'Agosto',
+      'Setembro',
+      'Outubro',
+      'Novembro',
+      'Dezembro',
+    ];
+    final clean = monthKey.contains('/') ? monthKey.split('/').last : monthKey;
+    final parts = clean.split('-');
+    if (parts.length != 2) return clean;
+    final m = int.tryParse(parts[1]) ?? 0;
+    if (m < 1 || m > 12) return clean;
+    return '${names[m]} ${parts[0]}';
+  }
+
   /// Padrão simples e humano de nome de arquivo S-27b (mínimo de `_`!).
   /// Exemplos: `S-26.pdf`, `S-30.pdf`, `TO-62.pdf`, `Extrato Bancário.pdf`,
+  /// `Extrato da Conta da Congregação em Betel - Novembro 2026.pdf`,
   /// `Carta de Agradecimento 01.pdf`, `Despesa 01.pdf`.
   static String buildStandardizedFileName({
     required AccountFolderScope scope,
@@ -1099,6 +1152,13 @@ class CongregationAccountsState {
       final code = spec?.shortCode ?? _sanitizeSegment(slotKey);
       final seqSuffix = sequenceNumber > 1 ? ' $sequenceNumber' : '';
       return '$code$seqSuffix$signedSuffix.$ext';
+    }
+
+    if (slotKey == 'correspondencia_betel' &&
+        isBetelStatementFileName(originalFileName)) {
+      final monthFull = monthFullLabel(periodKey);
+      final seqSuffix = sequenceNumber > 1 ? ' ($sequenceNumber)' : '';
+      return 'Extrato da Conta da Congregação em Betel - $monthFull$seqSuffix$signedSuffix.$ext';
     }
 
     final spec = monthlySlots.where((s) => s.key == slotKey).firstOrNull;
@@ -1200,6 +1260,10 @@ class CongregationAccountsState {
       1 << 60,
     );
     final avg = (total / 12.0).round();
+    final projected =
+        (computedFromLedgers && monthsCountUsed > 0 && monthsCountUsed < 12)
+        ? ((expenses12mCents / monthsCountUsed) * 12).round()
+        : expenses12mCents;
     return SaldoLimiteBand(
       expenses12mCents: expenses12mCents,
       expectedAdjustmentsCents: expectedAdjustmentsCents,
@@ -1208,12 +1272,14 @@ class CongregationAccountsState {
       max3xCents: avg * 3,
       computedFromLedgers: computedFromLedgers,
       monthsCountUsed: monthsCountUsed,
+      projectedAnnualized12mCents: projected,
     );
   }
 
   /// Calcula automaticamente o Saldo Limite a partir dos lançamentos mensais registrados
   /// (usando os últimos 12 meses de despesas regulares `D + G`, excluindo `GP` per § 10).
-  /// Caso não haja lançamentos mensais ainda, usa o valor manual configurado em `expenses12mCents`.
+  /// Caso não haja lançamentos nos últimos 12 meses, aproveita automaticamente quaisquer
+  /// meses anteriores já importados; só usa `expenses12mCents` manual se não houver nenhum mês.
   SaldoLimiteBand get autoSaldoLimiteBand {
     final keys = last12Months;
     int sum = 0;
@@ -1223,6 +1289,18 @@ class CongregationAccountsState {
       if (l != null && l.despesasRegularesCents > 0) {
         sum += l.despesasRegularesCents;
         used++;
+      }
+    }
+    if (used == 0) {
+      final allKeys = monthlyLedgers.keys.toList()
+        ..sort((a, b) => b.compareTo(a));
+      for (final mk in allKeys) {
+        if (used >= 12) break;
+        final l = monthlyLedgers[mk];
+        if (l != null && l.despesasRegularesCents > 0) {
+          sum += l.despesasRegularesCents;
+          used++;
+        }
       }
     }
     if (used > 0) {
@@ -1239,6 +1317,11 @@ class CongregationAccountsState {
     );
   }
 
+  /// Despesas 12m efetivas para pré-preenchimento (usa manual se > 0, senão soma dos meses lançados).
+  int get autoExpenses12mCents => expenses12mCents > 0
+      ? expenses12mCents
+      : autoSaldoLimiteBand.expenses12mCents;
+
   /// Valor efetivo do Saldo Limite aprovado (respeita override manual se definido!).
   int get effectiveSaldoLimiteCents {
     if (manualSaldoLimiteOverrideCents != null &&
@@ -1247,6 +1330,60 @@ class CongregationAccountsState {
     }
     if (approvedSaldoLimiteCents > 0) return approvedSaldoLimiteCents;
     return autoSaldoLimiteBand.min2xCents;
+  }
+
+  /// Resolução mensal Obra Mundial: usa o valor salvo ou infere automaticamente
+  /// do lançamento mensal mais recente (`O` no S-26/S-30).
+  int get autoMonthlyResolutionCents {
+    if (monthlyWorldWorkResolutionCents > 0) {
+      return monthlyWorldWorkResolutionCents;
+    }
+    final keys = monthlyLedgers.keys.toList()..sort((a, b) => b.compareTo(a));
+    for (final k in keys) {
+      final v = monthlyLedgers[k]?.donativosObraMundialCents ?? 0;
+      if (v > 0) return v;
+    }
+    return 0;
+  }
+
+  bool get isMonthlyResolutionAutoInferred =>
+      monthlyWorldWorkResolutionCents == 0 && autoMonthlyResolutionCents > 0;
+
+  /// Grandes despesas previstas (§ 10): usa o valor salvo ou infere automaticamente
+  /// do último `GP` encontrado nos lançamentos mensais.
+  int get autoLargeExpensesCents {
+    if (expectedLargeExpensesCents > 0) return expectedLargeExpensesCents;
+    final keys = monthlyLedgers.keys.toList()..sort((a, b) => b.compareTo(a));
+    for (final k in keys) {
+      final v = monthlyLedgers[k]?.grandesDespesasPrevistasCents ?? 0;
+      if (v > 0) return v;
+    }
+    return 0;
+  }
+
+  bool get isLargeExpensesAutoInferred =>
+      expectedLargeExpensesCents == 0 && autoLargeExpensesCents > 0;
+
+  /// Secretário: usa o campo salvo ou aproveita o último informado nas auditorias trimestrais.
+  String get autoSecretaryName {
+    if (secretaryName.trim().isNotEmpty) return secretaryName.trim();
+    for (final a in audits) {
+      if (a.secretaryName.trim().isNotEmpty) return a.secretaryName.trim();
+    }
+    return '';
+  }
+
+  /// Servo de Contas: usa o campo salvo ou aproveita o último informado nas auditorias trimestrais.
+  String get autoAccountsServantName {
+    if (accountsServantName.trim().isNotEmpty) {
+      return accountsServantName.trim();
+    }
+    for (final a in audits) {
+      if (a.accountsServantName.trim().isNotEmpty) {
+        return a.accountsServantName.trim();
+      }
+    }
+    return '';
   }
 
   /// Retorna os saldos mais recentes registrados nos lançamentos mensais (ou campos globais).
@@ -1515,11 +1652,11 @@ class CongregationAccountsState {
     if (coordinatorName.trim().isNotEmpty) {
       buf.writeln('Coordenador: $coordinatorName');
     }
-    if (secretaryName.trim().isNotEmpty) {
-      buf.writeln('Secretário: $secretaryName');
+    if (autoSecretaryName.isNotEmpty) {
+      buf.writeln('Secretário: $autoSecretaryName');
     }
-    if (accountsServantName.trim().isNotEmpty) {
-      buf.writeln('Servo de Contas: $accountsServantName');
+    if (autoAccountsServantName.isNotEmpty) {
+      buf.writeln('Servo de Contas: $autoAccountsServantName');
     }
     if (approvedPayers.isNotEmpty) {
       buf.writeln('Aprovados p/ pagamento: ${approvedPayers.join(', ')}');
@@ -1544,12 +1681,21 @@ class CongregationAccountsState {
     buf.writeln(
       '  Faixa oficial (2x a 3x): ${formatBrl(band.min2xCents)} a ${formatBrl(band.max3xCents)}',
     );
+    if (band.computedFromLedgers &&
+        band.monthsCountUsed > 0 &&
+        band.monthsCountUsed < 12) {
+      buf.writeln(
+        '  Projeção anualizada (${band.monthsCountUsed}/12m): ${formatBrl(band.projectedAnnualized12mCents)}/ano · '
+        'Média proj.: ${formatBrl(band.projectedMonthlyAverageCents)} · '
+        'Faixa proj.: ${formatBrl(band.projectedMin2xCents)} a ${formatBrl(band.projectedMax3xCents)}',
+      );
+    }
     buf.writeln(
       '  Saldo limite efetivo: ${formatBrl(effectiveSaldoLimiteCents)}'
       '${manualSaldoLimiteOverrideCents != null ? ' (ajustado manualmente)' : ''}',
     );
     buf.writeln(
-      '  Grandes despesas previstas (§ 10): ${formatBrl(expectedLargeExpensesCents)}',
+      '  Grandes despesas previstas (§ 10): ${formatBrl(autoLargeExpensesCents)}',
     );
     buf.writeln();
 

@@ -234,18 +234,28 @@ class CongregationAccountsRepository {
     bool autoRename = true,
   }) async {
     final state = await loadState();
+    final isNewBetelStmt =
+        slotKey == 'correspondencia_betel' &&
+        CongregationAccountsState.isBetelStatementFileName(fileName);
     final seq =
-        state.documents
-            .where(
-              (d) =>
-                  d.scope == scope &&
-                  d.normalizedMonthKey ==
-                      (periodKey.contains('/')
-                          ? periodKey.split('/').last
-                          : periodKey) &&
-                  d.slotKey == slotKey,
-            )
-            .length +
+        state.documents.where((d) {
+          if (d.scope != scope ||
+              d.normalizedMonthKey !=
+                  (periodKey.contains('/')
+                      ? periodKey.split('/').last
+                      : periodKey) ||
+              d.slotKey != slotKey) {
+            return false;
+          }
+          if (slotKey == 'correspondencia_betel') {
+            final dOrig = d.originalFileName.isNotEmpty
+                ? d.originalFileName
+                : d.fileName;
+            return CongregationAccountsState.isBetelStatementFileName(dOrig) ==
+                isNewBetelStmt;
+          }
+          return true;
+        }).length +
         1;
     final finalName = autoRename
         ? CongregationAccountsState.buildStandardizedFileName(
@@ -360,16 +370,23 @@ class CongregationAccountsRepository {
       ..sort((a, b) => a.uploadedAt.compareTo(b.uploadedAt));
 
     for (final d in ordered) {
-      final bucket = '${d.scope.id}|${d.normalizedMonthKey}|${d.slotKey}';
+      final origName = d.originalFileName.isNotEmpty
+          ? d.originalFileName
+          : d.fileName;
+      final subBucket = d.slotKey == 'correspondencia_betel'
+          ? (CongregationAccountsState.isBetelStatementFileName(origName)
+                ? '|betel_stmt'
+                : '|thank_you')
+          : '';
+      final bucket =
+          '${d.scope.id}|${d.normalizedMonthKey}|${d.slotKey}$subBucket';
       final seq = (counters[bucket] ?? 0) + 1;
       counters[bucket] = seq;
       final stdName = CongregationAccountsState.buildStandardizedFileName(
         scope: d.scope,
         periodKey: d.periodKey,
         slotKey: d.slotKey,
-        originalFileName: d.originalFileName.isNotEmpty
-            ? d.originalFileName
-            : d.fileName,
+        originalFileName: origName,
         sequenceNumber: seq,
         signed: d.signed,
       );

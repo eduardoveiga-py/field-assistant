@@ -47,6 +47,27 @@ void main() {
     );
     expect(
       CongregationAccountsState.buildStandardizedFileName(
+        scope: AccountFolderScope.currentMonth,
+        periodKey: '2026-11',
+        slotKey: 'correspondencia_betel',
+        originalFileName:
+            'Extrato da Conta da Congregação em Betel - Novembro de 2026.pdf',
+        sequenceNumber: 1,
+      ),
+      'Extrato da Conta da Congregação em Betel - Novembro 2026.pdf',
+    );
+    expect(
+      CongregationAccountsState.buildStandardizedFileName(
+        scope: AccountFolderScope.currentMonth,
+        periodKey: '2026-11',
+        slotKey: 'correspondencia_betel',
+        originalFileName: 'Carta de Agradecimento - Novembro de 2026 – ATV.pdf',
+        sequenceNumber: 1,
+      ),
+      'Carta de Agradecimento 01.pdf',
+    );
+    expect(
+      CongregationAccountsState.buildStandardizedFileName(
         scope: AccountFolderScope.permanent,
         periodKey: 'permanent',
         slotKey: 'resolucao_mensal',
@@ -161,7 +182,36 @@ FUNDOS DA CONGREGACAO DISPONIVEIS NO FINAL DO MES 498,64
     expect(band.monthlyAverageCents, 30000);
     expect(band.min2xCents, 60000);
     expect(band.max3xCents, 90000);
+    // Projeção anualizada (2/12 meses): 2400/2 * 12 = 14400 -> +1200 = 15600 -> /12 = 1300
+    expect(band.projectedAnnualized12mCents, 1440000);
+    expect(band.projectedMonthlyAverageCents, 130000);
+    expect(band.projectedMin2xCents, 260000);
+    expect(band.projectedMax3xCents, 390000);
     expect(state.effectiveSaldoLimiteCents, 60000);
+    expect(state.autoExpenses12mCents, 240000);
+    expect(state.autoLargeExpensesCents, 500000);
+    expect(state.isLargeExpensesAutoInferred, isTrue);
+
+    final withAuditFallback = state.copyWith(
+      monthlyLedgers: {
+        ...state.monthlyLedgers,
+        '2026-12': state.monthlyLedgers['2026-12']!.copyWith(
+          donativosObraMundialCents: 35000,
+        ),
+      },
+      audits: const [
+        CongregationQuarterAudit(
+          quarterKey: '2026-09_2026-11',
+          label: 'Set–Nov 2026',
+          secretaryName: 'Carlos Secretário',
+          accountsServantName: 'Pedro Servo',
+        ),
+      ],
+    );
+    expect(withAuditFallback.autoMonthlyResolutionCents, 35000);
+    expect(withAuditFallback.isMonthlyResolutionAutoInferred, isTrue);
+    expect(withAuditFallback.autoSecretaryName, 'Carlos Secretário');
+    expect(withAuditFallback.autoAccountsServantName, 'Pedro Servo');
 
     final overridden = state.copyWith(manualSaldoLimiteOverrideCents: 150000);
     expect(overridden.effectiveSaldoLimiteCents, 150000);

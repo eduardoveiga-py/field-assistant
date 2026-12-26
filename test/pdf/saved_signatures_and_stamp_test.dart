@@ -92,4 +92,59 @@ void main() {
     final header = ascii.decode(pdfBytes.sublist(0, 5), allowInvalid: true);
     expect(header, '%PDF-');
   });
+
+  test(
+    'buildConfrontoAnnotationsOnS26Page2 stamps items 1..9 cleanly on page 2',
+    () async {
+      final annotations =
+          PdfAnnotationService.buildConfrontoAnnotationsOnS26Page2(
+            filledDate: '01/12/2026',
+            item1Formatted: 'R\$ 1.494,96',
+            item2Formatted: 'R\$ 0,00',
+            item3Formatted: 'R\$ 0,00',
+            item4Formatted: 'R\$ 1.494,96',
+            item5Rows: const [
+              (reference: 'Betel #1234', amountFormatted: 'R\$ 232,00'),
+              (reference: 'Despesa pend.', amountFormatted: 'R\$ 50,00'),
+            ],
+            item6Formatted: 'R\$ 282,00',
+            item7Formatted: 'R\$ 0,00',
+            item8Formatted: 'R\$ 0,00',
+            item9Formatted: 'R\$ 1.212,96',
+          );
+      expect(annotations.every((a) => a.pageIndex == 1), isTrue);
+      expect(annotations.any((a) => a.id == 's26_date'), isTrue);
+      expect(annotations.any((a) => a.id == 's26_i9'), isTrue);
+      // 1 date + 4 top + 2*2 pending + 4 bottom = 13 annotations
+      expect(annotations.length, 13);
+
+      final pages = [
+        RasterizedPdfPage(
+          pageIndex: 0,
+          pngBytes: _tinyPng,
+          widthPx: 1240,
+          heightPx: 1754,
+        ),
+        RasterizedPdfPage(
+          pageIndex: 1,
+          pngBytes: _tinyPng,
+          widthPx: 1240,
+          heightPx: 1754,
+        ),
+      ];
+      final pdfBytes = await PdfAnnotationService.stampConfrontoOnS26Pages(
+        pages: pages,
+        annotations: annotations,
+      );
+      expect(ascii.decode(pdfBytes.sublist(0, 5), allowInvalid: true), '%PDF-');
+
+      await expectLater(
+        () => PdfAnnotationService.stampConfrontoOnS26Pages(
+          pages: [pages.first],
+          annotations: annotations,
+        ),
+        throwsStateError,
+      );
+    },
+  );
 }
