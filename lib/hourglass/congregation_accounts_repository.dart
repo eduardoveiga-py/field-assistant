@@ -40,11 +40,13 @@ class CongregationAccountsRepository {
   static const String category = 'hourglass_cong_accounts';
   static const String docCategory = 'hourglass_cong_account';
   static const String docBytesKeyPrefix = 'doc_bytes_';
+  static const String origDocBytesKeyPrefix = 'doc_orig_bytes_';
   static const String legacyDocBytesKeyPrefix = 'cong_acc_doc_';
   static const int webWarningSizeBytes = 4 * 1024 * 1024; // 4 MiB
 
   /// Cache em RAM de sessão para PDFs > 4 MiB na Web/PWA (evita estourar cota IndexedDB/Safari).
   static final Map<String, Uint8List> _sessionLargeCache = {};
+  static final Map<String, Uint8List> _sessionOrigCache = {};
 
   final AppDatabase db;
   final Uuid _uuid = const Uuid();
@@ -457,11 +459,83 @@ class CongregationAccountsRepository {
     );
   }
 
+  /// Preserva uma cópia limpa do `S-26` original antes da primeira gravação de Confronto,
+  /// permitindo re-editar data/valores infinitas vezes sem pintar tinta sobre tinta!
+  Future<void> preserveOriginalBytesIfMissing(
+    String docId,
+    Uint8List currentBytes,
+  ) async {
+    final existing = await loadOriginalBytes(docId);
+    if (existing != null && existing.isNotEmpty) return;
+    _sessionOrigCache[docId] = currentBytes;
+    if (!kIsWeb || currentBytes.length <= webWarningSizeBytes) {
+      await db
+          .into(db.appKvStore)
+          .insertOnConflictUpdate(
+            AppKvStoreCompanion(
+              key: drift.Value('$origDocBytesKeyPrefix$docId'),
+              value: drift.Value(base64Encode(currentBytes)),
+              updatedAt: drift.Value(DateTime.now().toUtc()),
+            ),
+          );
+    }
+  }
+
+  /// Carrega a cópia limpa original (sem Confronto estampado), se existir.
+  Future<Uint8List?> loadOriginalBytes(String docId) async {
+    final mem = _sessionOrigCache[docId];
+    if (mem != null && mem.isNotEmpty) return mem;
+    final row =
+        await (db.select(db.appKvStore)
+              ..where((t) => t.key.equals('$origDocBytesKeyPrefix$docId')))
+            .getSingleOrNull();
+    if (row != null && row.value.isNotEmpty) {
+      try {
+        return base64Decode(row.value);
+      } catch (e, st) {
+        AppLogger.warning(
+          'Falha ao decodificar cópia original do S-26 ($docId)',
+          e,
+          st,
+        );
+      }
+    }
+    return null;
+  }
+
+  Future<bool> hasOriginalBytes(String docId) async {
+    final b = await loadOriginalBytes(docId);
+    return b != null && b.isNotEmpty;
+  }
+
+  /// Restaura o PDF `S-26` original (remove o carimbo de Confronto e mantém a cópia limpa).
+  Future<bool> restoreOriginalDocumentBytes(String docId) async {
+    final orig = await loadOriginalBytes(docId);
+    if (orig == null || orig.isEmpty) return false;
+    final state = await loadState();
+    final target = state.documents.where((d) => d.id == docId).firstOrNull;
+    final restoredName = target == null
+        ? 'S-26.pdf'
+        : target.fileName
+              .replaceAll(RegExp(r'\s*\(Confronto\)', caseSensitive: false), '')
+              .trim();
+    await replaceDocumentBytes(
+      docId: docId,
+      newBytes: orig,
+      newFileName: restoredName.isEmpty ? 'S-26.pdf' : restoredName,
+    );
+    return true;
+  }
+
   Future<void> deleteDocument(String docId) async {
     _sessionLargeCache.remove(docId);
+    _sessionOrigCache.remove(docId);
     await (db.delete(
       db.appKvStore,
     )..where((t) => t.key.equals('$docBytesKeyPrefix$docId'))).go();
+    await (db.delete(
+      db.appKvStore,
+    )..where((t) => t.key.equals('$origDocBytesKeyPrefix$docId'))).go();
     await (db.delete(
       db.appKvStore,
     )..where((t) => t.key.equals('$legacyDocBytesKeyPrefix$docId'))).go();

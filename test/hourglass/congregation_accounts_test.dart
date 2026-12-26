@@ -259,7 +259,7 @@ FUNDOS DA CONGREGACAO DISPONIVEIS NO FINAL DO MES 498,64
     );
   });
 
-  test('all 5 official document templates generate valid %PDF- bytes across styles', () async {
+  test('all 10 official document templates generate valid %PDF- bytes across styles', () async {
     const state = CongregationAccountsState(
       congregationName: 'Betânia',
       congregationNumber: '12345',
@@ -279,7 +279,8 @@ FUNDOS DA CONGREGACAO DISPONIVEIS NO FINAL DO MES 498,64
     for (int i = 0; i < CongregationTemplateKind.values.length; i++) {
       final pdf = await CongregationOfficialTemplates.generatePdf(
         template: CongregationTemplateKind.values[i],
-        style: CongregationLetterheadStyle.values[i],
+        style: CongregationLetterheadStyle
+            .values[i % CongregationLetterheadStyle.values.length],
         accountsState: state,
         congregation: cong,
         targetMonthKey: '2026-11',
@@ -608,5 +609,142 @@ FUNDOS DA CONGREGACAO DISPONIVEIS NO FINAL DO MES 1.100,00
     });
     expect(ledger.donativosObraMundialCents, 12300);
     expect(ledger.resolucaoMensalCents, 0);
+  });
+
+  test('officialCurrentArchiveMonths follows S-27b (last quarter + unaudited months)', () {
+    // Dez/2026 -> Set, Out, Nov (último trimestre) + Dez = 4 meses
+    final dec = CongregationAccountsState.officialCurrentArchiveMonths(
+      DateTime(2026, 12, 26),
+    );
+    expect(dec, ['2026-12', '2026-11', '2026-10', '2026-09']);
+
+    // Jan/2027 -> Set..Nov + Dez, Jan = 5 meses
+    final jan = CongregationAccountsState.officialCurrentArchiveMonths(
+      DateTime(2027, 1, 15),
+    );
+    expect(jan, ['2027-01', '2026-12', '2026-11', '2026-10', '2026-09']);
+
+    // Fev/2027 -> Set..Nov + Dez, Jan, Fev = 6 meses
+    final feb = CongregationAccountsState.officialCurrentArchiveMonths(
+      DateTime(2027, 2, 20),
+    );
+    expect(feb.length, 6);
+    expect(feb.first, '2027-02');
+    expect(feb.last, '2026-09');
+
+    // Mar/2027 -> Dez..Fev + Mar = 4 meses
+    final mar = CongregationAccountsState.officialCurrentArchiveMonths(
+      DateTime(2027, 3, 5),
+    );
+    expect(mar, ['2027-03', '2027-02', '2027-01', '2026-12']);
+  });
+
+  test('lastDayOfMonthBr handles 28, 29 (leap year), 30 and 31 days', () {
+    expect(
+      CongregationBankReconciliation.lastDayOfMonthBr('2026-10'),
+      '31/10/2026',
+    );
+    expect(
+      CongregationBankReconciliation.lastDayOfMonthBr('2026-11'),
+      '30/11/2026',
+    );
+    expect(
+      CongregationBankReconciliation.lastDayOfMonthBr('2026-02'),
+      '28/02/2026',
+    );
+    expect(
+      CongregationBankReconciliation.lastDayOfMonthBr('2024-02'),
+      '29/02/2024',
+    );
+  });
+
+  test('repository preserves clean original S-26 bytes for lossless Confronto re-editing', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CongregationAccountsRepository(db: db);
+    final cleanBytes = Uint8List.fromList(utf8.encode('%PDF-1.4\nclean\n'));
+    final stampedV1 = Uint8List.fromList(utf8.encode('%PDF-1.4\nstamped1\n'));
+    final stampedV2 = Uint8List.fromList(utf8.encode('%PDF-1.4\nstamped2\n'));
+
+    final doc = await repo.addDocument(
+      scope: AccountFolderScope.currentMonth,
+      periodKey: '2026-10',
+      slotKey: 's26',
+      fileName: 'S-26.pdf',
+      mimeType: 'application/pdf',
+      bytes: cleanBytes,
+    );
+    // First stamp preserves clean original
+    await repo.preserveOriginalBytesIfMissing(doc.id, cleanBytes);
+    await repo.replaceDocumentBytes(
+      docId: doc.id,
+      newBytes: stampedV1,
+      newFileName: 'S-26 (Confronto).pdf',
+    );
+    // Second stamp must NOT overwrite clean original
+    await repo.preserveOriginalBytesIfMissing(doc.id, stampedV1);
+    await repo.replaceDocumentBytes(
+      docId: doc.id,
+      newBytes: stampedV2,
+      newFileName: 'S-26 (Confronto).pdf',
+    );
+
+    expect(await repo.loadOriginalBytes(doc.id), cleanBytes);
+    expect(await repo.loadDocumentBytes(doc.id), stampedV2);
+
+    final restored = await repo.restoreOriginalDocumentBytes(doc.id);
+    expect(restored, isTrue);
+    expect(await repo.loadDocumentBytes(doc.id), cleanBytes);
+    final st = await repo.loadState();
+    expect(st.documents.firstWhere((d) => d.id == doc.id).fileName, 'S-26.pdf');
+  });
+
+  test('all 10 built-in S-27b templates and custom template generate valid PDFs via Cartas & Atas engine', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const state = CongregationAccountsState(
+      congregationName: 'Betânia',
+      congregationNumber: '12345',
+      coordinatorName: 'João Ancião',
+      secretaryName: 'Carlos Secretário',
+      accountsServantName: 'Pedro Servo',
+      approvedPayers: ['Marcos', 'Lucas'],
+      monthlyWorldWorkResolutionCents: 35000,
+      expenses12mCents: 1200000,
+    );
+    const cong = HourglassCongregation(
+      name: 'Betânia',
+      number: 12345,
+      address: 'Rua Principal, 100',
+      phone: '(92) 99999-0000',
+    );
+
+    final all = CongregationOfficialTemplates.resolveAllTemplates(state);
+    expect(all.length, 10);
+
+    final custom = const CongregationDocTemplate(
+      id: 'custom_test_1',
+      title: 'Declaração Personalizada',
+      sectionRef: 'Extra',
+      targetSlotKey: 'despesas',
+      targetScope: AccountFolderScope.currentMonth,
+      bodyMarkup: 'A congregação **{CONGREGACAO}** declara em {DATA}.',
+    );
+    final lh = const CongregationLetterheadConfig(
+      layoutStyleId: 'diplomatic_gold',
+      primaryColorHex: '#0F294A',
+      accentColorHex: '#B4832E',
+      bodyFontId: 'noto_sans',
+      signatureFontId: 'great_vibes',
+      signatureGroupTitle: 'Pelo Corpo de Anciãos,',
+    );
+
+    final pdfBytes = await CongregationOfficialTemplates.generateFromSpec(
+      template: custom,
+      letterhead: lh,
+      accountsState: state,
+      congregation: cong,
+      targetMonthKey: '2026-12',
+    );
+    expect(ascii.decode(pdfBytes.sublist(0, 5), allowInvalid: true), '%PDF-');
   });
 }

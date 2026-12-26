@@ -110,6 +110,23 @@ class CongregationBankReconciliation {
   static bool usesHubBalanceRemittanceRule(String monthKey) =>
       monthKey.compareTo('2026-12') >= 0;
 
+  /// Retorna o **último dia do mês** no formato `DD/MM/AAAA` (ex.: `'2026-10'` → `'31/10/2026'`).
+  static String lastDayOfMonthBr(String monthKey) {
+    final clean = monthKey.contains('/') ? monthKey.split('/').last : monthKey;
+    final parts = clean.split('-');
+    if (parts.length == 2) {
+      final y = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      if (y != null && m != null && m >= 1 && m <= 12) {
+        final d = DateTime(y, m + 1, 0);
+        return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+      }
+    }
+    final now = DateTime.now();
+    final d = DateTime(now.year, now.month + 1, 0);
+    return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+  }
+
   CongregationBankReconciliation copyWith({
     String? filledDate,
     int? item1BankEndingBalanceCents,
@@ -1071,6 +1088,9 @@ class CongregationAccountsState {
   final Map<String, CongregationMonthlyLedger> monthlyLedgers;
   final List<CongregationQuarterAudit> audits;
   final List<CongregationAccountReminder> reminders;
+  final Map<String, dynamic>? letterheadConfigJson;
+  final List<Map<String, dynamic>> customTemplatesJson;
+  final Map<String, Map<String, dynamic>> templateOverridesJson;
 
   const CongregationAccountsState({
     this.congregationName = '',
@@ -1096,7 +1116,62 @@ class CongregationAccountsState {
     this.monthlyLedgers = const {},
     this.audits = const [],
     this.reminders = const [],
+    this.letterheadConfigJson,
+    this.customTemplatesJson = const [],
+    this.templateOverridesJson = const {},
   });
+
+  /// **Arquivo Corrente oficial (S-27b):**
+  /// Último trimestre encerrado (Fev/Mai/Ago/Nov — 3 meses auditados) + meses seguintes
+  /// ainda não auditados até o mês corrente (sempre 4 a 6 meses, ordem desc).
+  static List<String> officialCurrentArchiveMonths([DateTime? now]) {
+    final base = now ?? DateTime.now();
+    final int monthsSinceQuarterEnd = switch (base.month) {
+      12 => 1,
+      1 => 2,
+      2 => 3,
+      3 => 1,
+      4 => 2,
+      5 => 3,
+      6 => 1,
+      7 => 2,
+      8 => 3,
+      9 => 1,
+      10 => 2,
+      _ => 3,
+    };
+    final totalMonths = 3 + monthsSinceQuarterEnd;
+    final out = <String>[];
+    for (int i = 0; i < totalMonths; i++) {
+      final d = DateTime(base.year, base.month - i, 1);
+      out.add('${d.year}-${d.month.toString().padLeft(2, '0')}');
+    }
+    return out;
+  }
+
+  /// Demais meses fora do Arquivo Corrente oficial (outros meses dos últimos 12m + antigos).
+  List<String> get otherMonths {
+    final activeSet = officialCurrentArchiveMonths().toSet();
+    final out = <String>{};
+    for (final m in last12Months) {
+      if (!activeSet.contains(m)) out.add(m);
+    }
+    for (final m in currentMonths) {
+      if (!activeSet.contains(m)) out.add(m);
+    }
+    for (final d in documents) {
+      if (d.scope == AccountFolderScope.permanent) continue;
+      final mk = d.normalizedMonthKey;
+      if (mk.length == 7 && !activeSet.contains(mk)) out.add(mk);
+    }
+    for (final mk in monthlyLedgers.keys) {
+      if (mk.length == 7 && !activeSet.contains(mk)) out.add(mk);
+    }
+    for (final mk in archivedMonthKeys) {
+      if (mk.length == 7 && !activeSet.contains(mk)) out.add(mk);
+    }
+    return out.toList()..sort((a, b) => b.compareTo(a));
+  }
 
   /// Retorna os **12 meses** para trás a partir do mês atual (ordem mais recente → mais antigo).
   static List<String> defaultCurrentMonths([DateTime? now]) {
@@ -1935,6 +2010,9 @@ class CongregationAccountsState {
     Map<String, CongregationMonthlyLedger>? monthlyLedgers,
     List<CongregationQuarterAudit>? audits,
     List<CongregationAccountReminder>? reminders,
+    Map<String, dynamic>? letterheadConfigJson,
+    List<Map<String, dynamic>>? customTemplatesJson,
+    Map<String, Map<String, dynamic>>? templateOverridesJson,
   }) {
     return CongregationAccountsState(
       congregationName: congregationName ?? this.congregationName,
@@ -1972,6 +2050,10 @@ class CongregationAccountsState {
       monthlyLedgers: monthlyLedgers ?? this.monthlyLedgers,
       audits: audits ?? this.audits,
       reminders: reminders ?? this.reminders,
+      letterheadConfigJson: letterheadConfigJson ?? this.letterheadConfigJson,
+      customTemplatesJson: customTemplatesJson ?? this.customTemplatesJson,
+      templateOverridesJson:
+          templateOverridesJson ?? this.templateOverridesJson,
     );
   }
 
@@ -2002,6 +2084,12 @@ class CongregationAccountsState {
     },
     'audits': audits.map((a) => a.toJson()).toList(),
     'reminders': reminders.map((r) => r.toJson()).toList(),
+    if (letterheadConfigJson != null)
+      'letterheadConfigJson': letterheadConfigJson,
+    if (customTemplatesJson.isNotEmpty)
+      'customTemplatesJson': customTemplatesJson,
+    if (templateOverridesJson.isNotEmpty)
+      'templateOverridesJson': templateOverridesJson,
   };
 
   factory CongregationAccountsState.fromJson(Map<String, dynamic> json) {
@@ -2012,6 +2100,20 @@ class CongregationAccountsState {
     final auditsRaw = json['audits'];
     final remRaw = json['reminders'];
     final payersRaw = json['approvedPayers'];
+    final lhRaw = json['letterheadConfigJson'];
+    final customTplRaw = json['customTemplatesJson'];
+    final overrideTplRaw = json['templateOverridesJson'];
+
+    final parsedOverrides = <String, Map<String, dynamic>>{};
+    if (overrideTplRaw is Map) {
+      for (final e in overrideTplRaw.entries) {
+        if (e.value is Map) {
+          parsedOverrides[e.key.toString()] = Map<String, dynamic>.from(
+            e.value as Map,
+          );
+        }
+      }
+    }
 
     final defaults = defaultCurrentMonths();
     final parsedMonths = monthsRaw is List
@@ -2107,6 +2209,16 @@ class CongregationAccountsState {
                 .where((r) => r.id.isNotEmpty)
                 .toList()
           : defaultReminders(),
+      letterheadConfigJson: lhRaw is Map
+          ? Map<String, dynamic>.from(lhRaw)
+          : null,
+      customTemplatesJson: customTplRaw is List
+          ? customTplRaw
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+          : const [],
+      templateOverridesJson: parsedOverrides,
     );
   }
 

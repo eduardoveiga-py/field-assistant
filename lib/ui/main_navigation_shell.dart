@@ -524,9 +524,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       case AppFeature.knowledge:
         return isSelected ? Icons.menu_book : Icons.menu_book_outlined;
       case AppFeature.hourglass:
-        return isSelected
-            ? Icons.hourglass_bottom
-            : Icons.hourglass_bottom_outlined;
+        return isSelected ? Icons.folder_shared : Icons.folder_shared_outlined;
       case AppFeature.finance:
         return isSelected
             ? Icons.account_balance_wallet

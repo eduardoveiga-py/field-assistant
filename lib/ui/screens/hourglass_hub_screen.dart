@@ -837,7 +837,7 @@ class _HourglassHubScreenState extends ConsumerState<HourglassHubScreen>
                       shape: BoxShape.circle,
                     ),
                     child: const Icon(
-                      Icons.hourglass_bottom_rounded,
+                      Icons.folder_shared_rounded,
                       size: 46,
                       color: AppTheme.primaryBlue,
                     ),

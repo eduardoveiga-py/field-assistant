@@ -26,6 +26,7 @@ import '../../providers.dart';
 import '../../widgets/pdf_signature_dialog.dart';
 import '../../widgets/universal_attachment_viewer.dart';
 import 'congregation_accounts_chart.dart';
+import 'congregation_templates_editor_dialog.dart';
 
 /// Provider Riverpod do repositório de Contas da Congregação (S-27b-T Ba 2/26).
 final congregationAccountsRepoProvider =
@@ -366,9 +367,9 @@ class _CongregationAccountsTabState
         CongregationMonthlyLedger(monthKey: monthKey);
     final isNewRule =
         CongregationBankReconciliation.usesHubBalanceRemittanceRule(monthKey);
-    final now = DateTime.now();
-    final todayBr =
-        '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}';
+    final defaultEndDate = CongregationBankReconciliation.lastDayOfMonthBr(
+      monthKey,
+    );
 
     final existingRec = ledger.reconciliation;
     // Sugestão inteligente do item 5: até Nov/2026, se houver remessa TO-62 e Extrato > S-26,
@@ -392,7 +393,7 @@ class _CongregationAccountsTabState
     final dateCtrl = TextEditingController(
       text: (existingRec?.filledDate.isNotEmpty ?? false)
           ? existingRec!.filledDate
-          : todayBr,
+          : defaultEndDate,
     );
     final item1Ctrl = TextEditingController(
       text: _formatCentsInput(
@@ -463,12 +464,50 @@ class _CongregationAccountsTabState
                         style: const TextStyle(fontSize: 12),
                       ),
                     ),
-                    TextField(
-                      controller: dateCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Data do preenchimento (DD/MM/AAAA)',
-                        isDense: true,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: dateCtrl,
+                            decoration: InputDecoration(
+                              labelText: 'Data do preenchimento (DD/MM/AAAA)',
+                              helperText:
+                                  'Padrão: último dia de ${CongregationAccountsState.monthLabel(monthKey)} ($defaultEndDate)',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Escolher data no calendário',
+                          icon: const Icon(
+                            Icons.calendar_today_outlined,
+                            size: 19,
+                          ),
+                          onPressed: () async {
+                            final parts = dateCtrl.text.trim().split('/');
+                            DateTime init = DateTime.now();
+                            if (parts.length == 3) {
+                              final d = int.tryParse(parts[0]);
+                              final m = int.tryParse(parts[1]);
+                              final y = int.tryParse(parts[2]);
+                              if (d != null && m != null && y != null) {
+                                init = DateTime(y, m, d);
+                              }
+                            }
+                            final picked = await showDatePicker(
+                              context: ctx,
+                              initialDate: init,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2035),
+                            );
+                            if (picked != null) {
+                              dateCtrl.text =
+                                  '${picked.day.toString().padLeft(2, '0')}/${picked.month.toString().padLeft(2, '0')}/${picked.year}';
+                              setD(() {});
+                            }
+                          },
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 6),
                     _moneyField(
@@ -694,17 +733,22 @@ class _CongregationAccountsTabState
 
     setState(() => _busy = true);
     try {
-      final srcBytes = await _repo.loadDocumentBytes(
+      final currentBytes = await _repo.loadDocumentBytes(
         targetDoc.id,
         fetchRemoteIfMissing: true,
       );
-      if (srcBytes == null || srcBytes.isEmpty) {
+      if (currentBytes == null || currentBytes.isEmpty) {
         _snack(
           'Não foi possível carregar "${targetDoc.fileName}". Sincronize e tente novamente.',
           error: true,
         );
         return;
       }
+      // Preserva a cópia limpa original do S-26 antes do primeiro carimbo;
+      // nas edições seguintes sempre re-estampa em cima do original (sem tinta sobre tinta!).
+      await _repo.preserveOriginalBytesIfMissing(targetDoc.id, currentBytes);
+      final srcBytes =
+          await _repo.loadOriginalBytes(targetDoc.id) ?? currentBytes;
 
       // Garante que cabem até 7 linhas no item 5 (agrupa excedentes na linha 7 para nunca perder centavos!).
       final rows = <({String reference, String amountFormatted})>[];
@@ -1499,202 +1543,61 @@ class _CongregationAccountsTabState
     );
     if (!mounted) return;
 
-    CongregationTemplateKind template =
-        CongregationTemplateKind.resolucaoObraMundial;
-    CongregationLetterheadStyle style =
-        CongregationLetterheadStyle.institucionalAzul;
-    SavedSignature? bodySig = savedSigs.isNotEmpty ? savedSigs.first : null;
-    SavedSignature? secSig;
-    final donorCtrl = TextEditingController();
-    final donorValCtrl = TextEditingController();
-    final auditorCtrl = TextEditingController();
-    final notesCtrl = TextEditingController();
-
-    final action = await showDialog<String>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.description_outlined, color: AppTheme.primaryBlue),
-              SizedBox(width: 8),
-              Expanded(child: Text('Modelos Oficiais com Timbre')),
-            ],
-          ),
-          content: SizedBox(
-            width: 540,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  DropdownButtonFormField<CongregationTemplateKind>(
-                    initialValue: template,
-                    decoration: const InputDecoration(
-                      labelText: 'Modelo do documento (5 disponíveis)',
-                    ),
-                    items: [
-                      for (final t in CongregationTemplateKind.values)
-                        DropdownMenuItem(
-                          value: t,
-                          child: Text('${t.title} (${t.sectionRef})'),
-                        ),
-                    ],
-                    onChanged: (v) => setD(() => template = v ?? template),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Estilo do Timbre (cabeçalho da congregação):',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final s in CongregationLetterheadStyle.values)
-                        ChoiceChip(
-                          avatar: CircleAvatar(
-                            backgroundColor: Color(s.primaryArgb),
-                            radius: 6,
-                          ),
-                          label: Text(
-                            s.label,
-                            style: const TextStyle(fontSize: 11.5),
-                          ),
-                          selected: style == s,
-                          onSelected: (_) => setD(() => style = s),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  if (savedSigs.isNotEmpty) ...[
-                    DropdownButtonFormField<SavedSignature?>(
-                      initialValue: bodySig,
-                      decoration: const InputDecoration(
-                        labelText: 'Assinatura Corpo de Anciãos / Coordenador',
-                      ),
-                      items: [
-                        const DropdownMenuItem(
-                          value: null,
-                          child: Text('(Deixar em branco p/ assinar depois)'),
-                        ),
-                        for (final sig in savedSigs)
-                          DropdownMenuItem(value: sig, child: Text(sig.name)),
-                      ],
-                      onChanged: (v) => setD(() => bodySig = v),
-                    ),
-                    const SizedBox(height: 8),
-                    DropdownButtonFormField<SavedSignature?>(
-                      initialValue: secSig,
-                      decoration: const InputDecoration(
-                        labelText: 'Assinatura do Secretário (opcional)',
-                      ),
-                      items: [
-                        const DropdownMenuItem(
-                          value: null,
-                          child: Text('(Em branco)'),
-                        ),
-                        for (final sig in savedSigs)
-                          DropdownMenuItem(value: sig, child: Text(sig.name)),
-                      ],
-                      onChanged: (v) => setD(() => secSig = v),
-                    ),
-                  ],
-                  if (template ==
-                      CongregationTemplateKind.cartaAgradecimentoDoador) ...[
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: donorCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Nome do doador',
-                      ),
-                    ),
-                    TextField(
-                      controller: donorValCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      inputFormatters: const [BrazilCurrencyInputFormatter()],
-                      decoration: const InputDecoration(
-                        labelText: 'Valor do donativo',
-                        prefixText: 'R\$ ',
-                      ),
-                    ),
-                  ],
-                  if (template ==
-                      CongregationTemplateKind.termoAuditoriaS25b) ...[
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: auditorCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Irmão auditor designado (§ 53)',
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: notesCtrl,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Observações adicionais (opcional)',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
-            ),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.draw_outlined, size: 17),
-              label: const Text('Gerar & Assinar'),
-              onPressed: () => Navigator.pop(ctx, 'sign'),
-            ),
-            FilledButton.icon(
-              icon: const Icon(Icons.save_outlined, size: 17),
-              label: const Text('Salvar na Pasta'),
-              onPressed: () => Navigator.pop(ctx, 'save'),
-            ),
-          ],
-        ),
-      ),
+    final result = await showCongregationTemplatesStudioDialog(
+      context,
+      state: state,
+      congregation: widget.workspace.congregation,
+      savedSignatures: savedSigs,
     );
+    if (result == null) return;
 
-    if (action == null) return;
+    final updatedState = state.copyWith(
+      letterheadConfigJson: result.letterhead.toJson(),
+      customTemplatesJson: result.customTemplates
+          .map((t) => t.toJson())
+          .toList(),
+      templateOverridesJson: result.templateOverrides,
+    );
+    await _repo.saveState(updatedState);
+
+    final tpl = result.generateTemplate;
+    if (tpl == null) {
+      _snack(
+        'Modelos, timbre, fontes e assinaturas salvos (sincronizados via E2EE)!',
+      );
+      return;
+    }
+
     setState(() => _busy = true);
     try {
-      final donorCents = _parseCentsInput(donorValCtrl.text);
-
-      final pdfBytes = await CongregationOfficialTemplates.generatePdf(
-        template: template,
-        style: style,
-        accountsState: state,
+      final pdfBytes = await CongregationOfficialTemplates.generateFromSpec(
+        template: tpl,
+        letterhead: result.letterhead,
+        accountsState: updatedState,
         congregation: widget.workspace.congregation,
         targetMonthKey: targetMonthKey,
-        bodyOfEldersSignaturePng: bodySig?.decodeBytes(),
-        secretarySignaturePng: secSig?.decodeBytes(),
-        donorName: donorCtrl.text.trim(),
-        donorAmountCents: donorCents,
-        auditorName: auditorCtrl.text.trim(),
-        customNotes: notesCtrl.text.trim(),
+        donorName: result.donorName,
+        donorAmountCents: result.donorAmountCents,
+        auditorName: result.auditorName,
+        customNotes: result.customNotes,
       );
 
-      final isPerm = template.targetScope == AccountFolderScope.permanent;
+      final isPerm = tpl.targetScope == AccountFolderScope.permanent;
       final periodKey = isPerm ? 'permanent' : targetMonthKey;
 
       Uint8List finalBytes = pdfBytes;
-      bool signed = bodySig != null || secSig != null;
+      bool signed = (tpl.signersOverride ?? result.letterhead.signers).any(
+        (s) =>
+            s.signaturePngBase64Override != null &&
+            s.signaturePngBase64Override!.trim().isNotEmpty,
+      );
 
-      if (action == 'sign' && mounted) {
+      if (result.openSignatureEditorAfter && mounted) {
         final edited = await showPdfSignatureDialog(
           context,
           db: ref.read(databaseProvider),
           sourceBytes: pdfBytes,
-          fileName: '${template.targetSlotKey}.pdf',
+          fileName: '${tpl.targetSlotKey}.pdf',
         );
         if (edited == null) return;
         finalBytes = edited;
@@ -1702,17 +1605,17 @@ class _CongregationAccountsTabState
       }
 
       await _repo.addDocument(
-        scope: template.targetScope,
+        scope: tpl.targetScope,
         periodKey: periodKey,
-        slotKey: template.targetSlotKey,
-        fileName: '${template.targetSlotKey}.pdf',
+        slotKey: tpl.targetSlotKey,
+        fileName: '${tpl.targetSlotKey}.pdf',
         mimeType: 'application/pdf',
         bytes: finalBytes,
         signed: signed,
         autoRename: true,
       );
       _snack(
-        'Documento "${template.title}" gerado e salvo na pasta padronizada!',
+        'Documento "${tpl.title}" gerado no padrão Cartas & Atas e salvo na pasta!',
       );
     } catch (e, st) {
       AppLogger.warning('Falha ao gerar documento oficial', e, st);
@@ -1918,12 +1821,14 @@ class _CongregationAccountsTabState
           currentMonths: CongregationAccountsState.defaultCurrentMonths(),
           reminders: CongregationAccountsState.defaultReminders(),
         );
-    final recentMonths = state.last12Months;
-    final allSelectable = {...recentMonths, ...state.olderMonths};
+    final activeMonths =
+        CongregationAccountsState.officialCurrentArchiveMonths();
+    final otherMonths = state.otherMonths;
+    final allSelectable = {...activeMonths, ...otherMonths};
     final effectiveMonth =
         (_selectedMonth != null && allSelectable.contains(_selectedMonth))
         ? _selectedMonth!
-        : recentMonths.first;
+        : activeMonths.first;
 
     return Column(
       children: [
@@ -2000,20 +1905,25 @@ class _CongregationAccountsTabState
               ButtonSegment(
                 value: 0,
                 icon: Icon(Icons.folder_open_outlined, size: 16),
-                label: Text('Arquivo Corrente (12m)'),
+                label: Text('Arquivo Corrente'),
               ),
               ButtonSegment(
                 value: 1,
+                icon: Icon(Icons.calendar_month_outlined, size: 16),
+                label: Text('Demais Meses'),
+              ),
+              ButtonSegment(
+                value: 2,
                 icon: Icon(Icons.verified_user_outlined, size: 16),
                 label: Text('Permanentes'),
               ),
               ButtonSegment(
-                value: 2,
+                value: 3,
                 icon: Icon(Icons.archive_outlined, size: 16),
-                label: Text('Meses Anteriores / 7a'),
+                label: Text('Arquivo 7a'),
               ),
               ButtonSegment(
-                value: 3,
+                value: 4,
                 icon: Icon(Icons.calculate_outlined, size: 16),
                 label: Text('Auditorias & Ferramentas'),
               ),
@@ -2025,9 +1935,17 @@ class _CongregationAccountsTabState
         const Divider(height: 10),
         Expanded(
           child: switch (_section) {
-            0 => _buildCurrentMonthSection(state, effectiveMonth),
-            1 => _buildPermanentSection(state),
-            2 => _buildArchive7ySection(state),
+            0 => _buildCurrentMonthSection(
+              state,
+              activeMonths.contains(effectiveMonth)
+                  ? effectiveMonth
+                  : activeMonths.first,
+              monthsList: activeMonths,
+              isOfficialCurrentArchive: true,
+            ),
+            1 => _buildOtherMonthsSection(state, otherMonths, effectiveMonth),
+            2 => _buildPermanentSection(state),
+            3 => _buildArchive7ySection(state),
             _ => _buildToolsAndAuditSection(state),
           },
         ),
@@ -2035,10 +1953,54 @@ class _CongregationAccountsTabState
     );
   }
 
+  Widget _buildOtherMonthsSection(
+    CongregationAccountsState state,
+    List<String> otherMonths,
+    String selectedMonth,
+  ) {
+    if (otherMonths.isEmpty) {
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  const Text(
+                    'Nenhum outro mês fora do Arquivo Corrente ainda.',
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('Abrir mês antigo'),
+                    onPressed: () => _addMonthDialog(state),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    final activeOther = otherMonths.contains(selectedMonth)
+        ? selectedMonth
+        : otherMonths.first;
+    return _buildCurrentMonthSection(
+      state,
+      activeOther,
+      monthsList: otherMonths,
+      isOfficialCurrentArchive: false,
+    );
+  }
+
   Widget _buildCurrentMonthSection(
     CongregationAccountsState state,
-    String monthKey,
-  ) {
+    String monthKey, {
+    required List<String> monthsList,
+    required bool isOfficialCurrentArchive,
+  }) {
     final comp = state.evaluateMonthCompleteness(monthKey);
     final isQEnd = CongregationAccountsState.isQuarterEndMonth(monthKey);
     final isArchived = state.isMonthArchived(monthKey);
@@ -2058,12 +2020,40 @@ class _CongregationAccountsTabState
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
       children: [
-        // Seletor dos últimos 12 meses (meses arquivados CONTINUAM visíveis com selo!)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(
+            children: [
+              Icon(
+                isOfficialCurrentArchive
+                    ? Icons.rule_folder_outlined
+                    : Icons.history_outlined,
+                size: 16,
+                color: Colors.grey,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  isOfficialCurrentArchive
+                      ? 'Arquivo Corrente (S-27b): último trimestre encerrado (3 meses) + meses em andamento.'
+                      : 'Demais Meses: histórico fora do Arquivo Corrente (o gráfico 12m e o Saldo Limite usam todos os 12 meses).',
+                  style: const TextStyle(fontSize: 11.5, color: Colors.grey),
+                ),
+              ),
+              if (!isOfficialCurrentArchive)
+                TextButton.icon(
+                  icon: const Icon(Icons.add, size: 15),
+                  label: const Text('Abrir mês'),
+                  onPressed: () => _addMonthDialog(state),
+                ),
+            ],
+          ),
+        ),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
-              for (final mk in state.last12Months) ...[
+              for (final mk in monthsList) ...[
                 Builder(
                   builder: (_) {
                     final mc = state.evaluateMonthCompleteness(mk);
@@ -2082,11 +2072,18 @@ class _CongregationAccountsTabState
                 ),
                 const SizedBox(width: 6),
               ],
-              ActionChip(
-                avatar: const Icon(Icons.history, size: 16),
-                label: const Text('Meses anteriores'),
-                onPressed: () => setState(() => _section = 2),
-              ),
+              if (isOfficialCurrentArchive)
+                ActionChip(
+                  avatar: const Icon(Icons.calendar_month_outlined, size: 16),
+                  label: const Text('Demais Meses'),
+                  onPressed: () => setState(() => _section = 1),
+                )
+              else
+                ActionChip(
+                  avatar: const Icon(Icons.archive_outlined, size: 16),
+                  label: const Text('Arquivo 7a'),
+                  onPressed: () => setState(() => _section = 3),
+                ),
             ],
           ),
         ),
@@ -2217,7 +2214,11 @@ class _CongregationAccountsTabState
                       ),
                     FilledButton.tonalIcon(
                       icon: const Icon(Icons.balance_outlined, size: 16),
-                      label: const Text('Confronto'),
+                      label: Text(
+                        ledger?.reconciliation != null
+                            ? 'Editar Confronto'
+                            : 'Confronto',
+                      ),
                       onPressed: () =>
                           _openReconciliationDialog(state, monthKey),
                     ),
@@ -2431,7 +2432,7 @@ class _CongregationAccountsTabState
                   onPressed: () {
                     setState(() {
                       _selectedMonth = mk;
-                      _section = 0;
+                      _section = 1;
                     });
                   },
                 ),
@@ -2656,6 +2657,24 @@ class _CongregationAccountsTabState
             icon: const Icon(Icons.download_outlined, size: 18),
             onPressed: () => _downloadDoc(doc),
           ),
+          if (doc.slotKey == 's26' &&
+              doc.isPdf &&
+              doc.fileName.toLowerCase().contains('confronto'))
+            IconButton(
+              tooltip: 'Restaurar S-26 original (sem Confronto)',
+              icon: const Icon(Icons.restore_page_outlined, size: 18),
+              onPressed: () async {
+                final ok = await _repo.restoreOriginalDocumentBytes(doc.id);
+                if (ok) {
+                  _snack('S-26 restaurado para a versão original limpa!');
+                } else {
+                  _snack(
+                    'Cópia original não encontrada (este PDF já foi importado com Confronto).',
+                    error: true,
+                  );
+                }
+              },
+            ),
           if (doc.isPdf)
             IconButton(
               tooltip: 'Ler valores do PDF',
@@ -2916,16 +2935,16 @@ class _CongregationAccountsTabState
         ),
         const SizedBox(height: 8),
 
-        // 5 Modelos Oficiais com Timbre + Resolução Anual
+        // Estúdio de Modelos Oficiais com Timbre & Assinaturas (Cartas & Atas)
         Card(
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Modelos Oficiais com Timbre & Assinatura (5 modelos)',
-                  style: TextStyle(fontWeight: FontWeight.bold),
+                Text(
+                  'Estúdio de Modelos Oficiais, Timbre & Assinaturas (${CongregationOfficialTemplates.resolveAllTemplates(state).length} modelos)',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 6),
                 SelectableText(resText, style: const TextStyle(fontSize: 12)),
@@ -2935,8 +2954,8 @@ class _CongregationAccountsTabState
                   runSpacing: 8,
                   children: [
                     FilledButton.tonalIcon(
-                      icon: const Icon(Icons.description_outlined, size: 16),
-                      label: const Text('Abrir 5 Modelos com Timbre'),
+                      icon: const Icon(Icons.style_outlined, size: 16),
+                      label: const Text('Editar / Criar Modelos & Timbre'),
                       onPressed: () =>
                           _openTemplatesDialog(state, state.last12Months.first),
                     ),
