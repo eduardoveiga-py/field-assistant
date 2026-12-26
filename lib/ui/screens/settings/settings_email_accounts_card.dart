@@ -146,18 +146,28 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
                                         final hasRefresh =
                                             bundle?.refreshToken != null &&
                                             bundle!.refreshToken!.isNotEmpty;
+                                        final missingGmailScopes =
+                                            acc.isGmailApi &&
+                                            bundle != null &&
+                                            !GoogleMasterAccountService.bundleCoversScopes(
+                                              bundle,
+                                              GmailOAuthService.defaultScopes,
+                                            );
                                         final isExpiredWithoutRefresh =
                                             bundle == null ||
                                             (bundle.isExpired && !hasRefresh);
                                         final badgeColor =
-                                            isExpiredWithoutRefresh
+                                            (isExpiredWithoutRefresh ||
+                                                missingGmailScopes)
                                             ? Colors.amber.shade800
                                             : Colors.green;
                                         final badgeLabel = bundle == null
                                             ? 'Reconectar OAuth'
-                                            : (isExpiredWithoutRefresh
-                                                  ? 'Sessão Expirada'
-                                                  : 'OAuth 2.0 Conectado');
+                                            : (missingGmailScopes
+                                                  ? 'Permissão Gmail pendente'
+                                                  : (isExpiredWithoutRefresh
+                                                        ? 'Sessão Expirada'
+                                                        : 'OAuth 2.0 Conectado'));
                                         return Container(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 6,
@@ -358,7 +368,7 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                DropdownButtonFormField<EmailProviderType>(
+                SearchableDropdownFormField<EmailProviderType>(
                   initialValue: selectedProvider,
                   decoration: const InputDecoration(
                     labelText: 'Provedor de E-mail',
@@ -535,6 +545,7 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
     AppDatabase db, {
     bool? requestUnifiedServices,
     String? expectedEmail,
+    String? clearCachedAccessToken,
   }) async {
     try {
       final currentPrimary =
@@ -554,6 +565,7 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
         scopes: shouldUnify
             ? GoogleMasterAccountService.unifiedPrimaryScopes
             : null,
+        clearCachedAccessToken: clearCachedAccessToken,
       );
       if (res == null) return;
 
@@ -757,7 +769,12 @@ extension _SettingsEmailAccountsCard on _SettingsScreenState {
 
   Future<void> _reconnectOAuthAccount(AppDatabase db, EmailAccount acc) async {
     if (acc.isGmailApi) {
-      await _connectGmailOAuth(db, expectedEmail: acc.email);
+      final previous = await const OAuthTokenStore().readTokenBundle(acc.id);
+      await _connectGmailOAuth(
+        db,
+        expectedEmail: acc.email,
+        clearCachedAccessToken: previous?.accessToken,
+      );
     } else if (acc.isMicrosoftGraph) {
       await _connectMicrosoftOAuth(db, accountEmailHint: acc.email);
     }

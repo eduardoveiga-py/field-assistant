@@ -229,6 +229,7 @@ class NativePlatformTerritoryMap extends StatefulWidget {
   final ValueChanged<String> onContactTapped;
   final ValueChanged<String> onLandmarkTapped;
   final VoidCallback? onEmptyMapTapped;
+  final ValueChanged<({double latitude, double longitude})>? onMapLongPress;
   final ValueChanged<MapViewportState>? onCameraChanged;
   final VoidCallback? onFallbackToOffline;
   final VoidCallback? onOpenExternalMap;
@@ -250,6 +251,7 @@ class NativePlatformTerritoryMap extends StatefulWidget {
     required this.onContactTapped,
     required this.onLandmarkTapped,
     this.onEmptyMapTapped,
+    this.onMapLongPress,
     this.onCameraChanged,
     this.onFallbackToOffline,
     this.onOpenExternalMap,
@@ -770,6 +772,10 @@ class _NativePlatformTerritoryMapState
           _appleController = ctrl;
         },
         onTap: (_) => widget.onEmptyMapTapped?.call(),
+        onLongPress: (pos) => widget.onMapLongPress?.call((
+          latitude: pos.latitude,
+          longitude: pos.longitude,
+        )),
         onCameraMove: (pos) {
           _lastZoom = pos.zoom;
           widget.onCameraChanged?.call(
@@ -855,6 +861,10 @@ class _NativePlatformTerritoryMapState
           _googleController = ctrl;
         },
         onTap: (_) => widget.onEmptyMapTapped?.call(),
+        onLongPress: (pos) => widget.onMapLongPress?.call((
+          latitude: pos.latitude,
+          longitude: pos.longitude,
+        )),
         onCameraMove: (pos) {
           _lastZoom = pos.zoom;
           widget.onCameraChanged?.call(

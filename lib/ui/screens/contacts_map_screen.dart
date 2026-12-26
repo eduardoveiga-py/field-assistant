@@ -34,6 +34,7 @@ import '../widgets/map/map_layer_and_engine_sheet.dart';
 import '../widgets/map/maplibre_vector_map_view.dart';
 import '../widgets/map/native_platform_territory_map.dart';
 import '../../territory/map_engine_adapter.dart';
+import '../../territory/map_engine/google_maps_web_loader.dart';
 import '../../territory/map_engine/map_engine_selector.dart';
 import '../../territory/map_engine/maplibre_native_adapter.dart';
 import '../../territory/map_engine/territory_map_overlay_model.dart';
@@ -46,6 +47,7 @@ import '../../inbox/email_html_sanitizer.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
 
 part 'contacts_map/territory_modals.dart';
 part 'contacts_map/contacts_map_canvas.dart';
@@ -490,12 +492,9 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
                     },
                   ),
                 ),
-                PopupMenuButton<String>(
+                SearchablePopupMenuButton<String>(
                   tooltip: 'Mais Opções do Mapa',
-                  constraints: const BoxConstraints(
-                    minWidth: 280,
-                    maxWidth: 380,
-                  ),
+                  menuTitle: 'Mais Opções do Mapa',
                   onSelected: (val) {
                     final people = peopleAsync.value ?? [];
                     if (val == 'pdf') {
@@ -831,9 +830,10 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
                               ),
                             ),
                           const VerticalDivider(width: 12),
-                          DropdownButton<String>(
+                          SearchableDropdownButton<String>(
                             value: _selectedDayFilter,
                             underline: const SizedBox.shrink(),
+                            menuTitle: 'Dia da Visita',
                             hint: const Text('Dia da Visita'),
                             items:
                                 [
@@ -862,11 +862,12 @@ class _ContactsMapScreenState extends ConsumerState<ContactsMapScreen>
                           ),
                           const SizedBox(width: 8),
                           if (neighborhoods.length > 2)
-                            DropdownButton<String>(
+                            SearchableDropdownButton<String>(
                               value:
                                   neighborhoods.contains(_selectedNeighborhood)
                                   ? _selectedNeighborhood
                                   : 'Todos',
+                              menuTitle: 'Filtrar por Bairro',
                               underline: const SizedBox.shrink(),
                               items: neighborhoods.map((b) {
                                 return DropdownMenuItem(

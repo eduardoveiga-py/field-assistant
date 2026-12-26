@@ -1,5 +1,6 @@
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ministerio_pessoal/bible/nwt_bible_service.dart';
@@ -452,6 +453,97 @@ void main() {
           lookup.verses.single.highlightedMarkup,
           startsWith('<u style="color:#3B82F6">Versículo</u>'),
         );
+      },
+    );
+
+    testWidgets(
+      'Botão Copiar aparece na barra flutuante JW de destaque (leitor e Bíblia) e copia trecho exato',
+      (tester) async {
+        final clipboardWrites = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              final args = call.arguments as Map?;
+              if (args?['text'] != null) {
+                clipboardWrites.add(args!['text'].toString());
+              }
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: KnowledgeItemReaderDialog(
+                title: 'Estudo',
+                content: 'Perseverança alegra a Jeová.',
+                category: 'Estudo',
+                itemType: 'Nota',
+                allowHighlights: true,
+                onContentUpdated: (_) async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final readerSel = tester.widget<SelectableText>(
+          find.byType(SelectableText).first,
+        );
+        readerSel.onSelectionChanged?.call(
+          const TextSelection(baseOffset: 0, extentOffset: 12),
+          SelectionChangedCause.drag,
+        );
+        await tester.pump();
+
+        expect(find.byKey(const Key('btn_reader_hl_green')), findsOneWidget);
+        expect(find.byKey(const Key('btn_reader_hl_copy')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('btn_reader_hl_copy')));
+        await tester.pumpAndSettle();
+        expect(clipboardWrites, contains('Perseverança'));
+
+        // Bíblia popup também expõe botão copiar junto às cores JW
+        await NwtBibleService.saveManualVerse(
+          db,
+          bookNumber: 19,
+          chapter: 83,
+          verse: 18,
+          text: 'Só tu és o Altíssimo.',
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: BibleVersePopupDialog(
+                db: db,
+                bookNumber: 19,
+                chapter: 83,
+                verseSpec: '18',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final bibleSel = tester.widget<SelectableText>(
+          find.byType(SelectableText).first,
+        );
+        bibleSel.onSelectionChanged?.call(
+          const TextSelection(baseOffset: 3, extentOffset: 24),
+          SelectionChangedCause.drag,
+        );
+        await tester.pump();
+        expect(find.byKey(const Key('btn_bible_hl_copy')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('btn_bible_hl_copy')));
+        await tester.pumpAndSettle();
+        expect(clipboardWrites.last, equals('Só tu és o Altíssimo.'));
       },
     );
   });

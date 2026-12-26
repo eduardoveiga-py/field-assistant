@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart' as drift;
 
 import '../core/app_logger.dart';
 import '../database/app_database.dart';
+import '../database/repository.dart';
 import '../ui/providers.dart';
 import 'calendar_provider.dart';
 import 'google_calendar_provider.dart';
@@ -113,6 +116,80 @@ class CalendarSyncCoordinator {
         }
       } catch (e) {
         errors.add('${provider.providerType.displayName}: $e');
+      }
+    }
+
+    // 1.5 Execução delegada de exclusões do Google Calendar originadas em outros dispositivos E2EE
+    if (readyProviders.contains(googleProvider)) {
+      final pendingCalendarDeletes =
+          await (db.select(db.emailRemoteActions)..where(
+                (t) =>
+                    t.deletedAt.isNull() &
+                    t.actionType.equals('calendar_delete') &
+                    t.status.equals('pending'),
+              ))
+              .get();
+      final repo = AppRepository(db);
+      for (final action in pendingCalendarDeletes) {
+        try {
+          Map<String, dynamic> decoded = {};
+          if (action.payloadJson.trim().isNotEmpty) {
+            final p = jsonDecode(action.payloadJson);
+            if (p is Map) decoded = Map<String, dynamic>.from(p);
+          }
+          final extId =
+              decoded['externalEventId']?.toString() ??
+              action.targetEntryId ??
+              '';
+          final calId = decoded['calendarId']?.toString();
+          if (extId.isEmpty) continue;
+          final res = await googleProvider.deleteExternalEventDetailed(
+            db,
+            extId,
+            calendarIdOverride: calId,
+          );
+          final now = DateTime.now();
+          final nextRev = action.revision + 1;
+          if (res.removed) {
+            totalUploaded++;
+            await (db.update(
+              db.emailRemoteActions,
+            )..where((t) => t.id.equals(action.id))).write(
+              EmailRemoteActionsCompanion(
+                status: const drift.Value('executed'),
+                executedAt: drift.Value(now),
+                errorMessage: const drift.Value(null),
+                updatedAt: drift.Value(now),
+                revision: drift.Value(nextRev),
+              ),
+            );
+            await repo.recordSyncOperation(
+              entityType: 'email_remote_actions',
+              entityId: action.id,
+              operation: 'UPDATE',
+              payload: {
+                'id': action.id,
+                'account_id': action.accountId,
+                'action_type': action.actionType,
+                'target_entry_id': action.targetEntryId,
+                'payload_json': action.payloadJson,
+                'client_request_id': action.clientRequestId,
+                'status': 'executed',
+                'executed_at': now.toUtc().toIso8601String(),
+                'error_message': null,
+                'created_at': action.createdAt.toUtc().toIso8601String(),
+                'updated_at': now.toUtc().toIso8601String(),
+                'revision': nextRev,
+              },
+            );
+          }
+        } catch (e, st) {
+          AppLogger.warning(
+            'Falha ao processar ação delegada de exclusão de Google Calendar (${action.id})',
+            e,
+            st,
+          );
+        }
       }
     }
 

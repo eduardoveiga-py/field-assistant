@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
+import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
 import '../ui/providers.dart';
 
@@ -207,7 +208,7 @@ class ResearchManager {
       title: title.trim(),
       summary: summary.trim(),
       content: content.trim(),
-      tags: jsonEncode(tags),
+      tags: jsonEncode(TagNormalizer.normalizeList(tags)),
       attachments: jsonEncode(attachments),
       objective: null,
       status: 'active',
@@ -252,7 +253,7 @@ class ResearchManager {
       title: item.title.trim(),
       summary: item.summary.trim(),
       content: item.content.trim(),
-      tags: jsonEncode(item.tags),
+      tags: jsonEncode(TagNormalizer.normalizeList(item.tags)),
       attachments: jsonEncode(item.attachments),
       objective: existing?.objective,
       status: existing?.status ?? 'active',
@@ -328,7 +329,7 @@ class ResearchManager {
 
   // GERENCIAMENTO DE TAGS
   Future<ResearchTagItem> addTag(String name) async {
-    final trimmed = name.trim();
+    final trimmed = TagNormalizer.normalize(name);
     final now = DateTime.now();
     final existingActive =
         await (db.select(db.researchTags)
@@ -371,7 +372,8 @@ class ResearchManager {
   }
 
   Future<void> updateTag(String id, String newName) async {
-    final trimmed = newName.trim();
+    final trimmed = TagNormalizer.normalize(newName);
+    if (trimmed.isEmpty) return;
     final now = DateTime.now();
     final existing = await (db.select(
       db.researchTags,

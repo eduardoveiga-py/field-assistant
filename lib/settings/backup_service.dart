@@ -262,6 +262,7 @@ class BackupService {
     return file;
   }
 
+  /// Verifica a integridade de um snapshot sem reconsultar todas as 36 tabelas do SQLite na thread de UI.
   Future<void> _validateSnapshotFile(
     File file, {
     required String password,
@@ -279,15 +280,10 @@ class BackupService {
     }
     final content = await file.readAsString();
     try {
-      final preview = await previewBackup(
+      await _verifySnapshotEnvelopeIntegrityAsync(
         encryptedDataString: content,
         password: password,
       );
-      if (!preview.isIntegral) {
-        throw const RestoreAbortedException(
-          'Snapshot de segurança gerado contém arquivos de áudio corrompidos.',
-        );
-      }
     } catch (e) {
       if (e is RestoreAbortedException) {
         rethrow;
@@ -319,13 +315,7 @@ class BackupService {
   static const int minAllowedKdfIterations = 1000;
   static const int maxAllowedKdfIterations = 5000000;
 
-  /// Derivação de chave PBKDF2-HMAC-SHA256 executada em isolate no nativo
-  /// para não bloquear a UI thread (FA-SEC-07).
-  static Future<Uint8List> _deriveKeyPbkdf2Async(
-    String password,
-    Uint8List salt, {
-    int iterations = defaultV3Iterations,
-  }) async {
+  static bool _shouldRunInForeground() {
     var isWidgetTestBinding = false;
     try {
       isWidgetTestBinding = WidgetsBinding.instance.runtimeType
@@ -334,12 +324,195 @@ class BackupService {
     } catch (_) {
       isWidgetTestBinding = false;
     }
-    if (kIsWeb || isWidgetTestBinding) {
+    return kIsWeb || isWidgetTestBinding;
+  }
+
+  /// Derivação de chave PBKDF2-HMAC-SHA256 executada em isolate no nativo
+  /// para não bloquear a UI thread (FA-SEC-07).
+  static Future<Uint8List> _deriveKeyPbkdf2Async(
+    String password,
+    Uint8List salt, {
+    int iterations = defaultV3Iterations,
+  }) async {
+    if (_shouldRunInForeground()) {
       return _deriveKeyPbkdf2(password, salt, iterations: iterations);
     }
     return Isolate.run(
       () => _deriveKeyPbkdf2(password, salt, iterations: iterations),
     );
+  }
+
+  /// Executa serialização JSON + checksum SHA-256 + KDF PBKDF2 + cifragem AES-256-GCM
+  /// em Isolate dedicado no nativo, evitando congelamento na UI (ex.: iPad).
+  static Future<String> _sealBackupPayloadAsync({
+    required Map<String, dynamic> payload,
+    required String password,
+    required Uint8List saltBytes,
+    required Uint8List ivBytes,
+    required int iterations,
+    required int formatVersion,
+    required String exportedAtIso,
+  }) async {
+    if (_shouldRunInForeground()) {
+      return _sealBackupPayloadSync(
+        payload: payload,
+        password: password,
+        saltBytes: saltBytes,
+        ivBytes: ivBytes,
+        iterations: iterations,
+        formatVersion: formatVersion,
+        exportedAtIso: exportedAtIso,
+      );
+    }
+    return Isolate.run(
+      () => _sealBackupPayloadSync(
+        payload: payload,
+        password: password,
+        saltBytes: saltBytes,
+        ivBytes: ivBytes,
+        iterations: iterations,
+        formatVersion: formatVersion,
+        exportedAtIso: exportedAtIso,
+      ),
+    );
+  }
+
+  static String _sealBackupPayloadSync({
+    required Map<String, dynamic> payload,
+    required String password,
+    required Uint8List saltBytes,
+    required Uint8List ivBytes,
+    required int iterations,
+    required int formatVersion,
+    required String exportedAtIso,
+  }) {
+    final rawJson = jsonEncode(payload);
+    final checksum = sha256.convert(utf8.encode(rawJson)).toString();
+    final saltBase64 = base64Encode(saltBytes);
+    final keyBytes = _deriveKeyPbkdf2(
+      password,
+      saltBytes,
+      iterations: iterations,
+    );
+    final key = enc.Key(keyBytes);
+    final iv = enc.IV(ivBytes);
+
+    final backupEnvelope = {
+      'version': formatVersion,
+      'exported_at': exportedAtIso,
+      'checksum': checksum,
+      'iterations': iterations,
+      'data': rawJson,
+    };
+
+    final envelopeJson = jsonEncode(backupEnvelope);
+    final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.gcm));
+    final encrypted = encrypter.encrypt(envelopeJson, iv: iv);
+
+    final result = {
+      'version': formatVersion,
+      if (formatVersion >= 3) 'kdf': 'PBKDF2-HMAC-SHA256',
+      'salt': saltBase64,
+      'iterations': iterations,
+      'iv': iv.base64,
+      'ciphertext': encrypted.base64,
+    };
+    return jsonEncode(result);
+  }
+
+  /// Valida sintaticamente e criptograficamente um container v2/v3 e hashes de mídia
+  /// em Isolate dedicado no nativo, sem consultas redundantes ao banco na UI thread.
+  static Future<void> _verifySnapshotEnvelopeIntegrityAsync({
+    required String encryptedDataString,
+    required String password,
+  }) async {
+    if (_shouldRunInForeground()) {
+      _verifySnapshotEnvelopeIntegritySync(
+        encryptedDataString: encryptedDataString,
+        password: password,
+      );
+      return;
+    }
+    await Isolate.run(
+      () => _verifySnapshotEnvelopeIntegritySync(
+        encryptedDataString: encryptedDataString,
+        password: password,
+      ),
+    );
+  }
+
+  static void _verifySnapshotEnvelopeIntegritySync({
+    required String encryptedDataString,
+    required String password,
+  }) {
+    final Map<String, dynamic> container =
+        jsonDecode(encryptedDataString) as Map<String, dynamic>;
+    final int containerVersion = container['version'] as int? ?? 1;
+    if (containerVersion != 2 && containerVersion != 3) {
+      throw FormatException(
+        'Versão de container de snapshot não suportada ($containerVersion).',
+      );
+    }
+    final saltBytes = base64Decode(container['salt'] as String);
+    final defaultIter = containerVersion == 3 ? defaultV3Iterations : 100000;
+    final rawIterations = container['iterations'];
+    final iterations = rawIterations is num
+        ? rawIterations.toInt()
+        : defaultIter;
+    final minIter = containerVersion == 3
+        ? defaultV3Iterations
+        : minAllowedKdfIterations;
+    if (iterations < minIter || iterations > maxAllowedKdfIterations) {
+      throw FormatException(
+        'Número de iterações PBKDF2 fora da faixa segura ($iterations).',
+      );
+    }
+    final iv = enc.IV.fromBase64(container['iv'] as String);
+    final ciphertext = container['ciphertext'] as String;
+    final keyBytes = _deriveKeyPbkdf2(
+      password,
+      saltBytes,
+      iterations: iterations,
+    );
+    final encrypter = enc.Encrypter(
+      enc.AES(enc.Key(keyBytes), mode: enc.AESMode.gcm),
+    );
+    final decryptedEnvelopeJson = encrypter.decrypt64(ciphertext, iv: iv);
+    final envelope = jsonDecode(decryptedEnvelopeJson) as Map<String, dynamic>;
+    final rawDataJson = envelope['data'] as String;
+    final expectedChecksum = envelope['checksum'] as String;
+    final calculatedChecksum = sha256
+        .convert(utf8.encode(rawDataJson))
+        .toString();
+    if (calculatedChecksum != expectedChecksum) {
+      throw const RestoreAbortedException(
+        'Snapshot falhou na verificação de integridade SHA-256.',
+      );
+    }
+    final data = jsonDecode(rawDataJson) as Map<String, dynamic>;
+
+    bool verifyMediaSection(String filesKey, String hashesKey) {
+      final files = (data[filesKey] as Map<String, dynamic>?) ?? const {};
+      final hashes = (data[hashesKey] as Map<String, dynamic>?) ?? const {};
+      for (final entry in files.entries) {
+        final expected = hashes[entry.key];
+        if (expected is! String) return false;
+        final bytes = base64Decode(entry.value as String);
+        if (sha256.convert(bytes).toString() != expected) return false;
+      }
+      return true;
+    }
+
+    if (!verifyMediaSection('voiceNoteAudios', 'voiceNoteAudioHashes') ||
+        !verifyMediaSection('ticunaAudios', 'ticunaAudioHashes') ||
+        !verifyMediaSection(
+          'knowledgeDocumentFiles',
+          'knowledgeDocumentHashes',
+        )) {
+      throw const RestoreAbortedException(
+        'Snapshot de segurança gerado contém arquivos de mídia corrompidos.',
+      );
+    }
   }
 
   /// Derivação de chave PBKDF2-HMAC-SHA256 padrão
@@ -682,48 +855,20 @@ class BackupService {
           .toList(),
     };
 
-    final rawJson = jsonEncode(payload);
-    final checksum = sha256.convert(utf8.encode(rawJson)).toString();
-
-    // Salt criptograficamente seguro aleatório de 16 bytes
+    // Salt e IV criptograficamente seguros aleatórios de 16 bytes
     final saltBytes = _generateSecureRandom(16);
-    final saltBase64 = base64Encode(saltBytes);
+    final ivBytes = _generateSecureRandom(16);
+    final exportedAtIso = DateTime.now().toIso8601String();
 
-    // Derivação de chave AES-256 via PBKDF2-HMAC-SHA256 executada em isolate (não bloqueia UI)
-    final keyBytes = await _deriveKeyPbkdf2Async(
-      password,
-      saltBytes,
+    return _sealBackupPayloadAsync(
+      payload: payload,
+      password: password,
+      saltBytes: saltBytes,
+      ivBytes: ivBytes,
       iterations: iterations,
+      formatVersion: formatVersion,
+      exportedAtIso: exportedAtIso,
     );
-    final key = enc.Key(keyBytes);
-
-    // IV aleatório seguro de 16 bytes
-    final iv = enc.IV.fromSecureRandom(16);
-
-    final backupEnvelope = {
-      'version': formatVersion,
-      'exported_at': DateTime.now().toIso8601String(),
-      'checksum': checksum,
-      'iterations': iterations,
-      'data': rawJson,
-    };
-
-    final envelopeJson = jsonEncode(backupEnvelope);
-
-    // Criptografia autenticada AES-256-GCM com tag de integridade de 128 bits
-    final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.gcm));
-    final encrypted = encrypter.encrypt(envelopeJson, iv: iv);
-
-    final result = {
-      'version': formatVersion,
-      if (formatVersion >= 3) 'kdf': 'PBKDF2-HMAC-SHA256',
-      'salt': saltBase64,
-      'iterations': iterations,
-      'iv': iv.base64,
-      'ciphertext': encrypted.base64,
-    };
-
-    return jsonEncode(result);
   }
 
   /// Descriptografa e gera pré-visualização das alterações sem modificar o banco
@@ -2928,9 +3073,26 @@ class BackupService {
     return secret;
   }
 
+  Future<bool>? _silentBackupInFlight;
+
   /// Realiza backup silencioso se o último foi há mais de 24 horas (ou se force = true).
   /// Utiliza chave segura vinculada ao dispositivo (Keychain/Keystore) e grava arquivo local no sistema de arquivos.
-  Future<bool> performSilentBackupIfNeeded({bool force = false}) async {
+  /// Guardado contra reentrância para evitar múltiplos backups concorrentes ao navegar para Ajustes.
+  Future<bool> performSilentBackupIfNeeded({bool force = false}) {
+    final active = _silentBackupInFlight;
+    if (active != null) {
+      return active;
+    }
+    final run = _performSilentBackupIfNeededImpl(force: force);
+    _silentBackupInFlight = run;
+    return run.whenComplete(() {
+      if (identical(_silentBackupInFlight, run)) {
+        _silentBackupInFlight = null;
+      }
+    });
+  }
+
+  Future<bool> _performSilentBackupIfNeededImpl({bool force = false}) async {
     final db = repository.db;
     try {
       if (!force) {

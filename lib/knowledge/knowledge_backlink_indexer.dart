@@ -171,8 +171,7 @@ class KnowledgeBacklinkIndexer {
       db.knowledgeNotes,
     )..where((t) => t.deletedAt.isNull())).get();
     for (final n in notes) {
-      if (n.category == 'official_profile_bundle' ||
-          n.category == 'official_template') {
+      if (KnowledgeSearchCommon.isInternalSystemCategory(n.category)) {
         continue;
       }
       register('note', n.id, n.title, AppRefCategory.note);

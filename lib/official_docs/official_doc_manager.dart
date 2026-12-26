@@ -6,6 +6,7 @@ import 'package:drift/drift.dart' as drift;
 import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
+import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
 import '../knowledge/knowledge_manager.dart';
 import '../sync/media_bytes.dart';
@@ -31,7 +32,8 @@ class OfficialDocManager {
     return category == categoryDoc ||
         category == categoryTemplate ||
         category == categoryBundle ||
-        category.startsWith('official_');
+        category.startsWith('official_') ||
+        category.startsWith('hourglass_');
   }
 
   // ===========================================================================
@@ -107,7 +109,7 @@ class OfficialDocManager {
         title: bundle.bundleName,
         content: jsonContent,
         category: categoryBundle,
-        tags: const ['official_bundle'],
+        tags: const ['official-bundle'],
       );
     } else {
       await (db.update(
@@ -294,7 +296,7 @@ class OfficialDocManager {
         title: clean.name,
         content: payload,
         category: categoryTemplate,
-        tags: [clean.docType.id],
+        tags: TagNormalizer.normalizeList([clean.docType.id]),
       );
     } else {
       await knowledgeManager.updateNote(
@@ -302,7 +304,7 @@ class OfficialDocManager {
         title: clean.name,
         content: payload,
         category: categoryTemplate,
-        tags: [clean.docType.id],
+        tags: TagNormalizer.normalizeList([clean.docType.id]),
       );
     }
     return clean;
@@ -462,7 +464,7 @@ class OfficialDocManager {
         content: payload,
         category: categoryDoc,
         isPinned: updated.isPinned,
-        tags: [updated.docType.id],
+        tags: TagNormalizer.normalizeList([updated.docType.id]),
       );
     } else {
       await knowledgeManager.updateNote(
@@ -470,7 +472,7 @@ class OfficialDocManager {
         title: updated.title,
         content: payload,
         category: categoryDoc,
-        tags: [updated.docType.id],
+        tags: TagNormalizer.normalizeList([updated.docType.id]),
       );
     }
     return updated;
@@ -595,7 +597,7 @@ class OfficialDocManager {
       sha256Checksum: checksum,
       description: description ?? 'Documento oficial gerado pelo aplicativo',
       category: 'official_letter',
-      tags: ['Cartas & Atas', fileType.toUpperCase()],
+      tags: TagNormalizer.normalizeList(['Cartas & Atas', fileType]),
     );
 
     await db

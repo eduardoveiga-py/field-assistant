@@ -38,10 +38,12 @@ class RealtimeSyncNotifier {
     required String ownerId,
     required void Function() onRemoteActivity,
     Duration debounceDuration = const Duration(milliseconds: 650),
+    bool forceReconnect = false,
   }) async {
     final cleanOwner = ownerId.trim();
     if (_disposed || cleanOwner.isEmpty) return;
-    if (_boundOwnerId == cleanOwner &&
+    if (!forceReconnect &&
+        _boundOwnerId == cleanOwner &&
         identical(_boundClient, client) &&
         _channel != null) {
       return;

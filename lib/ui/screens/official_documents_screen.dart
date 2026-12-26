@@ -8,6 +8,7 @@ import 'package:printing/printing.dart';
 
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
+import '../../core/web_page_flush.dart';
 import '../../official_docs/official_doc_docx_generator.dart';
 import '../../official_docs/official_doc_fonts.dart';
 import '../../official_docs/official_doc_manager.dart';
@@ -19,11 +20,14 @@ import '../../reports/binary_file_saver.dart';
 import '../../reports/knowledge_and_email_pdf_service.dart';
 import '../providers.dart';
 import 'inbox_screen.dart';
+import 'official_docs/field_schedule_workspace.dart';
 import '../widgets/official_docs/official_doc_preview_widget.dart';
 import '../widgets/official_docs/official_doc_profiles_dialog.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
 import '../widgets/adaptive_app_bar_title.dart';
+import '../widgets/collapsible_filter_header.dart';
 
 /// Tela e workspace completo de Documentos Oficiais:
 /// Cartas de Apresentação, Cartas Gerais, Pautas e Atas de Reunião.
@@ -71,6 +75,7 @@ class OfficialDocumentsScreen extends ConsumerStatefulWidget {
 
 class _OfficialDocumentsScreenState
     extends ConsumerState<OfficialDocumentsScreen> {
+  int _workspaceMode = 0; // 0 = Cartas/Pautas/Atas, 1 = Programação de Campo
   final TextEditingController _searchCtrl = TextEditingController();
   OfficialDocType? _filterType;
   String? _selectedDocId;
@@ -93,22 +98,36 @@ class _OfficialDocumentsScreenState
   bool _suppressAutoSave = false;
 
   OfficialDocManager get _manager => ref.read(officialDocManagerProvider);
+  WebPageFlushUnregister? _unregisterWebFlush;
 
   @override
   void initState() {
     super.initState();
     widget.externalSelectionNotifier?.addListener(_onExternalSelection);
+    _unregisterWebFlush = registerWebPageFlushCallback(_flushPendingSave);
+  }
+
+  void _flushPendingSave() {
+    if (_autoSaveDebounce?.isActive == true && _editingDoc != null) {
+      _autoSaveDebounce?.cancel();
+      _autoSaveDebounce = null;
+      final captured = _collectDraftRecord();
+      unawaited(_manager.saveDocument(captured));
+    }
   }
 
   void _onExternalSelection() {
     final extId = widget.externalSelectionNotifier?.value;
     if (extId != null && extId.isNotEmpty && extId != _selectedDocId) {
+      _flushPendingSave();
       _loadDocumentIntoEditor(extId);
     }
   }
 
   @override
   void dispose() {
+    _unregisterWebFlush?.call();
+    _flushPendingSave();
     _autoSaveDebounce?.cancel();
     widget.externalSelectionNotifier?.removeListener(_onExternalSelection);
     _searchCtrl.dispose();
@@ -620,7 +639,7 @@ class _OfficialDocumentsScreenState
     final width = MediaQuery.of(context).size.width;
     final isWide = width >= 940;
 
-    final body = Column(
+    final docsWorkspaceBody = Column(
       children: [
         _buildTopActionBar(isDark),
         const Divider(height: 1),
@@ -669,13 +688,54 @@ class _OfficialDocumentsScreenState
       ],
     );
 
+    final body = Column(
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SegmentedButton<int>(
+              key: const Key('official_docs_mode_switcher'),
+              segments: const [
+                ButtonSegment(
+                  value: 0,
+                  icon: Icon(Icons.description_outlined, size: 17),
+                  label: Text('Cartas, Pautas & Atas'),
+                ),
+                ButtonSegment(
+                  value: 1,
+                  icon: Icon(Icons.calendar_view_month_outlined, size: 17),
+                  label: Text('Programação de Campo'),
+                ),
+              ],
+              selected: {_workspaceMode},
+              onSelectionChanged: (sel) =>
+                  setState(() => _workspaceMode = sel.first),
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _workspaceMode == 0
+              ? docsWorkspaceBody
+              : const FieldScheduleWorkspace(),
+        ),
+      ],
+    );
+
     if (widget.embedded) {
       return Material(color: Colors.transparent, child: body);
     }
 
     return Scaffold(
       appBar: AppBar(
-        title: const AdaptiveAppBarTitle('Cartas, Pautas & Atas'),
+        title: AdaptiveAppBarTitle(
+          _workspaceMode == 0
+              ? 'Cartas, Pautas & Atas'
+              : 'Programação Mensal de Campo',
+        ),
         actions: [
           IconButton(
             tooltip: 'Perfis, Timbres, Assinaturas e Drive JSON',
@@ -685,7 +745,8 @@ class _OfficialDocumentsScreenState
         ],
       ),
       body: body,
-      floatingActionButton: (!isWide && _editingDoc == null)
+      floatingActionButton:
+          (_workspaceMode == 0 && !isWide && _editingDoc == null)
           ? FloatingActionButton.extended(
               onPressed: _createNewDocument,
               backgroundColor: AppTheme.primaryBlue,
@@ -849,188 +910,204 @@ class _OfficialDocumentsScreenState
   }
 
   Widget _buildDocumentListPane(OfficialDocProfileBundle bundle, bool isDark) {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: TextField(
-            controller: _searchCtrl,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              hintText: 'Filtrar cartas, pautas ou atas...',
-              prefixIcon: const Icon(Icons.search, size: 18),
-              isDense: true,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+    return CollapsibleFilterHeader(
+      hasActiveFilters: _searchCtrl.text.isNotEmpty || _filterType != null,
+      header: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: 'Filtrar cartas, pautas ou atas...',
+                prefixIcon: const Icon(Icons.search, size: 18),
+                isDense: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                suffixIcon: _searchCtrl.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.close, size: 16),
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          setState(() {});
+                        },
+                      )
+                    : null,
               ),
-              suffixIcon: _searchCtrl.text.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.close, size: 16),
-                      onPressed: () {
-                        _searchCtrl.clear();
-                        setState(() {});
-                      },
-                    )
-                  : null,
             ),
           ),
-        ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          child: Row(
-            children: [
-              ChoiceChip(
-                label: const Text('Todos'),
-                selected: _filterType == null,
-                onSelected: (_) => setState(() => _filterType = null),
-              ),
-              const SizedBox(width: 6),
-              for (final t in OfficialDocType.values) ...[
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Row(
+              children: [
                 ChoiceChip(
-                  label: Text(t.shortLabel),
-                  selected: _filterType == t,
-                  onSelected: (_) => setState(() => _filterType = t),
+                  label: const Text('Todos'),
+                  selected: _filterType == null,
+                  onSelected: (_) => setState(() => _filterType = null),
                 ),
                 const SizedBox(width: 6),
-              ],
-            ],
-          ),
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: StreamBuilder<List<OfficialDocumentRecord>>(
-            stream: _manager.watchDocuments(
-              filterType: _filterType,
-              query: _searchCtrl.text,
-            ),
-            builder: (ctx, snap) {
-              final docs = snap.data ?? const [];
-              if (docs.isEmpty) {
-                return Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.description_outlined,
-                          size: 46,
-                          color: Colors.grey.shade400,
-                        ),
-                        const SizedBox(height: 12),
-                        const Text(
-                          'Nenhum documento oficial ainda.',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 6),
-                        const Text(
-                          'Toque em "Novo Documento" para criar cartas, pautas ou atas, ou importe seus perfis do Drive.',
-                          style: TextStyle(fontSize: 12, color: Colors.grey),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 14),
-                        OutlinedButton.icon(
-                          onPressed: _createNewDocument,
-                          icon: const Icon(Icons.add, size: 16),
-                          label: const Text('Criar Primeiro Documento'),
-                        ),
-                      ],
-                    ),
+                for (final t in OfficialDocType.values) ...[
+                  ChoiceChip(
+                    label: Text(t.shortLabel),
+                    selected: _filterType == t,
+                    onSelected: (_) => setState(() => _filterType = t),
                   ),
-                );
-              }
-              return ListView.separated(
-                itemCount: docs.length,
-                separatorBuilder: (_, _) => const Divider(height: 1),
-                itemBuilder: (ctx, i) {
-                  final d = docs[i];
-                  final isSel = d.id == _selectedDocId;
-                  return ListTile(
-                    selected: isSel,
-                    selectedTileColor: AppTheme.primaryBlue.withValues(
-                      alpha: 0.09,
+                  const SizedBox(width: 6),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+      child: StreamBuilder<List<OfficialDocumentRecord>>(
+        stream: _manager.watchDocuments(
+          filterType: _filterType,
+          query: _searchCtrl.text,
+        ),
+        builder: (ctx, snap) {
+          if (snap.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                  'Erro ao carregar documentos oficiais: ${snap.error}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.redAccent),
+                ),
+              ),
+            );
+          }
+          final docs = snap.data ?? const [];
+          if (docs.isEmpty) {
+            return Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.description_outlined,
+                      size: 46,
+                      color: AppTheme.textSecondary(ctx),
                     ),
-                    leading: Icon(
-                      d.docType.isMeeting
-                          ? Icons.event_note_outlined
-                          : Icons.mail_outline,
-                      color: isSel ? AppTheme.primaryBlue : Colors.grey,
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Nenhum documento oficial ainda.',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                      textAlign: TextAlign.center,
                     ),
-                    title: Row(
-                      children: [
-                        if (d.isPinned)
-                          const Padding(
-                            padding: EdgeInsets.only(right: 4),
-                            child: Icon(
-                              Icons.push_pin,
-                              size: 14,
-                              color: Colors.amber,
-                            ),
-                          ),
-                        Expanded(
-                          child: Text(
-                            d.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13.5,
-                            ),
-                          ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Toque em "Novo Documento" para criar cartas, pautas ou atas, ou importe seus perfis do Drive.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: AppTheme.textSecondary(ctx),
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 14),
+                    OutlinedButton.icon(
+                      onPressed: _createNewDocument,
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('Criar Primeiro Documento'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+          return ListView.separated(
+            itemCount: docs.length,
+            separatorBuilder: (_, _) => const Divider(height: 1),
+            itemBuilder: (ctx, i) {
+              final d = docs[i];
+              final isSel = d.id == _selectedDocId;
+              return ListTile(
+                selected: isSel,
+                selectedTileColor: AppTheme.primaryBlue.withValues(alpha: 0.09),
+                leading: Icon(
+                  d.docType.isMeeting
+                      ? Icons.event_note_outlined
+                      : Icons.mail_outline,
+                  color: isSel ? AppTheme.primaryBlue : Colors.grey,
+                ),
+                title: Row(
+                  children: [
+                    if (d.isPinned)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 4),
+                        child: Icon(
+                          Icons.push_pin,
+                          size: 14,
+                          color: Colors.amber,
+                        ),
+                      ),
+                    Expanded(
+                      child: Text(
+                        d.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                subtitle: Text(
+                  '${d.docType.shortLabel} · ${d.updatedAt.day.toString().padLeft(2, '0')}/${d.updatedAt.month.toString().padLeft(2, '0')}',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.open_in_full, size: 18),
+                      tooltip: 'Abrir em tela cheia',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _openFullScreen(d, bundle, isDark),
+                    ),
+                    SearchablePopupMenuButton<String>(
+                      iconSize: 18,
+                      menuTitle: 'Ações do Documento',
+                      onSelected: (action) async {
+                        if (action == 'pin') {
+                          await _manager.togglePinDocument(d.id);
+                        } else if (action == 'delete') {
+                          await _manager.deleteDocument(d.id);
+                          if (_selectedDocId == d.id && mounted) {
+                            setState(() {
+                              _selectedDocId = null;
+                              _editingDoc = null;
+                            });
+                          }
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'pin',
+                          child: Text(d.isPinned ? 'Desafixar' : 'Fixar'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'delete',
+                          child: Text('Excluir'),
                         ),
                       ],
                     ),
-                    subtitle: Text(
-                      '${d.docType.shortLabel} · ${d.updatedAt.day.toString().padLeft(2, '0')}/${d.updatedAt.month.toString().padLeft(2, '0')}',
-                      style: const TextStyle(fontSize: 11.5),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.open_in_full, size: 18),
-                          tooltip: 'Abrir em tela cheia',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => _openFullScreen(d, bundle, isDark),
-                        ),
-                        PopupMenuButton<String>(
-                          iconSize: 18,
-                          onSelected: (action) async {
-                            if (action == 'pin') {
-                              await _manager.togglePinDocument(d.id);
-                            } else if (action == 'delete') {
-                              await _manager.deleteDocument(d.id);
-                              if (_selectedDocId == d.id && mounted) {
-                                setState(() {
-                                  _selectedDocId = null;
-                                  _editingDoc = null;
-                                });
-                              }
-                            }
-                          },
-                          itemBuilder: (_) => [
-                            PopupMenuItem(
-                              value: 'pin',
-                              child: Text(d.isPinned ? 'Desafixar' : 'Fixar'),
-                            ),
-                            const PopupMenuItem(
-                              value: 'delete',
-                              child: Text('Excluir'),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    onTap: () => _bindDocument(d),
-                  );
-                },
+                  ],
+                ),
+                onTap: () => _bindDocument(d),
               );
             },
-          ),
-        ),
-      ],
+          );
+        },
+      ),
     );
   }
 
@@ -1111,7 +1188,7 @@ class _OfficialDocumentsScreenState
               icon: const Icon(Icons.mail_outline, size: 17),
               label: const Text('Enviar por E-mail'),
             ),
-            PopupMenuButton<String>(
+            SearchablePopupMenuButton<String>(
               key: const Key('btn_official_doc_export_menu'),
               tooltip: 'Exportar / Baixar / Arquivar',
               onSelected: (fmt) {
@@ -1197,7 +1274,7 @@ class _OfficialDocumentsScreenState
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
+              child: SearchableDropdownFormField<String>(
                 key: const Key('dropdown_official_style'),
                 isExpanded: true,
                 initialValue: style.id,
@@ -1251,7 +1328,7 @@ class _OfficialDocumentsScreenState
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
+              child: SearchableDropdownFormField<String>(
                 key: const Key('dropdown_official_header'),
                 isExpanded: true,
                 initialValue:
@@ -1450,7 +1527,7 @@ class _OfficialDocumentsScreenState
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
+              child: SearchableDropdownFormField<String>(
                 key: const Key('dropdown_official_signature'),
                 isExpanded: true,
                 initialValue:
@@ -1624,7 +1701,7 @@ class _OfficialDocumentsScreenState
     );
     return SizedBox(
       width: 230,
-      child: DropdownButtonFormField<String>(
+      child: SearchableDropdownFormField<String>(
         isExpanded: true,
         initialValue: options.any((o) => o.id == norm)
             ? norm

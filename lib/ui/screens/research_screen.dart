@@ -4,15 +4,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_theme.dart';
+import '../../core/tag_normalizer.dart';
 import '../../media/media_picker_helper.dart';
 import '../../reports/web_downloader.dart';
 import '../../research/research_manager.dart';
 import '../providers.dart';
+import '../widgets/emoji_picker_sheet.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
+import '../widgets/tag_input_with_suggestions.dart';
 import '../widgets/adaptive_app_bar_title.dart';
+import '../widgets/collapsible_filter_header.dart';
+import '../widgets/readable_content_frame.dart';
 
 class ResearchScreen extends ConsumerStatefulWidget {
   const ResearchScreen({super.key});
@@ -78,17 +84,19 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
                             const SizedBox(width: 8),
                             ElevatedButton(
                               onPressed: () async {
-                                final text = newTagController.text.trim();
-                                if (text.isNotEmpty) {
+                                final normalized = TagNormalizer.normalize(
+                                  newTagController.text,
+                                );
+                                if (normalized.isNotEmpty) {
                                   final mgr = ref.read(researchManagerProvider);
-                                  await mgr.addTag(text);
+                                  await mgr.addTag(normalized);
                                   newTagController.clear();
                                   if (ctx.mounted) Navigator.pop(ctx);
                                   if (context.mounted) {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
                                         content: Text(
-                                          'Categoria "$text" criada com sucesso!',
+                                          'Categoria "#$normalized" criada com sucesso!',
                                         ),
                                       ),
                                     );
@@ -653,7 +661,6 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
           final titleController = ctrls[0];
           final summaryController = ctrls[1];
           final contentController = ctrls[2];
-          final tagInputController = ctrls[3];
 
           return StatefulBuilder(
             builder: (ctx, setDialogState) {
@@ -722,9 +729,12 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
                                 const SizedBox(height: 12),
                                 TextField(
                                   controller: titleController,
-                                  decoration: const InputDecoration(
+                                  decoration: InputDecoration(
                                     labelText: 'Título do Assunto *',
                                     hintText: 'Ex: Como provar que a Bíblia é a palavra de Deus',
+                                    suffixIcon: EmojiFieldButton(
+                                      controller: titleController,
+                                    ),
                                   ),
                                   autofocus: existing == null,
                                 ),
@@ -762,65 +772,27 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 6),
-                                if (availableTags.isNotEmpty)
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 6,
-                                    children: availableTags.map((t) {
-                                      final isSelected = tags.contains(t.name);
-                                      return FilterChip(
-                                        label: Text(
-                                          t.name,
-                                          style: const TextStyle(fontSize: 11),
-                                        ),
-                                        selected: isSelected,
-                                        onSelected: (val) {
-                                          setDialogState(() {
-                                            if (val) {
-                                              tags.add(t.name);
-                                            } else {
-                                              tags.remove(t.name);
-                                            }
-                                          });
-                                        },
-                                      );
-                                    }).toList(),
-                                  ),
-                                const SizedBox(height: 6),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: TextField(
-                                        controller: tagInputController,
-                                        decoration: const InputDecoration(
-                                          labelText: 'Ou criar nova tag',
-                                          hintText: 'Ex: profecias, trindade',
-                                          isDense: true,
-                                        ),
-                                      ),
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(
-                                        Icons.add_circle,
-                                        color: AppTheme.primaryBlue,
-                                      ),
-                                      onPressed: () async {
-                                        final text = tagInputController.text
-                                            .trim();
-                                        if (text.isNotEmpty &&
-                                            !tags.contains(text)) {
-                                          final mgr = ref.read(
-                                            researchManagerProvider,
-                                          );
-                                          await mgr.addTag(text);
-                                          setDialogState(() {
-                                            tags.add(text);
-                                            tagInputController.clear();
-                                          });
-                                        }
-                                      },
-                                    ),
-                                  ],
+                                TagInputWithSuggestions(
+                                  selectedTags: tags,
+                                  extraSuggestions: availableTags
+                                      .map((t) => t.name)
+                                      .toList(),
+                                  labelText: 'Tags / Categorias',
+                                  hintText: 'Ex: profecias, trindade',
+                                  accentColor: AppTheme.primaryBlue,
+                                  onTagsChanged: (next) {
+                                    setDialogState(() {
+                                      tags
+                                        ..clear()
+                                        ..addAll(next);
+                                    });
+                                  },
+                                  onTagAdded: (normTag) async {
+                                    final mgr = ref.read(
+                                      researchManagerProvider,
+                                    );
+                                    await mgr.addTag(normTag);
+                                  },
                                 ),
 
                                 const SizedBox(height: 12),
@@ -1060,323 +1032,325 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
         label: const Text('+ Nova Pesquisa'),
         onPressed: () => _showAddEditArticleModal(context),
       ),
-      body: Column(
-        children: [
-          // Ideia 6: Cartão de Bolso da Apresentação da Semana
-          _buildWeeklyPresentationPocketCard(context, isDark),
+      body: CollapsibleFilterHeader(
+        hasActiveFilters:
+            _searchController.text.isNotEmpty || _selectedCategoryTag != null,
+        header: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Ideia 6: Cartão de Bolso da Apresentação da Semana
+            _buildWeeklyPresentationPocketCard(context, isDark),
 
-          // Barra de Pesquisa Completa
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: TextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText:
-                    'Pesquisar em todo o texto, título, resumo ou assunto...',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _searchController.text.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() {});
-                        },
-                      )
-                    : null,
+            // Barra de Pesquisa Completa
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              child: TextField(
+                controller: _searchController,
+                decoration: InputDecoration(
+                  hintText:
+                      'Pesquisar em todo o texto, título, resumo ou assunto...',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: _searchController.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {});
+                          },
+                        )
+                      : null,
+                ),
+                onChanged: (_) => setState(() {}),
               ),
-              onChanged: (_) => setState(() {}),
             ),
-          ),
 
-          // Categorias / Tags em destaque na tela inicial
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: FilterChip(
-                            label: const Text('Todas Categorias'),
-                            selected: _selectedCategoryTag == null,
-                            onSelected: (val) =>
-                                setState(() => _selectedCategoryTag = null),
-                            selectedColor: AppTheme.primaryBlue.withValues(
-                              alpha: 0.15,
-                            ),
-                            checkmarkColor: AppTheme.primaryBlue,
-                          ),
-                        ),
-                        for (final t in tags)
+            // Categorias / Tags em destaque na tela inicial
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
                           Padding(
                             padding: const EdgeInsets.only(right: 6),
                             child: FilterChip(
-                              label: Text(t.name),
-                              selected: _selectedCategoryTag == t.name,
-                              onSelected: (val) => setState(
-                                () =>
-                                    _selectedCategoryTag = val ? t.name : null,
-                              ),
+                              label: const Text('Todas Categorias'),
+                              selected: _selectedCategoryTag == null,
+                              onSelected: (val) =>
+                                  setState(() => _selectedCategoryTag = null),
                               selectedColor: AppTheme.primaryBlue.withValues(
                                 alpha: 0.15,
                               ),
                               checkmarkColor: AppTheme.primaryBlue,
                             ),
                           ),
-                      ],
-                    ),
-                  ),
-                ),
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  icon: const Icon(Icons.tune, size: 14),
-                  label: const Text('Tags', style: TextStyle(fontSize: 12)),
-                  onPressed: () => _showManageTagsDialog(context, tags),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-
-          // Blocos com Título, Resumo e Botão "Leia mais"
-          Expanded(
-            child: filtered.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.menu_book_outlined,
-                            size: 56,
-                            color: Colors.grey.shade400,
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            query.isEmpty
-                                ? 'Nenhuma pesquisa cadastrada ainda.\nToque em "+ Nova Pesquisa" para organizar matérias e textos bíblicos para o ministério.'
-                                : 'Nenhuma matéria encontrada com a expressão "$query".',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: isDark
-                                  ? const Color(0xFFCBD5E1)
-                                  : AppTheme.textMuted,
-                              fontSize: 14,
+                          for (final t in tags)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: FilterChip(
+                                label: Text(t.name),
+                                selected: _selectedCategoryTag == t.name,
+                                onSelected: (val) => setState(
+                                  () => _selectedCategoryTag = val
+                                      ? t.name
+                                      : null,
+                                ),
+                                selectedColor: AppTheme.primaryBlue.withValues(
+                                  alpha: 0.15,
+                                ),
+                                checkmarkColor: AppTheme.primaryBlue,
+                              ),
                             ),
-                          ),
                         ],
                       ),
                     ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: filtered.length,
-                    itemBuilder: (context, index) {
-                      final item = filtered[index];
+                  ),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: const Icon(Icons.tune, size: 14),
+                    label: const Text('Tags', style: TextStyle(fontSize: 12)),
+                    onPressed: () => _showManageTagsDialog(context, tags),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        child: ReadableContentFrame(
+          maxWidth: 920,
+          child: filtered.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.menu_book_outlined,
+                          size: 56,
+                          color: Colors.grey.shade400,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          query.isEmpty
+                              ? 'Nenhuma pesquisa cadastrada ainda.\nToque em "+ Nova Pesquisa" para organizar matérias e textos bíblicos para o ministério.'
+                              : 'Nenhuma matéria encontrada com a expressão "$query".',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: isDark
+                                ? const Color(0xFFCBD5E1)
+                                : AppTheme.textMuted,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: filtered.length,
+                  itemBuilder: (context, index) {
+                    final item = filtered[index];
 
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(8),
-                                    decoration: BoxDecoration(
-                                      color: AppTheme.primaryBlue.withValues(
-                                        alpha: 0.12,
-                                      ),
-                                      borderRadius: BorderRadius.circular(8),
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.primaryBlue.withValues(
+                                      alpha: 0.12,
                                     ),
-                                    child: const Icon(
-                                      Icons.article,
-                                      color: AppTheme.primaryBlue,
-                                      size: 22,
-                                    ),
+                                    borderRadius: BorderRadius.circular(8),
                                   ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          item.title,
-                                          style: const TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        MarkdownPreviewText(
-                                          text: item.summary,
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            color: isDark
-                                                ? const Color(0xFFCBD5E1)
-                                                : AppTheme.textDark,
-                                            height: 1.3,
-                                          ),
-                                          maxLines: 3,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ],
-                                    ),
+                                  child: const Icon(
+                                    Icons.article,
+                                    color: AppTheme.primaryBlue,
+                                    size: 22,
                                   ),
-                                  PopupMenuButton<String>(
-                                    padding: EdgeInsets.zero,
-                                    onSelected: (val) async {
-                                      if (val == 'edit') {
-                                        _showAddEditArticleModal(
-                                          context,
-                                          existing: item,
-                                        );
-                                      } else if (val == 'delete') {
-                                        final mgr = ref.read(
-                                          researchManagerProvider,
-                                        );
-                                        await mgr.deleteArticle(item.id);
-                                        if (context.mounted) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                                const SnackBar(
-                                                  content: Text(
-                                                    'Pesquisa removida.',
-                                                  ),
-                                                ),
-                                              );
-                                        }
-                                      }
-                                    },
-                                    itemBuilder: (_) => const [
-                                      PopupMenuItem(
-                                        value: 'edit',
-                                        child: Text('Editar'),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'delete',
-                                        child: Text('Excluir'),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                              if (item.tags.isNotEmpty) ...[
-                                const SizedBox(height: 10),
-                                Wrap(
-                                  spacing: 4,
-                                  children: item.tags.map((t) {
-                                    return Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: AppTheme.primaryBlue.withValues(
-                                          alpha: 0.08,
-                                        ),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        '#$t',
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        item.title,
                                         style: const TextStyle(
-                                          fontSize: 10,
-                                          color: AppTheme.primaryBlue,
+                                          fontSize: 16,
                                           fontWeight: FontWeight.bold,
                                         ),
                                       ),
-                                    );
-                                  }).toList(),
-                                ),
-                              ],
-                              const Divider(height: 18),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  if (item.attachments.isNotEmpty)
-                                    Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.attach_file,
-                                          size: 14,
-                                          color: AppTheme.textMuted,
+                                      const SizedBox(height: 4),
+                                      MarkdownPreviewText(
+                                        text: item.summary,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: isDark
+                                              ? const Color(0xFFCBD5E1)
+                                              : AppTheme.textDark,
+                                          height: 1.3,
                                         ),
-                                        const SizedBox(width: 4),
-                                        Text(
-                                          '${item.attachments.length} anexo(s)',
-                                          style: const TextStyle(
-                                            fontSize: 11,
-                                            color: AppTheme.textMuted,
-                                          ),
-                                        ),
-                                      ],
-                                    )
-                                  else
-                                    const SizedBox.shrink(),
-                                  Row(
-                                    children: [
-                                      IconButton(
-                                        visualDensity: VisualDensity.compact,
-                                        icon: const Icon(
-                                          Icons.file_download_outlined,
-                                          size: 18,
-                                          color: AppTheme.primaryBlue,
-                                        ),
-                                        tooltip: 'Exportar Pesquisa',
-                                        onPressed: () =>
-                                            _showExportArticleModal(
-                                              context,
-                                              item,
-                                            ),
-                                      ),
-                                      ElevatedButton.icon(
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: AppTheme.primaryBlue,
-                                          foregroundColor: Colors.white,
-                                          visualDensity: VisualDensity.compact,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 4,
-                                          ),
-                                        ),
-                                        icon: const Icon(
-                                          Icons.chrome_reader_mode,
-                                          size: 14,
-                                        ),
-                                        label: const Text(
-                                          'Leia mais',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                        onPressed: () =>
-                                            _showReadMoreDialog(context, item),
+                                        maxLines: 3,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ],
                                   ),
-                                ],
+                                ),
+                                SearchablePopupMenuButton<String>(
+                                  menuTitle: 'Ações da Pesquisa',
+                                  padding: EdgeInsets.zero,
+                                  onSelected: (val) async {
+                                    if (val == 'edit') {
+                                      _showAddEditArticleModal(
+                                        context,
+                                        existing: item,
+                                      );
+                                    } else if (val == 'delete') {
+                                      final mgr = ref.read(
+                                        researchManagerProvider,
+                                      );
+                                      await mgr.deleteArticle(item.id);
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('Pesquisa removida.'),
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                      value: 'edit',
+                                      child: Text('Editar'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'delete',
+                                      child: Text('Excluir'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                            if (item.tags.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 4,
+                                children: item.tags.map((t) {
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.primaryBlue.withValues(
+                                        alpha: 0.08,
+                                      ),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      '#$t',
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        color: AppTheme.primaryBlue,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
                               ),
                             ],
-                          ),
+                            const Divider(height: 18),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                if (item.attachments.isNotEmpty)
+                                  Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.attach_file,
+                                        size: 14,
+                                        color: AppTheme.textMuted,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '${item.attachments.length} anexo(s)',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: AppTheme.textMuted,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                else
+                                  const SizedBox.shrink(),
+                                Row(
+                                  children: [
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(
+                                        Icons.file_download_outlined,
+                                        size: 18,
+                                        color: AppTheme.primaryBlue,
+                                      ),
+                                      tooltip: 'Exportar Pesquisa',
+                                      onPressed: () => _showExportArticleModal(
+                                        context,
+                                        item,
+                                      ),
+                                    ),
+                                    ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: AppTheme.primaryBlue,
+                                        foregroundColor: Colors.white,
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 4,
+                                        ),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.chrome_reader_mode,
+                                        size: 14,
+                                      ),
+                                      label: const Text(
+                                        'Leia mais',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      onPressed: () =>
+                                          _showReadMoreDialog(context, item),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
-                      );
-                    },
-                  ),
-          ),
-        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
       ),
     );
   }
@@ -1670,8 +1644,9 @@ Olá! Gostaria de compartilhar uma breve reflexão:
                 children: [
                   TextField(
                     controller: titleCtrl,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Tema / Título da Apresentação',
+                      suffixIcon: EmojiFieldButton(controller: titleCtrl),
                     ),
                   ),
                   const SizedBox(height: 8),

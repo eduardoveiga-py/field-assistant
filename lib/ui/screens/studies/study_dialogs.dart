@@ -143,7 +143,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                     ],
 
                     const SizedBox(height: 14),
-                    DropdownButtonFormField<String>(
+                    SearchableDropdownFormField<String>(
                       initialValue: selectedReason,
                       isExpanded: true,
                       decoration: const InputDecoration(
@@ -480,6 +480,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
 
     DateTime nextStudyDateTime;
     int nextStudyDuration = existingUpcomingAppt?.durationMinutes ?? 60;
+    String? selectedParentBlockId = existingUpcomingAppt?.parentBlockId;
 
     if (existingUpcomingAppt != null) {
       nextStudyDateTime = existingUpcomingAppt.startTime;
@@ -718,7 +719,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                                 ),
                               ),
                               const SizedBox(height: 10),
-                              DropdownButtonFormField<String>(
+                              SearchableDropdownFormField<String>(
                                 initialValue: failureMotive,
                                 isExpanded: true,
                                 decoration: const InputDecoration(
@@ -818,7 +819,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                             ),
                           ),
                           const SizedBox(height: 14),
-                          DropdownButtonFormField<String>(
+                          SearchableDropdownFormField<String>(
                             initialValue:
                                 allUnits.any((u) => u.id == selectedUnitId)
                                 ? selectedUnitId
@@ -1173,6 +1174,9 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         existingAppointments: allAppts,
                         existingPersonAppointment: existingUpcomingAppt,
                         frequencyText: freqLabel,
+                        selectedParentBlockId: selectedParentBlockId,
+                        onParentBlockChanged: (id) =>
+                            setDialogState(() => selectedParentBlockId = id),
                       ),
                     ],
                   ),
@@ -1195,6 +1199,8 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                           startTime: nextStudyDateTime,
                           durationMinutes: nextStudyDuration,
                           existingAppointments: allAppts,
+                          excludeAppointmentId: existingUpcomingAppt?.id,
+                          targetParentBlockId: selectedParentBlockId,
                         );
                         final canProceed =
                             await GlobalAppointmentSchedulingSection.confirmConflictIfNeeded(
@@ -1294,6 +1300,10 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                           (a) =>
                               a.deletedAt == null &&
                               a.status != 'cancelado' &&
+                              !MinistrySchedulePolicy.isOfficialBanner(a) &&
+                              !MinistrySchedulePolicy.canHoldFittedActivities(
+                                a,
+                              ) &&
                               ((primaryPersonId != null &&
                                       a.personId == primaryPersonId) ||
                                   (a.studyId != null &&
@@ -1314,6 +1324,10 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                               ),
                               durationMinutes: nextStudyDuration,
                               status: 'confirmado',
+                              parentBlockId: Value(selectedParentBlockId),
+                              blockCategory: Value(
+                                MinistrySchedulePolicy.categoryStudySlot,
+                              ),
                             ),
                           );
                         } else {
@@ -1327,6 +1341,9 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                             ),
                             durationMinutes: nextStudyDuration,
                             status: 'confirmado',
+                            parentBlockId: selectedParentBlockId,
+                            blockCategory:
+                                MinistrySchedulePolicy.categoryStudySlot,
                           );
                         }
                       }
@@ -1443,7 +1460,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedStatus,
                         decoration: const InputDecoration(
                           labelText: 'Situação Inicial *',
@@ -1562,7 +1579,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedPublicationId,
                         isExpanded: true,
                         decoration: const InputDecoration(
@@ -1585,7 +1602,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedLanguage,
                         decoration: const InputDecoration(
                           labelText: 'Idioma do estudo',
@@ -1608,7 +1625,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedFrequency,
                         decoration: const InputDecoration(
                           labelText: 'Frequência do estudo',
@@ -1799,8 +1816,11 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                     children: [
                       TextField(
                         controller: titleController,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Título do estudo *',
+                          suffixIcon: EmojiFieldButton(
+                            controller: titleController,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -1814,7 +1834,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedStatus,
                         decoration: const InputDecoration(
                           labelText: 'Situação do Estudo',
@@ -1937,7 +1957,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedPublicationId,
                         isExpanded: true,
                         decoration: const InputDecoration(
@@ -1960,7 +1980,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedLanguage,
                         decoration: const InputDecoration(
                           labelText: 'Idioma do estudo',
@@ -1983,7 +2003,7 @@ extension _StudiesScreenDialogs on _StudiesScreenState {
                         },
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedFrequency,
                         decoration: const InputDecoration(
                           labelText: 'Frequência do estudo',

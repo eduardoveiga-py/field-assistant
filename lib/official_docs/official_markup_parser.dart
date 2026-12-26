@@ -1,4 +1,11 @@
-enum OfficialBlockKind { paragraph, heading, bulletItem, numberedItem, quote }
+enum OfficialBlockKind {
+  paragraph,
+  heading,
+  bulletItem,
+  numberedItem,
+  quote,
+  divider,
+}
 
 class OfficialTextRun {
   final String text;
@@ -44,11 +51,21 @@ class OfficialMarkupParser {
     caseSensitive: false,
     dotAll: true,
   );
+  static final RegExp _pTagOpenCloseRx = RegExp(
+    r'<p\b[^>]*>([\s\S]*?)</p>',
+    caseSensitive: false,
+  );
+  static final RegExp _anyHtmlTagExceptURx = RegExp(
+    r'</?(?!u\b)[a-zA-Z][^>]*>',
+    caseSensitive: false,
+  );
   static final RegExp _tokenRx = RegExp(
-    r'(\*\*[^*]+?\*\*|'
-    r'__[^_]+?__|'
+    r'(\*\*\*[^*\n]+?\*\*\*|'
+    r'___[^_\n]+?___|'
+    r'\*\*[^*\n]+?\*\*|'
+    r'__[^_\n]+?__|'
     r'<u(?:\s+[^>]*)?>[\s\S]*?</u>|'
-    r'~~[^~]+?~~|'
+    r'~~[^~\n]+?~~|'
     r'\*[^*\n]+?\*|'
     r'_[^_\n]+?_)',
     caseSensitive: false,
@@ -58,6 +75,13 @@ class OfficialMarkupParser {
     var out = input.replaceAllMapped(_appLinkRx, (m) => m.group(1) ?? '');
     out = out.replaceAllMapped(_webLinkRx, (m) => m.group(1) ?? '');
     out = out.replaceAllMapped(_inlineHtmlColorSpanRx, (m) => m.group(1) ?? '');
+    // Converte parágrafos HTML emitidos pelo editor WYSIWYG (<p style="...">...</p>) em linhas limpas
+    out = out.replaceAllMapped(
+      _pTagOpenCloseRx,
+      (m) => '${m.group(1) ?? ''}\n',
+    );
+    out = out.replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n');
+    out = out.replaceAll(_anyHtmlTagExceptURx, '');
     return out;
   }
 
@@ -76,7 +100,11 @@ class OfficialMarkupParser {
       }
 
       final trimmed = line.trimLeft();
-      if (trimmed.startsWith('### ')) {
+      if (RegExp(r'^(-{3,}|\*{3,}|_{3,})$').hasMatch(trimmed.trim())) {
+        blocks.add(
+          const OfficialDocBlock(kind: OfficialBlockKind.divider, runs: []),
+        );
+      } else if (trimmed.startsWith('### ')) {
         blocks.add(
           OfficialDocBlock(
             kind: OfficialBlockKind.heading,
@@ -176,7 +204,33 @@ class OfficialMarkupParser {
       }
 
       final token = match.group(0)!;
-      if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      if (token.startsWith('***') &&
+          token.endsWith('***') &&
+          token.length > 6) {
+        runs.addAll(
+          parseInlineRuns(
+            token.substring(3, token.length - 3),
+            bold: true,
+            italic: true,
+            underline: underline,
+            strikethrough: strikethrough,
+          ),
+        );
+      } else if (token.startsWith('___') &&
+          token.endsWith('___') &&
+          token.length > 6) {
+        runs.addAll(
+          parseInlineRuns(
+            token.substring(3, token.length - 3),
+            bold: bold,
+            italic: true,
+            underline: true,
+            strikethrough: strikethrough,
+          ),
+        );
+      } else if (token.startsWith('**') &&
+          token.endsWith('**') &&
+          token.length > 4) {
         runs.addAll(
           parseInlineRuns(
             token.substring(2, token.length - 2),

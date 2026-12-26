@@ -116,7 +116,7 @@ void main() {
       );
 
       final recovered = EmailContact.fromJson(contact.toJson());
-      expect(recovered.tags, equals(['Anciãos', 'Congregação']));
+      expect(recovered.tags, equals(['anciaos', 'congregacao']));
 
       // Retrocompatibilidade com JSON antigo sem campo tags e deduplicação
       final legacyRecovered = EmailContact.fromJson({
@@ -130,7 +130,7 @@ void main() {
         'name': 'Dup',
         'tags': [' Família ', '', 'Família', 'Trabalho'],
       });
-      expect(deduped.tags, equals(['Família', 'Trabalho']));
+      expect(deduped.tags, equals(['familia', 'trabalho']));
     });
 
     test('saveContact and updateContact persist, preserve, and extract tags', () async {
@@ -155,7 +155,7 @@ void main() {
 
       var saved = await EmailContactsManager.loadSavedContacts(db);
       final carlos = saved.firstWhere((c) => c.email == 'carlos@exemplo.com');
-      expect(carlos.tags, equals(['Anciãos', 'Congregação']));
+      expect(carlos.tags, equals(['anciaos', 'congregacao']));
 
       // updateContact alterando e-mail com tags null preserva as tags anteriores
       await EmailContactsManager.updateContact(
@@ -169,11 +169,11 @@ void main() {
       final carlosNovo = saved.firstWhere(
         (c) => c.email == 'carlos.novo@exemplo.com',
       );
-      expect(carlosNovo.tags, equals(['Anciãos', 'Congregação']));
+      expect(carlosNovo.tags, equals(['anciaos', 'congregacao']));
 
       // extractAllTags ordena alfabeticamente (case-insensitive) sem duplicatas
       final allTags = EmailContactsManager.extractAllTags(saved);
-      expect(allTags, equals(['Anciãos', 'Congregação', 'Família', 'vip']));
+      expect(allTags, equals(['anciaos', 'congregacao', 'familia', 'vip']));
 
       // getAllSuggestions também encontra por tag
       final byTag = await EmailContactsManager.getAllSuggestions(

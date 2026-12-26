@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/app_logger.dart';
 import '../database/app_database.dart';
+import '../sync/synced_kv_bridge.dart';
 import '../ui/providers.dart';
 
 enum AppSettingsStatus { initializing, ready, persisting, error }
@@ -21,9 +22,38 @@ class AppSettingsManager {
   Future<void> _writeQueue = Future.value();
   String? _lastError;
   final List<void Function(Map<String, String>)> _listeners = [];
+  StreamSubscription<String>? _remoteKvSub;
 
   AppSettingsManager(this.db) {
     init();
+    _remoteKvSub = SyncedKvBridge.onRemoteKeyApplied.listen((key) {
+      unawaited(_reloadKeyFromDb(key));
+    });
+  }
+
+  Future<void> _reloadKeyFromDb(String key) async {
+    try {
+      await init();
+      final row = await (db.select(
+        db.appKvStore,
+      )..where((t) => t.key.equals(key))).getSingleOrNull();
+      if (row == null) {
+        _memoryCache.remove(key);
+      } else {
+        _memoryCache[key] = row.value;
+      }
+      _notifyListeners();
+    } catch (e, st) {
+      AppLogger.debug(
+        'Falha ao recarregar chave sincronizada ($key) em AppSettingsManager: $e',
+        st,
+      );
+    }
+  }
+
+  void dispose() {
+    unawaited(_remoteKvSub?.cancel());
+    _remoteKvSub = null;
   }
 
   bool get isInitialized => _isInitComplete;
@@ -108,6 +138,7 @@ class AppSettingsManager {
                 updatedAt: Value(DateTime.now()),
               ),
             );
+        await SyncedKvBridge.publishKvChange(db, key: key, value: value);
         _lastError = null;
         _status = AppSettingsStatus.ready;
       } catch (e) {
@@ -136,6 +167,7 @@ class AppSettingsManager {
       try {
         await init();
         await (db.delete(db.appKvStore)..where((t) => t.key.equals(key))).go();
+        await SyncedKvBridge.publishKvDelete(db, key: key);
         _lastError = null;
         _status = AppSettingsStatus.ready;
       } catch (e) {
@@ -170,7 +202,9 @@ class AppSettingsManager {
 
 final appSettingsManagerProvider = Provider<AppSettingsManager>((ref) {
   final db = ref.watch(databaseProvider);
-  return AppSettingsManager(db);
+  final manager = AppSettingsManager(db);
+  ref.onDispose(manager.dispose);
+  return manager;
 });
 
 class AppSettingsNotifier extends Notifier<Map<String, String>> {

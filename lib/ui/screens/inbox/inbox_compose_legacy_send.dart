@@ -17,6 +17,9 @@ Future<void> _sendComposeEmail({
   required List<Map<String, dynamic>> attachments,
   required void Function(bool sending, String? error, bool needsCfg)
   onUpdateState,
+  String composeActionType = 'email_send',
+  String? replyToEntryId,
+  String? forwardFromEntryId,
 }) async {
   final to = toCtrl.text.trim();
   final subject = subjectCtrl.text.trim();
@@ -64,10 +67,10 @@ Future<void> _sendComposeEmail({
   onUpdateState(true, null, false);
 
   try {
-    if (kIsWeb && (selectedAccount == null || !selectedAccount.isOAuth)) {
+    if (kIsWeb && selectedAccount == null) {
       onUpdateState(
         false,
-        'Envio direto via socket SMTP/Exchange não é suportado no navegador Web. Utilize o aplicativo Desktop ou Mobile.',
+        'Selecione uma conta de e-mail para enviar (no navegador Web, contas Exchange/SMTP usam o relay E2EE).',
         false,
       );
       return;
@@ -96,6 +99,9 @@ Future<void> _sendComposeEmail({
         localHtmlBody: localHtmlBody,
         attachments: attachments,
         tags: tags,
+        composeActionType: composeActionType,
+        replyToEntryId: replyToEntryId,
+        forwardFromEntryId: forwardFromEntryId,
         onErrorState: (msg, needsCfg) => onUpdateState(false, msg, needsCfg),
       );
       return;
@@ -221,6 +227,11 @@ Future<void> _sendComposeEmail({
               updatedAt: now,
             ),
           );
+      final persisted = await (db.select(
+        db.inboxEntries,
+      )..where((t) => t.id.equals(entryId))).getSingle();
+      await _enqueueComposeInboxSync(db, persisted);
+      _triggerComposeE2eeSync(ref);
 
       for (final rcpt in [
         ...JwSmtpClient.parseRecipients(to),

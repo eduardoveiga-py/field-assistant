@@ -39,8 +39,9 @@ void main() {
       expect(spec.signatureFontId, 'sacramento');
       expect(spec.bodyFontSizePt, 10.0);
 
-      expect(OfficialDocFonts.textFonts.length, 5);
+      expect(OfficialDocFonts.textFonts.length, 6);
       expect(OfficialDocFonts.signatureFonts.length, 5);
+      expect(OfficialDocFonts.normalizeFontId('Noto Sans'), 'noto_sans');
       expect(OfficialDocFonts.normalizeFontId('Pristina'), 'sacramento');
       expect(OfficialDocFonts.normalizeFontId('Lora'), 'pt_serif');
       expect(OfficialDocFonts.normalizeFontId('Carlito'), 'lato');

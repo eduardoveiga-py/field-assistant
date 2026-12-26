@@ -5,6 +5,7 @@ import '../../bible/nwt_bible_books.dart';
 import '../../core/app_theme.dart';
 import '../../database/app_database.dart';
 import '../../publications/imported_publications_service.dart';
+import 'searchable_select.dart';
 
 /// Abre o leitor offline de uma publicação EPUB importada na Biblioteca.
 Future<void> showPublicationReaderDialog(
@@ -216,7 +217,7 @@ class _PublicationReaderDialogState extends State<PublicationReaderDialog> {
             if (_summary != null && _summary!.chapters.length > 1)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-                child: DropdownButtonFormField<int>(
+                child: SearchableDropdownFormField<int>(
                   initialValue: _chapterIndex,
                   isExpanded: true,
                   decoration: const InputDecoration(

@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
+import '../../database/app_database.dart';
 import '../providers.dart';
 import '../widgets/pioneer_pace_card.dart';
 import '../../activities/auto_corrective_timer_logic.dart';
@@ -13,6 +15,7 @@ import '../widgets/managed_text_controllers.dart';
 import '../widgets/markdown_preview_text.dart';
 import '../widgets/rich_formatted_editing_controller.dart';
 import '../widgets/rich_markdown_toolbar.dart';
+import '../widgets/searchable_select.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 
 class ActivitiesScreen extends ConsumerStatefulWidget {
@@ -253,7 +256,7 @@ class _ActivitiesScreenState extends ConsumerState<ActivitiesScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
+                    SearchableDropdownFormField<String>(
                       initialValue: selectedModality,
                       decoration: const InputDecoration(
                         labelText: 'Modalidade',
@@ -508,13 +511,11 @@ class _ActivitiesScreenState extends ConsumerState<ActivitiesScreen> {
                                     constraints: BoxConstraints(
                                       maxWidth: dropdownMaxWidth,
                                     ),
-                                    child: DropdownButton<String>(
+                                    child: SearchableDropdownButton<String>(
                                       isExpanded: true,
                                       value: _timerModality,
                                       underline: const SizedBox.shrink(),
-                                      dropdownColor: isDark
-                                          ? const Color(0xFF1E293B)
-                                          : Colors.white,
+                                      menuTitle: 'Modalidade do cronômetro',
                                       isDense: true,
                                       items: const [
                                         DropdownMenuItem(
@@ -940,25 +941,41 @@ class _ActivitiesScreenState extends ConsumerState<ActivitiesScreen> {
                               ],
                             ],
                           ),
-                          trailing: IconButton(
-                            icon: const Icon(
-                              Icons.delete_outline,
-                              size: 20,
-                              color: Colors.grey,
-                            ),
-                            onPressed: () async {
-                              final repo = ref.read(repositoryProvider);
-                              await repo.deleteActivityRecord(act.id);
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Atividade removida com sucesso.',
-                                    ),
-                                  ),
-                                );
-                              }
-                            },
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.edit_outlined,
+                                  size: 20,
+                                  color: AppTheme.primaryBlue,
+                                ),
+                                tooltip: 'Editar Atividade',
+                                onPressed: () =>
+                                    _showEditActivityDialog(context, act),
+                              ),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  size: 20,
+                                  color: Colors.grey,
+                                ),
+                                tooltip: 'Excluir Atividade',
+                                onPressed: () async {
+                                  final repo = ref.read(repositoryProvider);
+                                  await repo.deleteActivityRecord(act.id);
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Atividade removida com sucesso.',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                },
+                              ),
+                            ],
                           ),
                         ),
                       );
@@ -971,6 +988,186 @@ class _ActivitiesScreenState extends ConsumerState<ActivitiesScreen> {
         },
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (err, _) => Center(child: Text('Erro: $err')),
+      ),
+    );
+  }
+
+  Future<void> _showEditActivityDialog(
+    BuildContext context,
+    ActivityRecordEntry act,
+  ) async {
+    var selectedDate = act.date;
+    var selectedModality = act.modality;
+    final totalMinutes = (act.durationSeconds / 60).round().clamp(1, 1440);
+    var hours = totalMinutes ~/ 60;
+    var minutes = totalMinutes % 60;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => ManagedTextControllers(
+        initialTexts: [act.notes ?? ''],
+        customFactories: [(t) => RichFormattedEditingController.fromMarkup(t)],
+        builder: (ctx, ctrls) {
+          final notesCtrl = ctrls[0];
+          return StatefulBuilder(
+            builder: (ctx, setDlgState) => AlertDialog(
+              title: const Text('Editar Atividade Ministerial'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SearchableDropdownFormField<String>(
+                      isExpanded: true,
+                      initialValue: selectedModality,
+                      decoration: const InputDecoration(
+                        labelText: 'Modalidade',
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'campo',
+                          child: Text('De Casa em Casa'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'revisita',
+                          child: Text('Revisita'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'estudo',
+                          child: Text('Estudo Bíblico'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'testemunho_informal',
+                          child: Text('Testemunho Informal'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'testemunho_publico',
+                          child: Text('Testemunho Público / Carrinho'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'cartas_telefone',
+                          child: Text('Cartas / Telefone'),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) {
+                          setDlgState(() => selectedModality = v);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.date_range, size: 16),
+                      label: Text(
+                        'Data: ${AppDateUtils.formatDate(selectedDate)}',
+                      ),
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: selectedDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime.now().add(
+                            const Duration(days: 30),
+                          ),
+                        );
+                        if (picked != null) {
+                          setDlgState(() => selectedDate = picked);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<int>(
+                            initialValue: hours.clamp(0, 16),
+                            decoration: const InputDecoration(
+                              labelText: 'Horas',
+                            ),
+                            items: List.generate(
+                              17,
+                              (i) => DropdownMenuItem(
+                                value: i,
+                                child: Text('${i}h'),
+                              ),
+                            ),
+                            onChanged: (v) {
+                              if (v != null) setDlgState(() => hours = v);
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: DropdownButtonFormField<int>(
+                            initialValue: (minutes - (minutes % 5)).clamp(
+                              0,
+                              55,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Minutos',
+                            ),
+                            items: List.generate(
+                              12,
+                              (i) => DropdownMenuItem(
+                                value: i * 5,
+                                child: Text('${i * 5}m'),
+                              ),
+                            ),
+                            onChanged: (v) {
+                              if (v != null) setDlgState(() => minutes = v);
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: notesCtrl,
+                      decoration: const InputDecoration(labelText: 'Notas'),
+                      maxLines: 3,
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancelar'),
+                ),
+                ElevatedButton(
+                  onPressed: () async {
+                    final secs = ((hours * 60) + minutes) * 60;
+                    if (secs <= 0) return;
+                    final rawNotes = notesCtrl is RichFormattedEditingController
+                        ? notesCtrl.toMarkup()
+                        : notesCtrl.text;
+                    await ref
+                        .read(repositoryProvider)
+                        .updateActivityRecord(
+                          act.copyWith(
+                            date: selectedDate,
+                            modality: selectedModality,
+                            durationSeconds: secs,
+                            notes: Value(
+                              rawNotes.trim().isEmpty ? null : rawNotes.trim(),
+                            ),
+                          ),
+                        );
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Atividade atualizada com sucesso.'),
+                        ),
+                      );
+                    }
+                  },
+                  child: const Text('Salvar Alterações'),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

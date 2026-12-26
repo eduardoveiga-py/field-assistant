@@ -4,9 +4,11 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
+import '../../../sync/crypto/e2ee_service.dart';
 import '../../../sync/supabase_sync_service.dart';
 import '../../../sync/sync_engine.dart';
 import '../../../sync/sync_privacy_policy.dart';
+import '../../providers.dart';
 
 /// Estado amigável resumido para o card "Estado da Sincronização" em Configurações.
 class SyncStatusPresentation {
@@ -94,9 +96,21 @@ class SyncStatusSummaryHeader extends ConsumerWidget {
     }
 
     final e2ee = ref.read(e2eeServiceProvider);
-    final isKeyInstalled = await e2ee.isKeyInstalled(userId);
-    if (!isKeyInstalled) {
-      final isPinLocked = await e2ee.isWebPinLocked(userId);
+    final keyStatus = await e2ee.probeKeyStatus(userId);
+    if (keyStatus == E2eeKeyStatus.transientError) {
+      return const SyncStatusPresentation(
+        icon: Icons.hourglass_bottom_rounded,
+        iconColor: AppTheme.primaryBlue,
+        subtitle:
+            'Aguardando resposta do armazenamento seguro ao retomar o app.',
+        chipLabel: 'Retomando • E2EE',
+        chipColor: Color(0xFFDBEAFE),
+      );
+    }
+    if (keyStatus != E2eeKeyStatus.installed) {
+      final isPinLocked =
+          keyStatus == E2eeKeyStatus.webPinLocked ||
+          await e2ee.isWebPinLocked(userId);
       return SyncStatusPresentation(
         icon: isPinLocked ? Icons.lock_clock_outlined : Icons.vpn_key_outlined,
         iconColor: Colors.orange.shade700,
@@ -140,6 +154,7 @@ class SyncStatusSummaryHeader extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(e2eeStatusEpochProvider);
     final liveStatus =
         ref.watch(syncStatusStreamProvider).value ??
         ref.read(supabaseSyncServiceProvider).currentStatus;

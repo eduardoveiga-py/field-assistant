@@ -5,11 +5,13 @@ import 'package:drift/drift.dart' show Value;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
 
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
 import '../../appointments/availability_engine.dart';
+import '../../appointments/ministry_schedule_policy.dart';
 import '../../appointments/brazil_holidays.dart';
 import '../../appointments/calendar_sync_coordinator.dart';
 import '../../appointments/calendar_provider.dart';
@@ -25,10 +27,13 @@ import 'person_detail_screen.dart';
 import 'project_detail_screen.dart';
 import 'tasks_screen.dart';
 import '../widgets/schedule_conflict_resolution_banner.dart';
+import '../widgets/collapsible_filter_header.dart';
 import '../../appointments/plan_b_recommender.dart';
 import '../widgets/screen_hero_accent_band.dart';
+import '../widgets/emoji_picker_sheet.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/plan_b_dialog.dart';
+import '../widgets/searchable_select.dart';
 import '../widgets/appointments/appointment_detail_pane.dart';
 import '../widgets/appointments/appointments_controls_bar.dart';
 import '../widgets/appointments/appointments_hours_summary_banner.dart';
@@ -74,29 +79,13 @@ class _AppointmentsScreenState extends ConsumerState<AppointmentsScreen> {
     super.dispose();
   }
 
-  static bool isMinistryAppointment(AppointmentEntry appt) {
-    if (appt.id.startsWith('task:') || appt.id.startsWith('project:')) {
-      return false;
-    }
-    final titleLower = appt.title.toLowerCase();
-    final notesLower = (appt.locationNotes ?? '').toLowerCase();
-    if (titleLower.contains('ausência') ||
-        titleLower.contains('ausencia') ||
-        titleLower.contains('folga') ||
-        titleLower.contains('viagem') ||
-        titleLower.contains('pessoal') ||
-        titleLower.contains('[ausência]') ||
-        titleLower.contains('[folga]') ||
-        titleLower.contains('[viagem]') ||
-        titleLower.contains('[pessoal]') ||
-        titleLower.contains('[outro]') ||
-        notesLower.contains('tipo:nao_ministerio')) {
-      return false;
-    }
-    return true;
-  }
+  static bool isMinistryAppointment(AppointmentEntry appt) =>
+      MinistrySchedulePolicy.countsTowardScheduledHours(appt);
 
   static Color _getAppointmentActivityColor(AppointmentEntry appt) {
+    if (MinistrySchedulePolicy.isOfficialBanner(appt)) {
+      return const Color(0xFF7C3AED); // Deep Purple para Eventos Teocráticos
+    }
     if (appt.id.startsWith('task:')) {
       return const Color(0xFF0284C7); // Sky Blue para tarefas
     }
@@ -230,18 +219,22 @@ class _AppointmentsScreenState extends ConsumerState<AppointmentsScreen> {
       (acc, a) => acc + (a.durationSeconds / 3600.0),
     );
 
-    final monthAppts = allAppts
-        .where(
-          (a) =>
-              a.deletedAt == null &&
-              a.status != 'cancelado' &&
-              a.startTime.year == _selectedDate.year &&
-              a.startTime.month == _selectedDate.month,
-        )
-        .toList();
-    final scheduledHours = monthAppts
-        .where(isMinistryAppointment)
-        .fold(0.0, (acc, a) => acc + (a.durationMinutes / 60.0));
+    final monthStart = DateTime(_selectedDate.year, _selectedDate.month, 1);
+    final monthEnd = DateTime(
+      _selectedDate.year,
+      _selectedDate.month + 1,
+      0,
+      23,
+      59,
+      59,
+    );
+    final scheduledHours =
+        MinistrySchedulePolicy.summarizeScheduledHours(
+          allAppts,
+          periodStart: monthStart,
+          periodEnd: monthEnd,
+        ).totalMinutes /
+        60.0;
 
     return Scaffold(
       appBar: AppBar(
@@ -346,128 +339,120 @@ class _AppointmentsScreenState extends ConsumerState<AppointmentsScreen> {
           },
         ),
       ),
-      body: Column(
-        children: [
-          ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.45,
-            ),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
-                    child: ScheduleConflictResolutionBanner(),
-                  ),
-                  // Barra de controles de visualização (Mês, Semana, Dia, Lista)
-                  AppointmentsControlsBar(
-                    viewMode: _viewMode,
-                    selectedDate: _selectedDate,
-                    isDark: isDark,
-                    onViewModeChanged: (val) {
-                      setState(() => _viewMode = val);
-                      if (_viewMode == 'Dia') {
-                        WidgetsBinding.instance.addPostFrameCallback(
-                          (_) => _scrollToCurrentTime(),
-                        );
-                      }
-                    },
-                    onPreviousDate: () {
-                      setState(() {
-                        if (_viewMode == 'Mês') {
-                          _selectedDate = DateTime(
-                            _selectedDate.year,
-                            _selectedDate.month - 1,
-                            _selectedDate.day.clamp(1, 28),
-                          );
-                        } else if (_viewMode == 'Semana') {
-                          _selectedDate = _selectedDate.subtract(
-                            const Duration(days: 7),
-                          );
-                        } else {
-                          _selectedDate = _selectedDate.subtract(
-                            const Duration(days: 1),
-                          );
-                        }
-                      });
-                    },
-                    onNextDate: () {
-                      setState(() {
-                        if (_viewMode == 'Mês') {
-                          _selectedDate = DateTime(
-                            _selectedDate.year,
-                            _selectedDate.month + 1,
-                            _selectedDate.day.clamp(1, 28),
-                          );
-                        } else if (_viewMode == 'Semana') {
-                          _selectedDate = _selectedDate.add(
-                            const Duration(days: 7),
-                          );
-                        } else {
-                          _selectedDate = _selectedDate.add(
-                            const Duration(days: 1),
-                          );
-                        }
-                      });
-                    },
-                    onTodayPressed: () {
-                      setState(() => _selectedDate = DateTime.now());
-                      _scrollToCurrentTime();
-                    },
-                  ),
-                  const Divider(height: 1),
-
-                  // Comparativo Horas Programadas vs Horas Efetivas Realizadas
-                  AppointmentsHoursSummaryBanner(
-                    scheduledHours: scheduledHours,
-                    actualHours: actualHours,
-                    isDark: isDark,
-                    onCopySchedule: () =>
-                        _showMonthlyScheduleCopyWizard(context, allAppts),
-                    onScheduleFieldMinistry: () =>
-                        _showFieldMinistryScheduleModal(context),
-                  ),
-                  const Divider(height: 1),
-                ],
-              ),
-            ),
+      body: CollapsibleFilterHeader(
+        header: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.45,
           ),
-
-          // Área de visualização do calendário
-          Expanded(
-            child: appointmentsAsync.when(
-              data: (_) {
-                final activeAppts = calendarAppts;
-                return LayoutBuilder(
-                  builder: (context, constraints) {
-                    final isWide = constraints.maxWidth >= 900;
-                    if (isWide &&
-                        (_viewMode == 'Mês' || _viewMode == 'Semana')) {
-                      return _buildSplitCalendarView(activeAppts, isDark);
-                    }
-
-                    if (isWide && _viewMode == 'Lista') {
-                      return _buildSplitListView(activeAppts, isDark);
-                    }
-
-                    if (_viewMode == 'Mês') {
-                      return _buildMonthCalendarView(activeAppts);
-                    } else if (_viewMode == 'Semana') {
-                      return _buildWeekCalendarView(activeAppts);
-                    } else if (_viewMode == 'Dia') {
-                      return _buildDayHourlyGridView(activeAppts);
-                    } else {
-                      return _buildListView(activeAppts);
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: ScheduleConflictResolutionBanner(),
+                ),
+                // Barra de controles de visualização (Mês, Semana, Dia, Lista)
+                AppointmentsControlsBar(
+                  viewMode: _viewMode,
+                  selectedDate: _selectedDate,
+                  isDark: isDark,
+                  onViewModeChanged: (val) {
+                    setState(() => _viewMode = val);
+                    if (_viewMode == 'Dia') {
+                      WidgetsBinding.instance.addPostFrameCallback(
+                        (_) => _scrollToCurrentTime(),
+                      );
                     }
                   },
-                );
-              },
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (err, _) => Center(child: Text('Erro: $err')),
+                  onPreviousDate: () {
+                    setState(() {
+                      if (_viewMode == 'Mês') {
+                        _selectedDate = DateTime(
+                          _selectedDate.year,
+                          _selectedDate.month - 1,
+                          _selectedDate.day.clamp(1, 28),
+                        );
+                      } else if (_viewMode == 'Semana') {
+                        _selectedDate = _selectedDate.subtract(
+                          const Duration(days: 7),
+                        );
+                      } else {
+                        _selectedDate = _selectedDate.subtract(
+                          const Duration(days: 1),
+                        );
+                      }
+                    });
+                  },
+                  onNextDate: () {
+                    setState(() {
+                      if (_viewMode == 'Mês') {
+                        _selectedDate = DateTime(
+                          _selectedDate.year,
+                          _selectedDate.month + 1,
+                          _selectedDate.day.clamp(1, 28),
+                        );
+                      } else if (_viewMode == 'Semana') {
+                        _selectedDate = _selectedDate.add(
+                          const Duration(days: 7),
+                        );
+                      } else {
+                        _selectedDate = _selectedDate.add(
+                          const Duration(days: 1),
+                        );
+                      }
+                    });
+                  },
+                  onTodayPressed: () {
+                    setState(() => _selectedDate = DateTime.now());
+                    _scrollToCurrentTime();
+                  },
+                ),
+                const Divider(height: 1),
+
+                // Comparativo Horas Programadas vs Horas Efetivas Realizadas
+                AppointmentsHoursSummaryBanner(
+                  scheduledHours: scheduledHours,
+                  actualHours: actualHours,
+                  isDark: isDark,
+                  onCopySchedule: () =>
+                      _showMonthlyScheduleCopyWizard(context, allAppts),
+                  onScheduleFieldMinistry: () =>
+                      _showFieldMinistryScheduleModal(context),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
+        child: appointmentsAsync.when(
+          data: (_) {
+            final activeAppts = calendarAppts;
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                final isWide = constraints.maxWidth >= 900;
+                if (isWide && (_viewMode == 'Mês' || _viewMode == 'Semana')) {
+                  return _buildSplitCalendarView(activeAppts, isDark);
+                }
+
+                if (isWide && _viewMode == 'Lista') {
+                  return _buildSplitListView(activeAppts, isDark);
+                }
+
+                if (_viewMode == 'Mês') {
+                  return _buildMonthCalendarView(activeAppts);
+                } else if (_viewMode == 'Semana') {
+                  return _buildWeekCalendarView(activeAppts);
+                } else if (_viewMode == 'Dia') {
+                  return _buildDayHourlyGridView(activeAppts);
+                } else {
+                  return _buildListView(activeAppts);
+                }
+              },
+            );
+          },
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (err, _) => Center(child: Text('Erro: $err')),
+        ),
       ),
     );
   }

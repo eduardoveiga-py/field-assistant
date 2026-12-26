@@ -127,7 +127,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                     ),
 
                     const SizedBox(height: 14),
-                    DropdownButtonFormField<String>(
+                    SearchableDropdownFormField<String>(
                       initialValue: selectedReason,
                       isExpanded: true,
                       decoration: const InputDecoration(
@@ -443,7 +443,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                                   keyboardType: TextInputType.phone,
                                 ),
                                 const SizedBox(height: 12),
-                                DropdownButtonFormField<String>(
+                                SearchableDropdownFormField<String>(
                                   initialValue: currentStatus,
                                   decoration: const InputDecoration(
                                     labelText: 'Situação / Classificação',
@@ -1019,6 +1019,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
     int returnDuration =
         existingUpcomingAppt?.durationMinutes ??
         ((selectedType == 'estudo' || recordStudy) ? 60 : 30);
+    String? selectedParentBlockId = existingUpcomingAppt?.parentBlockId;
 
     if (existingUpcomingAppt != null) {
       returnDateTime = existingUpcomingAppt.startTime;
@@ -1200,7 +1201,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                           ),
                         ),
                       ],
-                      DropdownButtonFormField<String>(
+                      SearchableDropdownFormField<String>(
                         initialValue: selectedType,
                         decoration: const InputDecoration(
                           labelText: 'Tipo de Contato',
@@ -1321,7 +1322,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                                 ],
                               ),
                               const SizedBox(height: 10),
-                              DropdownButtonFormField<String>(
+                              SearchableDropdownFormField<String>(
                                 initialValue: selectedPublicationId,
                                 isExpanded: true,
                                 decoration: const InputDecoration(
@@ -1529,6 +1530,9 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                         existingAppointments: allAppts,
                         existingPersonAppointment: existingUpcomingAppt,
                         frequencyText: freqLabel,
+                        selectedParentBlockId: selectedParentBlockId,
+                        onParentBlockChanged: (id) =>
+                            setSheetState(() => selectedParentBlockId = id),
                       ),
                       const SizedBox(height: 16),
 
@@ -1550,6 +1554,9 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                                     startTime: returnDateTime,
                                     durationMinutes: returnDuration,
                                     existingAppointments: allAppts,
+                                    excludeAppointmentId:
+                                        existingUpcomingAppt?.id,
+                                    targetParentBlockId: selectedParentBlockId,
                                   );
                               final proceed =
                                   await GlobalAppointmentSchedulingSection.confirmConflictIfNeeded(
@@ -1574,18 +1581,21 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                               final existingAppts =
                                   ref.read(appointmentsStreamProvider).value ??
                                   [];
-                              final existingOnDate = existingAppts
-                                  .firstWhereOrNull(
-                                    (a) =>
-                                        a.deletedAt == null &&
-                                        a.status != 'cancelado' &&
-                                        a.personId == person.id &&
-                                        a.startTime.year ==
-                                            returnDateTime.year &&
-                                        a.startTime.month ==
-                                            returnDateTime.month &&
-                                        a.startTime.day == returnDateTime.day,
-                                  );
+                              final existingOnDate = existingAppts.firstWhereOrNull(
+                                (a) =>
+                                    a.deletedAt == null &&
+                                    a.status != 'cancelado' &&
+                                    !MinistrySchedulePolicy.isOfficialBanner(
+                                      a,
+                                    ) &&
+                                    !MinistrySchedulePolicy.canHoldFittedActivities(
+                                      a,
+                                    ) &&
+                                    a.personId == person.id &&
+                                    a.startTime.year == returnDateTime.year &&
+                                    a.startTime.month == returnDateTime.month &&
+                                    a.startTime.day == returnDateTime.day,
+                              );
 
                               if (existingOnDate != null) {
                                 await repo.updateAppointment(
@@ -1599,6 +1609,14 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                                     ),
                                     durationMinutes: returnDuration,
                                     status: 'confirmado',
+                                    parentBlockId: Value(selectedParentBlockId),
+                                    blockCategory: Value(
+                                      isStudyConsidered
+                                          ? MinistrySchedulePolicy
+                                                .categoryStudySlot
+                                          : MinistrySchedulePolicy
+                                                .categoryRevisitaSlot,
+                                    ),
                                   ),
                                 );
                                 appointmentId = existingOnDate.id;
@@ -1616,6 +1634,11 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                                   locationNotes: person.address != null
                                       ? 'Local: ${person.address}'
                                       : null,
+                                  parentBlockId: selectedParentBlockId,
+                                  blockCategory: isStudyConsidered
+                                      ? MinistrySchedulePolicy.categoryStudySlot
+                                      : MinistrySchedulePolicy
+                                            .categoryRevisitaSlot,
                                 );
                                 appointmentId = appt.id;
                               }
@@ -1759,6 +1782,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
     );
 
     int durationMinutes = 30;
+    String? selectedScheduleBlockId;
 
     showDialog(
       context: context,
@@ -1781,6 +1805,9 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                 onDurationChanged: (dur) =>
                     setDialogState(() => durationMinutes = dur),
                 existingAppointments: allAppts,
+                selectedParentBlockId: selectedScheduleBlockId,
+                onParentBlockChanged: (id) =>
+                    setDialogState(() => selectedScheduleBlockId = id),
               ),
             ),
             actions: [
@@ -1798,6 +1825,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                     startTime: selectedDateTime,
                     durationMinutes: durationMinutes,
                     existingAppointments: allAppts,
+                    targetParentBlockId: selectedScheduleBlockId,
                   );
                   final proceed =
                       await GlobalAppointmentSchedulingSection.confirmConflictIfNeeded(
@@ -1819,6 +1847,8 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                     locationNotes: person.address != null
                         ? 'Local: ${person.address}'
                         : null,
+                    parentBlockId: selectedScheduleBlockId,
+                    blockCategory: MinistrySchedulePolicy.categoryRevisitaSlot,
                   );
 
                   if (ctx.mounted) Navigator.pop(ctx);
@@ -1945,7 +1975,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                       ),
                       const SizedBox(height: 14),
                       if (!isCustom) ...[
-                        DropdownButtonFormField<String>(
+                        SearchableDropdownFormField<String>(
                           initialValue: selectedDay,
                           decoration: const InputDecoration(
                             labelText: 'Dia da Semana',
@@ -2114,6 +2144,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
 
     showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => ManagedTextControllers(
         initialTexts: [noteToEdit?['text'] ?? ''],
         customFactories: [
@@ -2121,6 +2152,7 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
         ],
         builder: (ctx, ctrls) {
           final textController = ctrls[0];
+          var isSaving = false;
 
           return AlertDialog(
             title: Row(
@@ -2197,41 +2229,66 @@ extension _PersonDetailVisitAndProfileDialogs on _PersonDetailScreenState {
                   foregroundColor: Colors.white,
                 ),
                 onPressed: () async {
+                  if (isSaving) return;
                   final text = RichFormattedEditingController.readMarkup(
                     textController,
                   ).trim();
-                  if (text.isEmpty) return;
-
-                  final currentNotes = _parseNotes(person.generalNotes);
-                  if (isEditing) {
-                    final idx = currentNotes.indexWhere(
-                      (n) => n['id'] == noteToEdit['id'],
-                    );
-                    if (idx != -1) {
-                      currentNotes[idx] = {
-                        ...currentNotes[idx],
-                        'text': text,
-                        'updatedAt': DateTime.now().toIso8601String(),
-                      };
-                    }
-                  } else {
-                    currentNotes.insert(0, {
-                      'id': const Uuid().v4(),
-                      'text': text,
-                      'createdAt': DateTime.now().toIso8601String(),
-                    });
-                  }
-
-                  await _saveNotes(repo, person, currentNotes);
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          isEditing ? 'Anotação atualizada!' : 'Necessidade/observação registrada com data e hora!',
-                        ),
+                  if (text.isEmpty) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      const SnackBar(
+                        content: Text('Digite uma observação antes de salvar.'),
                       ),
                     );
+                    return;
+                  }
+
+                  isSaving = true;
+                  try {
+                    final currentNotes = _parseNotes(person.generalNotes);
+                    if (isEditing) {
+                      final idx = currentNotes.indexWhere(
+                        (n) => n['id'] == noteToEdit['id'],
+                      );
+                      if (idx != -1) {
+                        currentNotes[idx] = {
+                          ...currentNotes[idx],
+                          'text': text,
+                          'updatedAt': DateTime.now().toIso8601String(),
+                        };
+                      }
+                    } else {
+                      currentNotes.insert(0, {
+                        'id': const Uuid().v4(),
+                        'text': text,
+                        'createdAt': DateTime.now().toIso8601String(),
+                      });
+                    }
+
+                    await _saveNotes(repo, person, currentNotes);
+                    if (ctx.mounted) {
+                      Navigator.pop(ctx);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Observação salva com sucesso.'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    }
+                  } catch (e, st) {
+                    AppLogger.error(
+                      'Erro ao salvar observação da pessoa (${person.id}): $e',
+                      st,
+                    );
+                    if (ctx.mounted) {
+                      ScaffoldMessenger.of(ctx).showSnackBar(
+                        SnackBar(
+                          content: Text('Erro ao salvar observação: $e'),
+                          backgroundColor: Colors.redAccent,
+                        ),
+                      );
+                    }
+                  } finally {
+                    isSaving = false;
                   }
                 },
                 child: const Text('Salvar'),

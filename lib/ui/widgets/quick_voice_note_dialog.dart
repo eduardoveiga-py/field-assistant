@@ -10,6 +10,7 @@ import '../../voice_notes/audio_recording_service.dart';
 import '../../voice_notes/voice_dictation_service.dart';
 import '../../voice_notes/voice_note_parser.dart';
 import '../../voice_notes/voice_notes_manager.dart';
+import 'searchable_select.dart';
 
 /// Diálogo/Modal para Registro Rápido por Áudio / Ditado (15 a 30s) Offline-First.
 class QuickVoiceNoteDialog extends ConsumerStatefulWidget {
@@ -571,7 +572,7 @@ class _QuickVoiceNoteDialogState extends ConsumerState<QuickVoiceNoteDialog> {
             builder: (context, constraints) {
               final isNarrow = constraints.maxWidth < 360;
 
-              final contactDropdown = DropdownButtonFormField<String>(
+              final contactDropdown = SearchableDropdownFormField<String>(
                 isExpanded: true,
                 initialValue: _selectedContactType,
                 decoration: InputDecoration(
@@ -629,7 +630,7 @@ class _QuickVoiceNoteDialogState extends ConsumerState<QuickVoiceNoteDialog> {
                 },
               );
 
-              final resultDropdown = DropdownButtonFormField<String>(
+              final resultDropdown = SearchableDropdownFormField<String>(
                 isExpanded: true,
                 initialValue: _selectedResult,
                 decoration: InputDecoration(

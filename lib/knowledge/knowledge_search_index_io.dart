@@ -52,8 +52,7 @@ Future<void> _populateAllRows(AppDatabase db) async {
     db.knowledgeNotes,
   )..where((t) => t.deletedAt.isNull())).get();
   for (final n in notes) {
-    if (n.category == 'official_profile_bundle' ||
-        n.category == 'official_template') {
+    if (KnowledgeSearchCommon.isInternalSystemCategory(n.category)) {
       continue;
     }
     await _insertFtsRow(
@@ -163,8 +162,7 @@ Future<void> syncEntityInIndex(
         )..where((t) => t.id.equals(entityId))).getSingleOrNull();
         if (n != null &&
             n.deletedAt == null &&
-            n.category != 'official_profile_bundle' &&
-            n.category != 'official_template') {
+            !KnowledgeSearchCommon.isInternalSystemCategory(n.category)) {
           await _insertFtsRow(
             db,
             entityType: 'note',

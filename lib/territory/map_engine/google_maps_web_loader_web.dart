@@ -86,3 +86,21 @@ Future<bool> ensureGoogleMapsWebLoaded(
 
   return completer.future;
 }
+
+/// Desativa/reativa `pointer-events` sobre containers nativos do Google Maps Web
+/// (`HtmlElementView` / `.gm-style`) enquanto modais Flutter estiverem abertos.
+void setGoogleMapsWebPointerEventsEnabled(bool enabled) {
+  try {
+    final pointerValue = enabled ? 'auto' : 'none';
+    final selectors = ['flt-platform-view', '.gm-style'];
+    for (final selector in selectors) {
+      final nodes = web.document.querySelectorAll(selector);
+      for (int i = 0; i < nodes.length; i++) {
+        final node = nodes.item(i);
+        if (node != null && node.isA<web.HTMLElement>()) {
+          (node as web.HTMLElement).style.pointerEvents = pointerValue;
+        }
+      }
+    }
+  } catch (_) {}
+}

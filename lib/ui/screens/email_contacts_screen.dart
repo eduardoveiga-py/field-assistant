@@ -3,10 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
+import '../../core/tag_normalization_service.dart';
+import '../../core/tag_normalizer.dart';
 import '../../inbox/email_contacts_manager.dart';
 import '../../inbox/email_html_sanitizer.dart';
 import '../providers.dart';
 import '../widgets/adaptive_app_bar_title.dart';
+import '../widgets/collapsible_filter_header.dart';
+import '../widgets/readable_content_frame.dart';
 
 /// Tela CRUD completa de Contatos de E-mail para o Field Assistant.
 /// Suporta pesquisa em tempo real, adição, edição, exclusão e seleção rápida para composição.
@@ -24,6 +28,7 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   List<EmailContact> _allContacts = [];
   List<EmailContact> _filteredContacts = [];
+  List<String> _appRegisteredTags = const [];
   bool _isLoading = true;
   String? _selectedTag;
 
@@ -56,6 +61,10 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
     try {
       final db = ref.read(repositoryProvider).db;
       final contacts = await EmailContactsManager.getAllSuggestions(db);
+      final globalTags = await TagNormalizationService.collectAllRegisteredTags(
+        db,
+        extraSuggestions: EmailContactsManager.extractAllTags(contacts),
+      );
       if (!mounted) return;
       if (_selectedTag != null &&
           !EmailContactsManager.extractAllTags(contacts)
@@ -64,6 +73,7 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
       }
       setState(() {
         _allContacts = contacts;
+        _appRegisteredTags = globalTags;
         _isLoading = false;
       });
       _applyFilter();
@@ -105,7 +115,10 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
         existing: existing,
         allContacts: _allContacts,
         initialTags: existing?.tags ?? const [],
-        availableTags: EmailContactsManager.extractAllTags(_allContacts),
+        availableTags: {
+          ...EmailContactsManager.extractAllTags(_allContacts),
+          ..._appRegisteredTags,
+        }.toList(),
         onSave:
             ({
               required String name,
@@ -238,274 +251,278 @@ class _EmailContactsScreenState extends ConsumerState<EmailContactsScreen> {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          // Barra de Pesquisa
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: TextField(
-              key: const Key('search_contacts_field'),
-              controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Pesquisar por nome, e-mail ou etiqueta...',
-                prefixIcon: const Icon(Icons.search, size: 20),
-                suffixIcon: _searchCtrl.text.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear, size: 18),
-                        onPressed: () {
-                          _searchCtrl.clear();
-                          _applyFilter();
-                        },
-                      )
-                    : null,
-                isDense: true,
-                filled: true,
-                fillColor: isDark
-                    ? const Color(0xFF1E293B)
-                    : const Color(0xFFF1F5F9),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none,
+      body: CollapsibleFilterHeader(
+        hasActiveFilters: _searchCtrl.text.isNotEmpty || _selectedTag != null,
+        header: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Barra de Pesquisa
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: TextField(
+                key: const Key('search_contacts_field'),
+                controller: _searchCtrl,
+                decoration: InputDecoration(
+                  hintText: 'Pesquisar por nome, e-mail ou etiqueta...',
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                  suffixIcon: _searchCtrl.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear, size: 18),
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            _applyFilter();
+                          },
+                        )
+                      : null,
+                  isDense: true,
+                  filled: true,
+                  fillColor: isDark
+                      ? const Color(0xFF1E293B)
+                      : const Color(0xFFF1F5F9),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide.none,
+                  ),
                 ),
               ),
             ),
-          ),
 
-          if (allTags.isNotEmpty)
-            SizedBox(
-              height: 44,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: FilterChip(
-                      key: const Key('tag_filter_all'),
-                      label: const Text('Todas'),
-                      selected: _selectedTag == null,
-                      onSelected: (_) {
-                        _selectedTag = null;
-                        _applyFilter();
-                      },
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                  for (final tag in allTags)
+            if (allTags.isNotEmpty)
+              SizedBox(
+                height: 44,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: FilterChip(
-                        key: ValueKey('tag_filter_$tag'),
-                        label: Text(tag),
-                        selected: _selectedTag == tag,
-                        onSelected: (selected) {
-                          _selectedTag = selected ? tag : null;
+                        key: const Key('tag_filter_all'),
+                        label: const Text('Todas'),
+                        selected: _selectedTag == null,
+                        onSelected: (_) {
+                          _selectedTag = null;
                           _applyFilter();
                         },
                         visualDensity: VisualDensity.compact,
                       ),
                     ),
-                ],
+                    for (final tag in allTags)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: FilterChip(
+                          key: ValueKey('tag_filter_$tag'),
+                          label: Text(tag),
+                          selected: _selectedTag == tag,
+                          onSelected: (selected) {
+                            _selectedTag = selected ? tag : null;
+                            _applyFilter();
+                          },
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ),
+                  ],
+                ),
               ),
-            ), // Lista de Contatos
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _filteredContacts.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.contacts_outlined,
-                          size: 48,
+          ],
+        ),
+        child: ReadableContentFrame(
+          maxWidth: 960,
+          child: _isLoading
+              ? const Center(child: CircularProgressIndicator())
+              : _filteredContacts.isEmpty
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.contacts_outlined,
+                        size: 48,
+                        color: isDark
+                            ? const Color(0xFF475569)
+                            : const Color(0xFF94A3B8),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        _searchCtrl.text.isNotEmpty
+                            ? 'Nenhum contato encontrado para "${_searchCtrl.text}".'
+                            : _selectedTag != null
+                            ? 'Nenhum contato encontrado na etiqueta "$_selectedTag".'
+                            : 'Nenhum contato salvo ainda.',
+                        style: TextStyle(
                           color: isDark
-                              ? const Color(0xFF475569)
-                              : const Color(0xFF94A3B8),
+                              ? const Color(0xFF94A3B8)
+                              : AppTheme.textMuted,
+                          fontSize: 14,
                         ),
+                      ),
+                      if (_searchCtrl.text.isEmpty &&
+                          _selectedTag == null &&
+                          _allContacts.isEmpty) ...[
                         const SizedBox(height: 12),
-                        Text(
-                          _searchCtrl.text.isNotEmpty
-                              ? 'Nenhum contato encontrado para "${_searchCtrl.text}".'
-                              : _selectedTag != null
-                              ? 'Nenhum contato encontrado na etiqueta "$_selectedTag".'
-                              : 'Nenhum contato salvo ainda.',
-                          style: TextStyle(
-                            color: isDark
-                                ? const Color(0xFF94A3B8)
-                                : AppTheme.textMuted,
-                            fontSize: 14,
-                          ),
+                        FilledButton.icon(
+                          onPressed: () => _showAddOrEditDialog(),
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const Text('Cadastrar Primeiro Contato'),
                         ),
-                        if (_searchCtrl.text.isEmpty &&
-                            _selectedTag == null &&
-                            _allContacts.isEmpty) ...[
-                          const SizedBox(height: 12),
-                          FilledButton.icon(
-                            onPressed: () => _showAddOrEditDialog(),
-                            icon: const Icon(Icons.add, size: 18),
-                            label: const Text('Cadastrar Primeiro Contato'),
-                          ),
-                        ] else if (_searchCtrl.text.isNotEmpty ||
-                            _selectedTag != null) ...[
-                          const SizedBox(height: 12),
-                          TextButton.icon(
-                            key: const Key('btn_clear_contact_filters'),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              _selectedTag = null;
-                              _applyFilter();
-                            },
-                            icon: const Icon(Icons.filter_alt_off, size: 18),
-                            label: const Text('Limpar filtros'),
-                          ),
-                        ],
+                      ] else if (_searchCtrl.text.isNotEmpty ||
+                          _selectedTag != null) ...[
+                        const SizedBox(height: 12),
+                        TextButton.icon(
+                          key: const Key('btn_clear_contact_filters'),
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            _selectedTag = null;
+                            _applyFilter();
+                          },
+                          icon: const Icon(Icons.filter_alt_off, size: 18),
+                          label: const Text('Limpar filtros'),
+                        ),
                       ],
-                    ),
-                  )
-                : ListView.separated(
-                    itemCount: _filteredContacts.length,
-                    separatorBuilder: (context, index) =>
-                        const Divider(height: 1, indent: 68, endIndent: 16),
-                    itemBuilder: (ctx, index) {
-                      final c = _filteredContacts[index];
-                      final initials = EmailHtmlSanitizer.senderInitials(
-                        c.displayName,
-                      );
-                      final color = _sourceColor(c.source);
+                    ],
+                  ),
+                )
+              : ListView.separated(
+                  itemCount: _filteredContacts.length,
+                  separatorBuilder: (context, index) =>
+                      const Divider(height: 1, indent: 68, endIndent: 16),
+                  itemBuilder: (ctx, index) {
+                    final c = _filteredContacts[index];
+                    final initials = EmailHtmlSanitizer.senderInitials(
+                      c.displayName,
+                    );
+                    final color = _sourceColor(c.source);
 
-                      return ListTile(
-                        leading: CircleAvatar(
-                          backgroundColor: color.withValues(alpha: 0.16),
-                          foregroundColor: color,
-                          child: Text(
-                            initials,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                            ),
+                    return ListTile(
+                      leading: CircleAvatar(
+                        backgroundColor: color.withValues(alpha: 0.16),
+                        foregroundColor: color,
+                        child: Text(
+                          initials,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
                           ),
                         ),
-                        title: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                c.name.isNotEmpty ? c.name : c.email,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 14,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: color.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                _sourceLabel(c.source),
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                  color: color,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              c.email,
+                      ),
+                      title: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              c.name.isNotEmpty ? c.name : c.email,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: color.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              _sourceLabel(c.source),
                               style: TextStyle(
-                                fontSize: 12,
-                                color: isDark
-                                    ? const Color(0xFF94A3B8)
-                                    : AppTheme.textMuted,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: color,
                               ),
                             ),
-                            if (c.tags.isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 4,
-                                runSpacing: 4,
-                                children: [
-                                  for (final tag in c.tags)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .surfaceContainerHighest,
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        tag,
-                                        style: const TextStyle(fontSize: 11),
-                                      ),
+                          ),
+                        ],
+                      ),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            c.email,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark
+                                  ? const Color(0xFF94A3B8)
+                                  : AppTheme.textMuted,
+                            ),
+                          ),
+                          if (c.tags.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
+                              children: [
+                                for (final tag in c.tags)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
                                     ),
-                                ],
-                              ),
-                            ],
-                          ],
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              key: ValueKey('btn_send_email_${c.email}'),
-                              icon: const Icon(
-                                Icons.send_outlined,
-                                size: 18,
-                                color: AppTheme.primaryBlue,
-                              ),
-                              tooltip: 'Compor E-mail',
-                              onPressed: () => _handleSendEmail(c),
-                            ),
-                            IconButton(
-                              key: ValueKey('btn_edit_contact_${c.email}'),
-                              icon: const Icon(
-                                Icons.edit_outlined,
-                                size: 18,
-                                color: Colors.grey,
-                              ),
-                              tooltip: 'Editar Contato',
-                              onPressed: () =>
-                                  _showAddOrEditDialog(existing: c),
-                            ),
-                            IconButton(
-                              key: ValueKey('btn_delete_contact_${c.email}'),
-                              icon: const Icon(
-                                Icons.delete_outline,
-                                size: 18,
-                                color: AppTheme.alertRed,
-                              ),
-                              tooltip: 'Excluir Contato',
-                              onPressed: () => _confirmDeleteContact(c),
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .surfaceContainerHighest,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      tag,
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ],
-                        ),
-                        onTap: () => widget.onSelectEmail != null
-                            ? _handleSendEmail(c)
-                            : _showAddOrEditDialog(existing: c),
-                      );
-                    },
-                  ),
-          ),
-        ],
+                        ],
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            key: ValueKey('btn_send_email_${c.email}'),
+                            icon: const Icon(
+                              Icons.send_outlined,
+                              size: 18,
+                              color: AppTheme.primaryBlue,
+                            ),
+                            tooltip: 'Compor E-mail',
+                            onPressed: () => _handleSendEmail(c),
+                          ),
+                          IconButton(
+                            key: ValueKey('btn_edit_contact_${c.email}'),
+                            icon: const Icon(
+                              Icons.edit_outlined,
+                              size: 18,
+                              color: Colors.grey,
+                            ),
+                            tooltip: 'Editar Contato',
+                            onPressed: () => _showAddOrEditDialog(existing: c),
+                          ),
+                          IconButton(
+                            key: ValueKey('btn_delete_contact_${c.email}'),
+                            icon: const Icon(
+                              Icons.delete_outline,
+                              size: 18,
+                              color: AppTheme.alertRed,
+                            ),
+                            tooltip: 'Excluir Contato',
+                            onPressed: () => _confirmDeleteContact(c),
+                          ),
+                        ],
+                      ),
+                      onTap: () => widget.onSelectEmail != null
+                          ? _handleSendEmail(c)
+                          : _showAddOrEditDialog(existing: c),
+                    );
+                  },
+                ),
+        ),
       ),
     );
   }
@@ -542,11 +559,11 @@ class _AddOrEditContactDialogState extends State<_AddOrEditContactDialog> {
   late final List<String> _selectedTags;
 
   static const List<String> _defaultTags = [
-    'Congregação',
-    'Família',
-    'Anciãos',
-    'Trabalho',
-    'Pessoal',
+    'congregacao',
+    'familia',
+    'anciaos',
+    'trabalho',
+    'pessoal',
   ];
   late final TextEditingController _emailCtrl;
   String? _errorText;
@@ -558,7 +575,7 @@ class _AddOrEditContactDialogState extends State<_AddOrEditContactDialog> {
     _nameCtrl = TextEditingController(text: widget.existing?.name ?? '');
     _emailCtrl = TextEditingController(text: widget.existing?.email ?? '');
     _customTagCtrl = TextEditingController();
-    _selectedTags = List<String>.from(widget.initialTags);
+    _selectedTags = TagNormalizer.normalizeList(widget.initialTags);
   }
 
   @override
@@ -570,20 +587,16 @@ class _AddOrEditContactDialogState extends State<_AddOrEditContactDialog> {
   }
 
   void _addCustomTag() {
-    final tag = _customTagCtrl.text.trim();
-    if (tag.isEmpty) return;
-    final allOptions = <String>{
-      ..._defaultTags,
-      ...widget.availableTags,
-      ..._selectedTags,
-    };
-    final canonical = allOptions.firstWhere(
-      (existing) => existing.toLowerCase() == tag.toLowerCase(),
-      orElse: () => tag,
-    );
+    final parsed = TagNormalizer.parseAndNormalize(_customTagCtrl.text);
+    if (parsed.isEmpty) {
+      _customTagCtrl.clear();
+      return;
+    }
     setState(() {
-      if (!_selectedTags.contains(canonical)) {
-        _selectedTags.add(canonical);
+      for (final tag in parsed) {
+        if (!_selectedTags.contains(tag)) {
+          _selectedTags.add(tag);
+        }
       }
       _customTagCtrl.clear();
     });
@@ -593,11 +606,11 @@ class _AddOrEditContactDialogState extends State<_AddOrEditContactDialog> {
   Widget build(BuildContext context) {
     final isEditing = widget.existing != null;
 
-    final allTagOptions = <String>{
+    final allTagOptions = TagNormalizer.normalizeList([
       ..._defaultTags,
       ...widget.availableTags,
       ..._selectedTags,
-    }.toList();
+    ]);
     return AlertDialog(
       title: Row(
         children: [

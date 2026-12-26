@@ -9,10 +9,12 @@ import '../core/app_logger.dart';
 import '../database/app_database.dart';
 import '../inbox/email_html_sanitizer.dart';
 import '../inbox/jw_email_service.dart';
+import '../knowledge/inline_image_config.dart';
 import '../knowledge/note_cover_config.dart';
 import '../official_docs/official_doc_fonts.dart';
 import '../official_docs/official_doc_models.dart';
 import '../reports/binary_file_saver.dart';
+import '../sync/media_bytes.dart';
 
 /// Gerador 100% offline e multiplataforma (Web PWA + iOS + Android + Windows) de PDF
 /// para E-mails, Capturas do Inbox e todas as abas da Base de Conhecimento.
@@ -39,7 +41,13 @@ class KnowledgeAndEmailPdfService {
 
   static String _cleanBodyText(String raw) {
     if (raw.trim().isEmpty) return '';
-    final plain = EmailHtmlSanitizer.extractPlainText(raw, cleanMarkdown: true);
+    final normalizedRaw = raw
+        .replaceAll(RegExp(r'</?p\b[^>]*>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'</?span\b[^>]*>', caseSensitive: false), '');
+    final plain = EmailHtmlSanitizer.extractPlainText(
+      normalizedRaw,
+      cleanMarkdown: true,
+    );
     // Remove emojis fora do plano latino para evitar glifos ausentes nas fontes TTF embutidas.
     return plain
         .replaceAll(
@@ -347,6 +355,294 @@ class KnowledgeAndEmailPdfService {
     );
   }
 
+  static String _stripRichInlineNoise(String raw) {
+    return _cleanBodyText(
+      raw
+          .replaceAll(RegExp(r'</?p\b[^>]*>', caseSensitive: false), '\n')
+          .replaceAll(RegExp(r'</?span\b[^>]*>', caseSensitive: false), ''),
+    );
+  }
+
+  static Future<Map<String, OfficialPdfFontBundle>> _loadOptionalPdfFonts(
+    String rawContent,
+  ) async {
+    final map = <String, OfficialPdfFontBundle>{};
+    final fontMatches = RegExp(
+      r'font-family\s*:\s*([^;"]+)',
+      caseSensitive: false,
+    ).allMatches(rawContent);
+    for (final m in fontMatches) {
+      final fam = m.group(1)!.split(',').first.replaceAll("'", '').trim();
+      if (fam.isEmpty || map.containsKey(fam)) continue;
+      final id = switch (fam.toLowerCase()) {
+        'ptserif' => 'pt_serif',
+        'caladea' => 'caladea',
+        'crimsontext' => 'crimson_text',
+        'ptsans' => 'pt_sans',
+        'lato' => 'lato',
+        'sacramento' => 'sacramento',
+        'courgette' => 'courgette',
+        _ => null,
+      };
+      if (id != null) {
+        try {
+          map[fam] = await OfficialDocFonts.loadPdfBundle(id);
+        } catch (e, st) {
+          AppLogger.debug('Falha ao carregar fonte PDF ($id): $e', st);
+        }
+      }
+    }
+    return map;
+  }
+
+  static Future<List<pw.Widget>> _buildRichPdfBodyWidgets(
+    String rawContent, {
+    required pw.ThemeData theme,
+  }) async {
+    if (rawContent.trim().isEmpty) {
+      return [
+        pw.Text(
+          'Nenhum conteúdo adicional registrado.',
+          style: pw.TextStyle(
+            fontSize: 11,
+            fontStyle: pw.FontStyle.italic,
+            color: PdfColors.grey600,
+          ),
+        ),
+      ];
+    }
+
+    final customFonts = await _loadOptionalPdfFonts(rawContent);
+    final norm = rawContent.replaceAll('\r\n', '\n');
+    final imageMatches = InlineImageConfig.imageRegex.allMatches(norm).toList();
+    final widgets = <pw.Widget>[];
+
+    pw.Widget renderTextBlock(String slice, {double availWidth = 523}) {
+      final lines = slice.split('\n');
+      final items = <pw.Widget>[];
+      for (final rawLine in lines) {
+        if (rawLine.trim().isEmpty) continue;
+        final pM = RegExp(
+          r'^<p\b([^>]*)>([\s\S]*)</p>\s*$',
+          caseSensitive: false,
+        ).firstMatch(rawLine);
+        var align = pw.TextAlign.left;
+        var marginLeft = 0.0;
+        var inner = rawLine;
+        if (pM != null) {
+          final attrs = pM.group(1) ?? '';
+          final alM = RegExp(
+            r'text-align\s*:\s*(left|center|right|justify)',
+            caseSensitive: false,
+          ).firstMatch(attrs);
+          align = switch ((alM?.group(1) ?? '').toLowerCase()) {
+            'center' => pw.TextAlign.center,
+            'right' => pw.TextAlign.right,
+            'justify' => pw.TextAlign.justify,
+            _ => pw.TextAlign.left,
+          };
+          final mlM = RegExp(
+            r'margin-left\s*:\s*(\d+)px',
+            caseSensitive: false,
+          ).firstMatch(attrs);
+          marginLeft = ((int.tryParse(mlM?.group(1) ?? '') ?? 0) * 0.7)
+              .clamp(0, 72)
+              .toDouble();
+          inner = pM.group(2) ?? '';
+        }
+        OfficialPdfFontBundle? bundle;
+        final famM = RegExp(
+          r'font-family\s*:\s*([^;"]+)',
+          caseSensitive: false,
+        ).firstMatch(inner);
+        if (famM != null) {
+          final fam = famM
+              .group(1)!
+              .split(',')
+              .first
+              .replaceAll("'", '')
+              .trim();
+          bundle = customFonts[fam];
+        }
+        final cleanLine = _stripRichInlineNoise(inner);
+        if (cleanLine.isEmpty) continue;
+        items.add(
+          pw.Padding(
+            padding: pw.EdgeInsets.only(left: marginLeft, bottom: 5),
+            child: pw.Text(
+              cleanLine,
+              textAlign: align,
+              style: pw.TextStyle(
+                fontSize: 11,
+                lineSpacing: 3,
+                font: bundle?.base,
+                fontBold: bundle?.bold,
+                fontItalic: bundle?.italic,
+                fontBoldItalic: bundle?.boldItalic,
+              ),
+            ),
+          ),
+        );
+      }
+      return pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+        children: items,
+      );
+    }
+
+    Future<pw.MemoryImage?> loadPdfImg(String src) async {
+      final trimmed = src.trim();
+      if (trimmed.startsWith('data:image')) {
+        try {
+          final comma = trimmed.indexOf(',');
+          if (comma >= 0) {
+            return pw.MemoryImage(base64Decode(trimmed.substring(comma + 1)));
+          }
+        } catch (e, st) {
+          AppLogger.debug('Falha ao decodificar data URI em PDF: $e', st);
+        }
+        return null;
+      }
+      if (trimmed.isEmpty || trimmed.startsWith('app://')) return null;
+      try {
+        final bytes = await readMediaBytes(trimmed);
+        if (bytes != null && bytes.isNotEmpty) {
+          return pw.MemoryImage(bytes);
+        }
+      } catch (e, st) {
+        AppLogger.debug(
+          'Falha ao carregar imagem externa em PDF ($trimmed): $e',
+          st,
+        );
+      }
+      return null;
+    }
+
+    var cursor = 0;
+    for (var i = 0; i < imageMatches.length; i++) {
+      final m = imageMatches[i];
+      if (m.start < cursor) continue;
+      if (m.start > cursor) {
+        final before = norm.substring(cursor, m.start);
+        if (before.trim().isNotEmpty) {
+          widgets.add(renderTextBlock(before));
+          widgets.add(pw.SizedBox(height: 6));
+        }
+      }
+      final alt = (m.group(1) ?? m.group(3) ?? 'Imagem').trim();
+      final parsed = m.group(1) != null
+          ? InlineImageConfig.parseMarkdownTarget(m.group(2) ?? '')
+          : (src: (m.group(4) ?? '').trim(), config: const InlineImageConfig());
+      final pdfImg = await loadPdfImg(parsed.src);
+      final imgWidth = (parsed.config.width ?? 220).clamp(90.0, 440.0) * 0.78;
+      final imgHeight = (imgWidth * 0.68).clamp(70.0, 220.0);
+      final imgWidget = pdfImg != null
+          ? pw.Container(
+              width: imgWidth,
+              height: parsed.config.hasCrop ? imgHeight : null,
+              child: pw.Image(pdfImg, fit: pw.BoxFit.contain),
+            )
+          : pw.Container(
+              width: imgWidth,
+              padding: const pw.EdgeInsets.all(8),
+              decoration: pw.BoxDecoration(
+                border: pw.Border.all(color: PdfColors.grey400),
+                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
+              ),
+              child: pw.Text(
+                alt.isEmpty ? '[Imagem]' : '[$alt]',
+                style: const pw.TextStyle(
+                  fontSize: 9.5,
+                  color: PdfColors.grey700,
+                ),
+              ),
+            );
+
+      var nextCursor = m.end;
+      while (nextCursor < norm.length && norm[nextCursor] == '\n') {
+        nextCursor++;
+      }
+
+      if (parsed.config.wrapMode == InlineImageWrapMode.left ||
+          parsed.config.wrapMode == InlineImageWrapMode.right) {
+        final nextImgStart = (i + 1 < imageMatches.length)
+            ? imageMatches[i + 1].start
+            : norm.length;
+        final adjacent = norm.substring(nextCursor, nextImgStart);
+        final cleanAdj = _stripRichInlineNoise(adjacent);
+        if (cleanAdj.isNotEmpty) {
+          // Divide proporcionalmente pelo espaço lateral disponível no PDF
+          final charsBeside =
+              (((523 - imgWidth - 14) / 5.4) *
+                      ((imgHeight / 15).floor().clamp(3, 18)))
+                  .round()
+                  .clamp(60, cleanAdj.length);
+          var split = charsBeside;
+          if (split < cleanAdj.length) {
+            final sp = cleanAdj.lastIndexOf(' ', split);
+            if (sp > 20) split = sp;
+          }
+          final topText = cleanAdj.substring(0, split).trimRight();
+          final bottomText = cleanAdj.substring(split).trimLeft();
+          final rowKids = parsed.config.wrapMode == InlineImageWrapMode.right
+              ? <pw.Widget>[
+                  pw.Expanded(
+                    child: pw.Text(
+                      topText,
+                      style: const pw.TextStyle(fontSize: 11, lineSpacing: 3),
+                    ),
+                  ),
+                  pw.SizedBox(width: 12),
+                  imgWidget,
+                ]
+              : <pw.Widget>[
+                  imgWidget,
+                  pw.SizedBox(width: 12),
+                  pw.Expanded(
+                    child: pw.Text(
+                      topText,
+                      style: const pw.TextStyle(fontSize: 11, lineSpacing: 3),
+                    ),
+                  ),
+                ];
+          widgets.add(
+            pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: rowKids,
+            ),
+          );
+          if (bottomText.isNotEmpty) {
+            widgets.add(pw.SizedBox(height: 6));
+            widgets.add(
+              pw.Text(
+                bottomText,
+                style: const pw.TextStyle(fontSize: 11, lineSpacing: 3),
+              ),
+            );
+          }
+          cursor = nextImgStart;
+          continue;
+        }
+      }
+
+      widgets.add(
+        parsed.config.wrapMode == InlineImageWrapMode.center
+            ? pw.Center(child: imgWidget)
+            : imgWidget,
+      );
+      widgets.add(pw.SizedBox(height: 8));
+      cursor = nextCursor;
+    }
+
+    if (cursor < norm.length) {
+      final tail = norm.substring(cursor);
+      if (tail.trim().isNotEmpty) {
+        widgets.add(renderTextBlock(tail));
+      }
+    }
+    return widgets;
+  }
+
   static Future<Uint8List> buildSingleItemPdfBytes({
     required String title,
     required String content,
@@ -360,7 +656,7 @@ class KnowledgeAndEmailPdfService {
   }) async {
     final theme = await _buildUnicodePdfTheme();
     final pdf = pw.Document(title: title, theme: theme);
-    final paragraphs = _splitParagraphs(_cleanBodyText(content));
+    final bodyWidgets = await _buildRichPdfBodyWidgets(content, theme: theme);
     final dateText = updatedAt != null
         ? DateFormat('dd/MM/yyyy').format(updatedAt)
         : DateFormat('dd/MM/yyyy').format(DateTime.now());
@@ -437,23 +733,7 @@ class KnowledgeAndEmailPdfService {
           pw.SizedBox(height: 8),
           pw.Divider(color: PdfColors.blue700, thickness: 1.2),
           pw.SizedBox(height: 10),
-          if (paragraphs.isEmpty)
-            pw.Text(
-              'Nenhum conteúdo adicional registrado.',
-              style: pw.TextStyle(
-                fontSize: 11,
-                fontStyle: pw.FontStyle.italic,
-                color: PdfColors.grey600,
-              ),
-            )
-          else
-            for (final p in paragraphs) ...[
-              pw.Text(
-                p,
-                style: const pw.TextStyle(fontSize: 11, lineSpacing: 3),
-              ),
-              pw.SizedBox(height: 8),
-            ],
+          ...bodyWidgets,
         ],
       ),
     );

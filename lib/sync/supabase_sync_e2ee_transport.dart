@@ -10,6 +10,21 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
     final checkpoint = await e2eeService.getCheckpoint(ownerId);
     final mediaTransfer = await _getEncryptedMediaTransfer(client, ownerId);
     if (recordSync == null || checkpoint == null || mediaTransfer == null) {
+      final keyStatus = await e2eeService.probeKeyStatus(ownerId);
+      if (keyStatus == E2eeKeyStatus.installed ||
+          keyStatus == E2eeKeyStatus.transientError) {
+        _setStatus(SyncStatus.savedLocally);
+        const msg =
+            'Aguardando estabilização da sessão ou Keychain ao retomar o aplicativo; chave local preservada.';
+        return const SyncProcessResult(
+          totalProcessed: 0,
+          successCount: 0,
+          failureCount: 0,
+          conflictCount: 0,
+          errors: [msg],
+          message: msg,
+        );
+      }
       return _blockedUntilEncryption();
     }
     final transport = recordSync.transport;
@@ -40,9 +55,12 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
     int conflictCount = 0;
     final errors = <String>[];
     final pendingMediaDownloads = <({String table, String id})>[];
+    final appliedTables = <String>{};
 
     const pageSize = 100;
-    const maxPagesPerCycle = 20;
+    // Drena o histórico completo (até 50.000 registros/ciclo) para que um novo
+    // aparelho nunca inicie backfill/push antes de puxar os dados do 1º aparelho.
+    const maxPagesPerCycle = 500;
     try {
       // 1. Coleta páginas ordenadas por server_seq validando monotonicidade estrita.
       // A ordenação posterior por dependência de tabela (SupabaseSyncService.syncTables) evita deadlocks
@@ -174,6 +192,9 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
           );
           if (outcome == EncryptedApplyOutcome.applied) {
             successCount++;
+            if (appliedTable != null) {
+              appliedTables.add(appliedTable!);
+            }
             if (appliedTable == 'appointments' && appliedId != null) {
               try {
                 await AppointmentDomainConflictDetector.detectAndRecordOverlaps(
@@ -269,6 +290,20 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
       );
     }
 
+    if (appliedTables.isNotEmpty) {
+      try {
+        await onRemoteTablesApplied?.call(
+          Set<String>.unmodifiable(appliedTables),
+        );
+      } catch (e, st) {
+        AppLogger.warning(
+          'Falha não-bloqueante no hook pós-pull E2EE ($appliedTables)',
+          e,
+          st,
+        );
+      }
+    }
+
     if (conflictCount > 0) {
       _setStatus(SyncStatus.conflict);
     } else if (failureCount > 0 || errors.isNotEmpty) {
@@ -297,6 +332,21 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
     final checkpoint = await e2eeService.getCheckpoint(ownerId);
     final mediaTransfer = await _getEncryptedMediaTransfer(client, ownerId);
     if (recordSync == null || checkpoint == null || mediaTransfer == null) {
+      final keyStatus = await e2eeService.probeKeyStatus(ownerId);
+      if (keyStatus == E2eeKeyStatus.installed ||
+          keyStatus == E2eeKeyStatus.transientError) {
+        _setStatus(SyncStatus.savedLocally);
+        const msg =
+            'Aguardando estabilização da sessão ou Keychain ao retomar o aplicativo; chave local preservada.';
+        return const SyncProcessResult(
+          totalProcessed: 0,
+          successCount: 0,
+          failureCount: 0,
+          conflictCount: 0,
+          errors: [msg],
+          message: msg,
+        );
+      }
       return _blockedUntilEncryption();
     }
 

@@ -225,6 +225,11 @@ class OfficialDocDocxGenerator {
           bodyBuf.write(
             '<w:p><w:pPr><w:pBdr><w:left w:val="single" w:sz="12" w:space="8" w:color="$accentHex"/></w:pBdr><w:ind w:left="240"/><w:spacing w:before="40" w:after="100"/></w:pPr>$runsXml</w:p>',
           );
+        case OfficialBlockKind.divider:
+          bodyBuf.write(
+            '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="4" w:color="CBD5E1"/></w:pBdr>'
+            '<w:spacing w:before="80" w:after="80"/></w:pPr></w:p>',
+          );
         case OfficialBlockKind.paragraph:
           final runsXml = b.runs
               .map(
@@ -413,10 +418,10 @@ class OfficialDocDocxGenerator {
       return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
           '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
           '<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="0" w:after="20"/></w:pPr>'
-          '${_runXml(text: header.topSubtitle.toUpperCase(), fontName: headerFont, sizeHalfPt: 18, bold: true, colorHex: "B45309")}</w:p>'
+          '${_runXml(text: header.topSubtitle.toUpperCase(), fontName: headerFont, sizeHalfPt: 18, bold: true, colorHex: "B4832E")}</w:p>'
           '<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="0" w:after="20"/></w:pPr>'
-          '${_runXml(text: header.mainTitle, fontName: headerFont, sizeHalfPt: 30, bold: true, colorHex: "0F172A")}</w:p>'
-          '<w:p><w:pPr><w:pBdr><w:bottom w:val="double" w:sz="6" w:space="6" w:color="0F172A"/></w:pBdr><w:jc w:val="center"/><w:spacing w:before="0" w:after="80"/></w:pPr>'
+          '${_runXml(text: header.mainTitle, fontName: headerFont, sizeHalfPt: 30, bold: true, colorHex: "0F294A")}</w:p>'
+          '<w:p><w:pPr><w:pBdr><w:bottom w:val="double" w:sz="6" w:space="6" w:color="0F294A"/></w:pBdr><w:jc w:val="center"/><w:spacing w:before="0" w:after="80"/></w:pPr>'
           '${_runXml(text: contact, fontName: headerFont, sizeHalfPt: 16, colorHex: "64748B")}</w:p>'
           '</w:hdr>';
     }

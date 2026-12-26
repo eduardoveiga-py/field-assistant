@@ -432,34 +432,39 @@ class _BibleVersePopupDialogState extends State<BibleVersePopupDialog> {
     required String keyPrefix,
   }) {
     final slices = _buildVerseSlices(passage.lookup.verses, isDark);
+    final verseSpans = TextSpan(
+      children: [
+        for (final slice in slices) ...[
+          TextSpan(
+            text: '${slice.number} ',
+            style: TextStyle(
+              fontSize: _fontSize * 0.8,
+              fontWeight: FontWeight.bold,
+              color: const Color(0xFF4338CA),
+            ),
+          ),
+          ...slice.mapped.spans,
+          const TextSpan(text: ' '),
+        ],
+      ],
+    );
+    final plainVerseText = verseSpans.toPlainText();
     return Listener(
       key: _anchorKeyFor(passage.translationId),
       onPointerDown: (e) => _hlFloating.recordPointerDown(e.position),
       onPointerUp: (e) => _hlFloating.recordPointerUp(e.position),
       child: SelectableText.rich(
-        TextSpan(
-          children: [
-            for (final slice in slices) ...[
-              TextSpan(
-                text: '${slice.number} ',
-                style: TextStyle(
-                  fontSize: _fontSize * 0.8,
-                  fontWeight: FontWeight.bold,
-                  color: const Color(0xFF4338CA),
-                ),
-              ),
-              ...slice.mapped.spans,
-              const TextSpan(text: ' '),
-            ],
-          ],
-        ),
+        verseSpans,
         onSelectionChanged: (sel, _) {
           if (!mounted) return;
           if (sel.isValid && !sel.isCollapsed && sel.end > sel.start) {
+            final safeStart = sel.start.clamp(0, plainVerseText.length);
+            final safeEnd = sel.end.clamp(safeStart, plainVerseText.length);
             _hlFloating.show(
               context: context,
               keyPrefix: keyPrefix,
               anchorKey: _anchorKeyFor(passage.translationId),
+              selectedText: plainVerseText.substring(safeStart, safeEnd),
               onPickColor: (hex) => _applyHighlightToSelection(
                 passage.translationId,
                 slices,
@@ -475,43 +480,29 @@ class _BibleVersePopupDialogState extends State<BibleVersePopupDialog> {
         contextMenuBuilder: (menuCtx, editableState) {
           final sel = editableState.textEditingValue.selection;
           final canHl = sel.isValid && !sel.isCollapsed;
-          final items = <ContextMenuButtonItem>[
-            ...editableState.contextMenuButtonItems,
-            if (canHl) ...[
-              for (final c in HighlightTextHelper.colors)
-                ContextMenuButtonItem(
-                  label: 'Marcar (${c.label})',
-                  onPressed: () {
-                    ContextMenuController.removeAny();
-                    _hlFloating.hide();
-                    _applyHighlightToSelection(
-                      passage.translationId,
-                      slices,
-                      sel.start,
-                      sel.end,
-                      c.hex,
-                    );
-                  },
-                ),
-              ContextMenuButtonItem(
-                label: 'Remover marcação',
-                onPressed: () {
-                  ContextMenuController.removeAny();
-                  _hlFloating.hide();
-                  _applyHighlightToSelection(
-                    passage.translationId,
-                    slices,
-                    sel.start,
-                    sel.end,
-                    null,
-                  );
-                },
-              ),
-            ],
-          ];
-          return AdaptiveTextSelectionToolbar.buttonItems(
-            anchors: editableState.contextMenuAnchors,
-            buttonItems: items,
+          if (canHl) {
+            _hlFloating.hideDeferred();
+          }
+          final safeStart = sel.isValid
+              ? sel.start.clamp(0, plainVerseText.length)
+              : 0;
+          final safeEnd = sel.isValid
+              ? sel.end.clamp(safeStart, plainVerseText.length)
+              : 0;
+          return JwHighlightFloatingController.buildUnifiedContextMenu(
+            context: menuCtx,
+            editableTextState: editableState,
+            keyPrefix: keyPrefix,
+            canHighlight: canHl,
+            selectedText: plainVerseText.substring(safeStart, safeEnd),
+            onActionInvoked: _hlFloating.hide,
+            onPickColor: (hex) => _applyHighlightToSelection(
+              passage.translationId,
+              slices,
+              sel.start,
+              sel.end,
+              hex,
+            ),
           );
         },
       ),

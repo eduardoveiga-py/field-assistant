@@ -416,6 +416,10 @@ mixin _StudiesScheduleRepository on _AppRepositoryBase {
     int? reminderMinutesBefore = 60,
     int? secondReminderMinutesBefore,
     bool isProvisional = false,
+    String? recurrenceSeriesId,
+    String? recurrenceRule,
+    String? parentBlockId,
+    String? blockCategory,
   }) async {
     final apptId = id ?? _uuid.v4();
     final now = DateTime.now();
@@ -434,6 +438,10 @@ mixin _StudiesScheduleRepository on _AppRepositoryBase {
       reminderMinutesBefore: reminderMinutesBefore,
       secondReminderMinutesBefore: secondReminderMinutesBefore,
       isProvisional: isProvisional,
+      recurrenceSeriesId: recurrenceSeriesId,
+      recurrenceRule: recurrenceRule,
+      parentBlockId: parentBlockId,
+      blockCategory: blockCategory,
       createdAt: now,
       updatedAt: now,
       deletedAt: null,
@@ -520,6 +528,10 @@ mixin _StudiesScheduleRepository on _AppRepositoryBase {
       reminderMinutesBefore: oldAppointment.reminderMinutesBefore,
       secondReminderMinutesBefore: oldAppointment.secondReminderMinutesBefore,
       isProvisional: false,
+      recurrenceSeriesId: oldAppointment.recurrenceSeriesId,
+      recurrenceRule: oldAppointment.recurrenceRule,
+      parentBlockId: oldAppointment.parentBlockId,
+      blockCategory: oldAppointment.blockCategory,
       createdAt: now,
       updatedAt: now,
       deletedAt: null,
@@ -596,6 +608,93 @@ mixin _StudiesScheduleRepository on _AppRepositoryBase {
         baseData: appt.toJson(),
       );
     });
+  }
+
+  /// Atualiza em lote uma ou mais ocorrências de uma série/saída recorrente.
+  Future<int> updateAppointmentSeries(
+    List<AppointmentEntry> targets, {
+    String? title,
+    Duration? timeOfDayShift,
+    int? durationMinutes,
+    String? locationNotes,
+    bool updateLocationNotes = false,
+    String? blockCategory,
+  }) async {
+    if (targets.isEmpty) return 0;
+    final now = DateTime.now();
+    var count = 0;
+
+    await db.transaction(() async {
+      for (final target in targets) {
+        final existing = await (db.select(
+          db.appointments,
+        )..where((tbl) => tbl.id.equals(target.id))).getSingleOrNull();
+        if (existing == null || existing.deletedAt != null) continue;
+
+        final nextStart = timeOfDayShift != null
+            ? existing.startTime.add(timeOfDayShift)
+            : existing.startTime;
+        final nextDur = durationMinutes ?? existing.durationMinutes;
+        final nextEnd = nextStart.add(Duration(minutes: nextDur));
+
+        final updated = existing.copyWith(
+          title: title ?? existing.title,
+          startTime: nextStart,
+          endTime: nextEnd,
+          durationMinutes: nextDur,
+          locationNotes: updateLocationNotes
+              ? Value(locationNotes)
+              : Value(existing.locationNotes),
+          blockCategory: blockCategory != null
+              ? Value(blockCategory)
+              : Value(existing.blockCategory),
+          updatedAt: now,
+          revision: existing.revision + 1,
+        );
+
+        await db.update(db.appointments).replace(updated);
+        await (db.update(db.calendarEventLinks)..where(
+              (tbl) =>
+                  tbl.appointmentId.equals(updated.id) & tbl.deletedAt.isNull(),
+            ))
+            .write(
+              CalendarEventLinksCompanion(
+                syncStatus: const Value('pending_upload'),
+                updatedAt: Value(now),
+              ),
+            );
+        await _recordSyncOperation(
+          entityType: 'appointments',
+          entityId: updated.id,
+          operation: 'UPDATE',
+          payload: updated.toJson(),
+          baseData: existing.toJson(),
+        );
+        count++;
+      }
+    });
+    return count;
+  }
+
+  /// Exclui em lote uma ou mais ocorrências (e eventuais sub-atividades encaixadas nelas).
+  Future<int> deleteAppointmentSeries(List<AppointmentEntry> targets) async {
+    if (targets.isEmpty) return 0;
+    var count = 0;
+    for (final target in targets) {
+      final children =
+          await (db.select(db.appointments)..where(
+                (tbl) =>
+                    tbl.parentBlockId.equals(target.id) &
+                    tbl.deletedAt.isNull(),
+              ))
+              .get();
+      for (final child in children) {
+        await deleteAppointment(child.id);
+      }
+      await deleteAppointment(target.id);
+      count++;
+    }
+    return count;
   }
 
   // --------------------------------------------------------------------------

@@ -12,8 +12,32 @@ import '../core/app_logger.dart';
 import '../core/google_master_account_service.dart';
 import '../core/google_sign_in_initializer.dart';
 import '../database/app_database.dart';
+import '../database/repository.dart';
 import '../inbox/oauth_token_store.dart';
 import 'calendar_provider.dart';
+
+enum ExternalEventDeleteOutcome {
+  deletedRemotely,
+  hiddenReadOnlyOrLocal,
+  queuedForRelay,
+  failed,
+}
+
+class ExternalEventDeleteResult {
+  final bool removed;
+  final ExternalEventDeleteOutcome outcome;
+  final bool wasReadOnlyRemote;
+  final String? calendarId;
+  final String? message;
+
+  const ExternalEventDeleteResult({
+    required this.removed,
+    required this.outcome,
+    this.wasReadOnlyRemote = false,
+    this.calendarId,
+    this.message,
+  });
+}
 
 class _AuthenticatedClient extends http.BaseClient {
   final Map<String, String> _headers;
@@ -189,15 +213,32 @@ class GoogleCalendarProvider implements CalendarProvider {
   bool get isSupportedOnCurrentPlatform => true;
 
   /// Retorna um access token válido para o Google Calendar.
-  /// Se o token salvo em [OAuthTokenStore] for válido, reutiliza imediatamente sem seletores.
-  /// Se expirado, tenta renovação silenciosa.
-  /// Se a renovação silenciosa falhar e [interactive] for true, dispara autenticação interativa.
-  /// Se [interactive] for false, retorna null (sem popups em background).
-  Future<String?> getValidAccessToken({bool interactive = false}) async {
+  /// Quando [forceAccountSwitch] é `true`, limpa tokens em cache e força novo
+  /// seletor interativo de conta Google (usado no botão "Trocar").
+  Future<String?> getValidAccessToken({
+    bool interactive = false,
+    bool forceAccountSwitch = false,
+  }) async {
     await _ensureInitialized();
 
+    if (forceAccountSwitch) {
+      try {
+        await _googleSignIn.signOut();
+      } catch (e, st) {
+        AppLogger.debug(
+          'Aviso ao desconectar sessão anterior durante troca de conta Google: $e',
+          st,
+        );
+      }
+      _currentUser = null;
+      _webAuthHeaders = null;
+      _webUserEmail = null;
+      await _tokenStore.deleteNamedTokenBundle(_keyCalendarOAuthTokens);
+      await _secureStorage.delete(key: _keySelectedCalendarId);
+    }
+
     // 1. Reutilização do token em cache (ou Conta Google Padrão unificada) se não expirado
-    if (_db != null) {
+    if (!forceAccountSwitch && _db != null) {
       try {
         final primaryAcc =
             await GoogleMasterAccountService.resolvePrimaryGoogleAccount(
@@ -240,9 +281,9 @@ class GoogleCalendarProvider implements CalendarProvider {
       }
     }
 
-    final cached = await _tokenStore.readNamedTokenBundle(
-      _keyCalendarOAuthTokens,
-    );
+    final cached = forceAccountSwitch
+        ? null
+        : await _tokenStore.readNamedTokenBundle(_keyCalendarOAuthTokens);
     if (cached != null &&
         !cached.isExpiredOrExpiringSoon &&
         cached.accessToken.isNotEmpty) {
@@ -253,7 +294,7 @@ class GoogleCalendarProvider implements CalendarProvider {
     }
 
     // 2. Tentativa de renovação silenciosa
-    if (kIsWeb) {
+    if (!forceAccountSwitch && kIsWeb) {
       try {
         final silentHeaders = await _googleSignIn.authorizationClient
             .authorizationHeaders(const [
@@ -285,7 +326,7 @@ class GoogleCalendarProvider implements CalendarProvider {
           st,
         );
       }
-    } else {
+    } else if (!forceAccountSwitch) {
       try {
         _currentUser ??= await _googleSignIn.attemptLightweightAuthentication();
         if (_currentUser != null) {
@@ -403,6 +444,11 @@ class GoogleCalendarProvider implements CalendarProvider {
       return null;
     }
 
+    if (!_googleSignIn.supportsAuthenticate()) {
+      lastError = 'Seletor nativo de conta Google indisponível nesta plataforma desktop. Selecione uma conta Gmail conectada ou use iOS/Android/Web.';
+      return null;
+    }
+
     try {
       _currentUser = await _googleSignIn.authenticate(
         scopeHint: [_calendarScope, _calendarReadonlyScope, _emailScope],
@@ -476,6 +522,20 @@ class GoogleCalendarProvider implements CalendarProvider {
     }
     lastError ??=
         'Não foi possível obter o token de acesso do Google Calendar.';
+    return false;
+  }
+
+  /// Solicita explicitamente a troca de conta Google (ignora token em cache).
+  Future<bool> switchAccount() async {
+    lastError = null;
+    final token = await getValidAccessToken(
+      interactive: true,
+      forceAccountSwitch: true,
+    );
+    if (token != null && token.isNotEmpty) {
+      return true;
+    }
+    lastError ??= 'Não foi possível trocar a conta do Google Calendar.';
     return false;
   }
 
@@ -756,6 +816,15 @@ class GoogleCalendarProvider implements CalendarProvider {
               downloaded++;
             }
           } else {
+            var preservedLocalDelete = false;
+            var preservedMetadata = existing.metadata;
+            if (existing.deletedAt != null && !isCancelled) {
+              if ((existing.metadata ?? '').contains('"hiddenLocally":true') ||
+                  item.updated == null ||
+                  !item.updated!.isAfter(existing.deletedAt!)) {
+                preservedLocalDelete = true;
+              }
+            }
             await (db.update(
               db.externalCalendarEvents,
             )..where((t) => t.id.equals(existing.id))).write(
@@ -770,7 +839,17 @@ class GoogleCalendarProvider implements CalendarProvider {
                 externalStatus: drift.Value(item.status),
                 lastModifiedExternal: drift.Value(item.updated),
                 lastSyncedAt: drift.Value(now),
-                isDeletedExternal: drift.Value(isCancelled),
+                isDeletedExternal: drift.Value(
+                  isCancelled || preservedLocalDelete,
+                ),
+                deletedAt: preservedLocalDelete
+                    ? drift.Value(existing.deletedAt)
+                    : (isCancelled
+                          ? drift.Value(existing.deletedAt ?? now)
+                          : const drift.Value(null)),
+                metadata: preservedMetadata != null
+                    ? drift.Value(preservedMetadata)
+                    : const drift.Value.absent(),
                 etag: drift.Value(item.etag),
                 updatedAt: drift.Value(now),
               ),
@@ -906,59 +985,311 @@ class GoogleCalendarProvider implements CalendarProvider {
     }
   }
 
+  Future<void> _tombstoneExternalEventInDb(
+    AppDatabase db, {
+    ExternalCalendarEventEntry? existingRow,
+    required String externalEventId,
+    required bool hiddenLocally,
+    required bool readOnlyRemote,
+  }) async {
+    final now = DateTime.now();
+    final repo = AppRepository(db);
+    if (existingRow != null) {
+      Map<String, dynamic> metaMap = {};
+      if (existingRow.metadata != null &&
+          existingRow.metadata!.trim().isNotEmpty) {
+        try {
+          final parsed = jsonDecode(existingRow.metadata!);
+          if (parsed is Map) {
+            metaMap = Map<String, dynamic>.from(parsed);
+          }
+        } catch (e, st) {
+          AppLogger.debug(
+            'Metadados inválidos em externalCalendarEvents (${existingRow.id}): $e',
+            st,
+          );
+        }
+      }
+      if (hiddenLocally) metaMap['hiddenLocally'] = true;
+      if (readOnlyRemote) metaMap['readOnlyRemote'] = true;
+      final metaJson = metaMap.isEmpty ? null : jsonEncode(metaMap);
+      final nextRev = existingRow.revision + 1;
+      await (db.update(
+        db.externalCalendarEvents,
+      )..where((t) => t.id.equals(existingRow.id))).write(
+        ExternalCalendarEventsCompanion(
+          isDeletedExternal: const drift.Value(true),
+          deletedAt: drift.Value(now),
+          updatedAt: drift.Value(now),
+          revision: drift.Value(nextRev),
+          metadata: drift.Value(metaJson),
+        ),
+      );
+      await repo.recordSyncOperation(
+        entityType: 'external_calendar_events',
+        entityId: existingRow.id,
+        operation: 'DELETE',
+        payload: {
+          'id': existingRow.id,
+          'provider': existingRow.provider,
+          'calendar_id': existingRow.calendarId,
+          'external_event_id': existingRow.externalEventId,
+          'title': existingRow.title,
+          'start_time': existingRow.startTime.toUtc().toIso8601String(),
+          'end_time': existingRow.endTime.toUtc().toIso8601String(),
+          'is_deleted_external': true,
+          'metadata': metaJson,
+          'deleted_at': now.toUtc().toIso8601String(),
+          'updated_at': now.toUtc().toIso8601String(),
+          'created_at': existingRow.createdAt.toUtc().toIso8601String(),
+          'revision': nextRev,
+        },
+      );
+    }
+
+    final links =
+        await (db.select(db.calendarEventLinks)..where(
+              (t) =>
+                  t.externalEventId.equals(externalEventId) &
+                  t.provider.equals('google') &
+                  t.deletedAt.isNull(),
+            ))
+            .get();
+    for (final link in links) {
+      final nextRev = link.revision + 1;
+      await (db.update(
+        db.calendarEventLinks,
+      )..where((t) => t.id.equals(link.id))).write(
+        CalendarEventLinksCompanion(
+          deletedAt: drift.Value(now),
+          syncStatus: const drift.Value('synced'),
+          updatedAt: drift.Value(now),
+          revision: drift.Value(nextRev),
+        ),
+      );
+      await repo.recordSyncOperation(
+        entityType: 'calendar_event_links',
+        entityId: link.id,
+        operation: 'DELETE',
+        payload: {
+          'id': link.id,
+          'appointment_id': link.appointmentId,
+          'external_event_id': link.externalEventId,
+          'provider': link.provider,
+          'sync_status': 'synced',
+          'deleted_at': now.toUtc().toIso8601String(),
+          'updated_at': now.toUtc().toIso8601String(),
+          'created_at': link.createdAt.toUtc().toIso8601String(),
+          'revision': nextRev,
+        },
+      );
+    }
+  }
+
+  /// Exclui um evento do Google Calendar pelo [externalEventId] ou pelo ID exibido
+  /// (`external-calendar:<uuid>`). Quando a agenda é somente leitura (403/ACL) ou
+  /// este dispositivo não está autenticado no Google, oculta na Agenda com tombstone
+  /// E2EE e/ou enfileira execução delegada para dispositivo autorizado.
+  Future<ExternalEventDeleteResult> deleteExternalEventDetailed(
+    AppDatabase db,
+    String externalEventId, {
+    String? calendarIdOverride,
+    bool allowHideReadOnly = true,
+  }) async {
+    final normalizedRowId = externalEventId.startsWith('external-calendar:')
+        ? externalEventId.substring('external-calendar:'.length)
+        : null;
+    ExternalCalendarEventEntry? row;
+    if (normalizedRowId != null) {
+      row = await (db.select(
+        db.externalCalendarEvents,
+      )..where((t) => t.id.equals(normalizedRowId))).getSingleOrNull();
+    }
+    row ??=
+        await (db.select(db.externalCalendarEvents)..where(
+              (t) =>
+                  t.provider.equals('google') &
+                  t.externalEventId.equals(externalEventId),
+            ))
+            .getSingleOrNull();
+
+    final actualExternalId = row?.externalEventId ?? externalEventId;
+    final actualCalendarId =
+        (calendarIdOverride?.trim().isNotEmpty == true
+            ? calendarIdOverride!.trim()
+            : null) ??
+        row?.calendarId ??
+        await _getEffectiveCalendarId();
+
+    final readOnlyIds = await getReadOnlyCalendarIds();
+    final isKnownReadOnly = readOnlyIds.contains(actualCalendarId);
+    final api = await _getCalendarApi();
+
+    if (api == null) {
+      if (row == null && normalizedRowId == null) {
+        return const ExternalEventDeleteResult(
+          removed: false,
+          outcome: ExternalEventDeleteOutcome.failed,
+          message: 'Evento externo não localizado.',
+        );
+      }
+      final now = DateTime.now();
+      final actionId = _uuid.v4();
+      final reqId = _uuid.v4();
+      final payloadJson = jsonEncode({
+        'calendarId': actualCalendarId,
+        'externalEventId': actualExternalId,
+        'localExternalRowId': row?.id,
+      });
+      await db
+          .into(db.emailRemoteActions)
+          .insert(
+            EmailRemoteActionsCompanion.insert(
+              id: actionId,
+              accountId: 'google_calendar',
+              actionType: 'calendar_delete',
+              targetEntryId: drift.Value(row?.id ?? actualExternalId),
+              payloadJson: payloadJson,
+              clientRequestId: reqId,
+              status: const drift.Value('pending'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await AppRepository(db).recordSyncOperation(
+        entityType: 'email_remote_actions',
+        entityId: actionId,
+        operation: 'INSERT',
+        payload: {
+          'id': actionId,
+          'account_id': 'google_calendar',
+          'action_type': 'calendar_delete',
+          'target_entry_id': row?.id ?? actualExternalId,
+          'payload_json': payloadJson,
+          'client_request_id': reqId,
+          'status': 'pending',
+          'created_at': now.toUtc().toIso8601String(),
+          'updated_at': now.toUtc().toIso8601String(),
+          'revision': 1,
+        },
+      );
+      await _tombstoneExternalEventInDb(
+        db,
+        existingRow: row,
+        externalEventId: actualExternalId,
+        hiddenLocally: isKnownReadOnly,
+        readOnlyRemote: isKnownReadOnly,
+      );
+      return ExternalEventDeleteResult(
+        removed: true,
+        outcome: ExternalEventDeleteOutcome.queuedForRelay,
+        wasReadOnlyRemote: isKnownReadOnly,
+        calendarId: actualCalendarId,
+        message: 'Evento removido da Agenda; a exclusão no Google Calendar será efetivada assim que um dispositivo autorizado sincronizar.',
+      );
+    }
+
+    if (isKnownReadOnly) {
+      if (!allowHideReadOnly) {
+        return ExternalEventDeleteResult(
+          removed: false,
+          outcome: ExternalEventDeleteOutcome.failed,
+          wasReadOnlyRemote: true,
+          calendarId: actualCalendarId,
+          message: 'Agenda Google marcada como somente leitura.',
+        );
+      }
+      await _tombstoneExternalEventInDb(
+        db,
+        existingRow: row,
+        externalEventId: actualExternalId,
+        hiddenLocally: true,
+        readOnlyRemote: true,
+      );
+      return ExternalEventDeleteResult(
+        removed: true,
+        outcome: ExternalEventDeleteOutcome.hiddenReadOnlyOrLocal,
+        wasReadOnlyRemote: true,
+        calendarId: actualCalendarId,
+        message: 'Evento ocultado da Agenda em todos os dispositivos (calendário Google original é somente leitura).',
+      );
+    }
+
+    try {
+      await api.events.delete(actualCalendarId, actualExternalId);
+      await _tombstoneExternalEventInDb(
+        db,
+        existingRow: row,
+        externalEventId: actualExternalId,
+        hiddenLocally: false,
+        readOnlyRemote: false,
+      );
+      return ExternalEventDeleteResult(
+        removed: true,
+        outcome: ExternalEventDeleteOutcome.deletedRemotely,
+        calendarId: actualCalendarId,
+        message: 'Evento excluído do Google Calendar e da Agenda.',
+      );
+    } on gcal.DetailedApiRequestError catch (e) {
+      if (e.status == 404 || e.status == 410) {
+        await _tombstoneExternalEventInDb(
+          db,
+          existingRow: row,
+          externalEventId: actualExternalId,
+          hiddenLocally: false,
+          readOnlyRemote: false,
+        );
+        return ExternalEventDeleteResult(
+          removed: true,
+          outcome: ExternalEventDeleteOutcome.deletedRemotely,
+          calendarId: actualCalendarId,
+          message: 'Evento já removido do Google Calendar e limpo na Agenda.',
+        );
+      }
+      if (e.status == 403 && allowHideReadOnly) {
+        await setReadOnlyCalendarIds({...readOnlyIds, actualCalendarId});
+        await _tombstoneExternalEventInDb(
+          db,
+          existingRow: row,
+          externalEventId: actualExternalId,
+          hiddenLocally: true,
+          readOnlyRemote: true,
+        );
+        return ExternalEventDeleteResult(
+          removed: true,
+          outcome: ExternalEventDeleteOutcome.hiddenReadOnlyOrLocal,
+          wasReadOnlyRemote: true,
+          calendarId: actualCalendarId,
+          message: 'Sem permissão de escrita neste calendário Google; evento removido da sua Agenda E2EE.',
+        );
+      }
+      return ExternalEventDeleteResult(
+        removed: false,
+        outcome: ExternalEventDeleteOutcome.failed,
+        calendarId: actualCalendarId,
+        message: 'Erro da API Google (${e.status}): ${e.message}',
+      );
+    } catch (e, st) {
+      AppLogger.warning('Falha ao excluir evento no Google Calendar', e, st);
+      return ExternalEventDeleteResult(
+        removed: false,
+        outcome: ExternalEventDeleteOutcome.failed,
+        calendarId: actualCalendarId,
+        message: 'Falha ao excluir evento no Google Calendar: $e',
+      );
+    }
+  }
+
   @override
   Future<bool> deleteExternalEvent(
     AppDatabase db,
     String externalEventId,
   ) async {
-    final api = await _getCalendarApi();
-    if (api == null) return false;
-
-    final calendarId = await _getEffectiveCalendarId();
-    final readOnlyIds = await getReadOnlyCalendarIds();
-    if (readOnlyIds.contains(calendarId)) {
-      AppLogger.warning(
-        'Tentativa de exclusão em calendário Google marcado como somente leitura ($calendarId)',
-      );
-      return false;
-    }
-    try {
-      await api.events.delete(calendarId, externalEventId);
-      final now = DateTime.now();
-      await (db.update(db.calendarEventLinks)..where(
-            (t) =>
-                t.externalEventId.equals(externalEventId) &
-                t.provider.equals('google'),
-          ))
-          .write(
-            CalendarEventLinksCompanion(
-              deletedAt: drift.Value(now),
-              syncStatus: const drift.Value('synced'),
-              updatedAt: drift.Value(now),
-            ),
-          );
-      return true;
-    } on gcal.DetailedApiRequestError catch (e) {
-      if (e.status == 404 || e.status == 410) {
-        final now = DateTime.now();
-        await (db.update(db.calendarEventLinks)..where(
-              (t) =>
-                  t.externalEventId.equals(externalEventId) &
-                  t.provider.equals('google'),
-            ))
-            .write(
-              CalendarEventLinksCompanion(
-                deletedAt: drift.Value(now),
-                syncStatus: const drift.Value('synced'),
-                updatedAt: drift.Value(now),
-              ),
-            );
-        return true;
-      }
-      return false;
-    } catch (e, st) {
-      AppLogger.warning('Falha ao excluir evento no Google Calendar', e, st);
-      return false;
-    }
+    final res = await deleteExternalEventDetailed(
+      db,
+      externalEventId,
+      allowHideReadOnly: false,
+    );
+    return res.removed;
   }
 }

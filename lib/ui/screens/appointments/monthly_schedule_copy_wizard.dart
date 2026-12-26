@@ -13,6 +13,7 @@ class _CopyWizardRoutine {
   bool isExpanded;
   final String? personId;
   final String? notes;
+  final String? blockCategory;
 
   _CopyWizardRoutine({
     required this.id,
@@ -27,6 +28,7 @@ class _CopyWizardRoutine {
     required this.isExpanded,
     this.personId,
     this.notes,
+    this.blockCategory,
   });
 }
 
@@ -46,7 +48,10 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
               a.deletedAt == null &&
               a.status != 'cancelado' &&
               a.startTime.year == sourceYear &&
-              a.startTime.month == sourceMonth,
+              a.startTime.month == sourceMonth &&
+              !a.id.startsWith('external-calendar:') &&
+              !MinistrySchedulePolicy.isOfficialBanner(a) &&
+              (a.parentBlockId == null || a.parentBlockId!.trim().isEmpty),
         )
         .toList();
 
@@ -74,6 +79,7 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
             isExpanded: false,
             personId: a.personId,
             notes: a.locationNotes,
+            blockCategory: a.blockCategory,
           ),
         );
       }
@@ -620,31 +626,36 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
                                       Row(
                                         children: [
                                           Expanded(
-                                            child: DropdownButtonFormField<int>(
-                                              initialValue: r.weekday,
-                                              decoration: const InputDecoration(
-                                                labelText: 'Dia da Semana',
-                                                isDense: true,
-                                              ),
-                                              items: List.generate(7, (i) {
-                                                return DropdownMenuItem(
-                                                  value: i + 1,
-                                                  child: Text(
-                                                    weekdayLabels[i],
-                                                    style: const TextStyle(
-                                                      fontSize: 12,
-                                                    ),
-                                                  ),
-                                                );
-                                              }),
-                                              onChanged: (val) {
-                                                if (val != null) {
-                                                  setWizardState(
-                                                    () => r.weekday = val,
-                                                  );
-                                                }
-                                              },
-                                            ),
+                                            child:
+                                                SearchableDropdownFormField<
+                                                  int
+                                                >(
+                                                  initialValue: r.weekday,
+                                                  decoration:
+                                                      const InputDecoration(
+                                                        labelText:
+                                                            'Dia da Semana',
+                                                        isDense: true,
+                                                      ),
+                                                  items: List.generate(7, (i) {
+                                                    return DropdownMenuItem(
+                                                      value: i + 1,
+                                                      child: Text(
+                                                        weekdayLabels[i],
+                                                        style: const TextStyle(
+                                                          fontSize: 12,
+                                                        ),
+                                                      ),
+                                                    );
+                                                  }),
+                                                  onChanged: (val) {
+                                                    if (val != null) {
+                                                      setWizardState(
+                                                        () => r.weekday = val,
+                                                      );
+                                                    }
+                                                  },
+                                                ),
                                           ),
                                           const SizedBox(width: 8),
                                           Expanded(
@@ -703,7 +714,9 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
                                           Expanded(
                                             flex: 3,
                                             child:
-                                                DropdownButtonFormField<String>(
+                                                SearchableDropdownFormField<
+                                                  String
+                                                >(
                                                   initialValue: r.frequency,
                                                   decoration:
                                                       const InputDecoration(
@@ -769,92 +782,98 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
                                           const SizedBox(width: 8),
                                           Expanded(
                                             flex: 2,
-                                            child: DropdownButtonFormField<int>(
-                                              initialValue: r.durationMinutes,
-                                              decoration: const InputDecoration(
-                                                labelText: 'Duração',
-                                                isDense: true,
-                                              ),
-                                              items: const [
-                                                DropdownMenuItem(
-                                                  value: 15,
-                                                  child: Text(
-                                                    '15 min',
-                                                    style: TextStyle(
-                                                      fontSize: 12,
+                                            child:
+                                                SearchableDropdownFormField<
+                                                  int
+                                                >(
+                                                  initialValue:
+                                                      r.durationMinutes,
+                                                  decoration:
+                                                      const InputDecoration(
+                                                        labelText: 'Duração',
+                                                        isDense: true,
+                                                      ),
+                                                  items: const [
+                                                    DropdownMenuItem(
+                                                      value: 15,
+                                                      child: Text(
+                                                        '15 min',
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                        ),
+                                                      ),
                                                     ),
-                                                  ),
-                                                ),
-                                                DropdownMenuItem(
-                                                  value: 20,
-                                                  child: Text(
-                                                    '20 min',
-                                                    style: TextStyle(
-                                                      fontSize: 12,
+                                                    DropdownMenuItem(
+                                                      value: 20,
+                                                      child: Text(
+                                                        '20 min',
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                        ),
+                                                      ),
                                                     ),
-                                                  ),
-                                                ),
-                                                DropdownMenuItem(
-                                                  value: 30,
-                                                  child: Text(
-                                                    '30 min',
-                                                    style: TextStyle(
-                                                      fontSize: 12,
+                                                    DropdownMenuItem(
+                                                      value: 30,
+                                                      child: Text(
+                                                        '30 min',
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                        ),
+                                                      ),
                                                     ),
-                                                  ),
-                                                ),
-                                                DropdownMenuItem(
-                                                  value: 45,
-                                                  child: Text(
-                                                    '45 min',
-                                                    style: TextStyle(
-                                                      fontSize: 12,
+                                                    DropdownMenuItem(
+                                                      value: 45,
+                                                      child: Text(
+                                                        '45 min',
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                        ),
+                                                      ),
                                                     ),
-                                                  ),
-                                                ),
-                                                DropdownMenuItem(
-                                                  value: 60,
-                                                  child: Text(
-                                                    '60 min',
-                                                    style: TextStyle(
-                                                      fontSize: 12,
+                                                    DropdownMenuItem(
+                                                      value: 60,
+                                                      child: Text(
+                                                        '60 min',
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                        ),
+                                                      ),
                                                     ),
-                                                  ),
-                                                ),
-                                                DropdownMenuItem(
-                                                  value: 90,
-                                                  child: Text(
-                                                    '90 min',
-                                                    style: TextStyle(
-                                                      fontSize: 12,
+                                                    DropdownMenuItem(
+                                                      value: 90,
+                                                      child: Text(
+                                                        '90 min',
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                        ),
+                                                      ),
                                                     ),
-                                                  ),
-                                                ),
-                                                DropdownMenuItem(
-                                                  value: 120,
-                                                  child: Text(
-                                                    '120 min',
-                                                    style: TextStyle(
-                                                      fontSize: 12,
+                                                    DropdownMenuItem(
+                                                      value: 120,
+                                                      child: Text(
+                                                        '120 min',
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                        ),
+                                                      ),
                                                     ),
-                                                  ),
+                                                  ],
+                                                  onChanged: (val) {
+                                                    if (val != null) {
+                                                      setWizardState(
+                                                        () =>
+                                                            r.durationMinutes =
+                                                                val,
+                                                      );
+                                                    }
+                                                  },
                                                 ),
-                                              ],
-                                              onChanged: (val) {
-                                                if (val != null) {
-                                                  setWizardState(
-                                                    () =>
-                                                        r.durationMinutes = val,
-                                                  );
-                                                }
-                                              },
-                                            ),
                                           ),
                                         ],
                                       ),
                                       if (r.frequency == '2x_semana') ...[
                                         const SizedBox(height: 8),
-                                        DropdownButtonFormField<int>(
+                                        SearchableDropdownFormField<int>(
                                           initialValue: r.secondWeekday,
                                           decoration: const InputDecoration(
                                             labelText: 'Segundo Dia da Semana (para 2x/semana)',
@@ -929,6 +948,9 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
                           (r) => r.isEnabled,
                         )) {
                           final dates = calculateRoutineDates(r);
+                          final seriesId = dates.length > 1
+                              ? const Uuid().v4()
+                              : null;
                           for (final targetDt in dates) {
                             final hasDuplicate = targetExistingAppts.any((
                               existing,
@@ -958,6 +980,9 @@ extension _AppointmentsMonthlyCopyWizard on _AppointmentsScreenState {
                               durationMinutes: r.durationMinutes,
                               status: 'confirmado',
                               locationNotes: r.notes,
+                              recurrenceSeriesId: seriesId,
+                              recurrenceRule: r.frequency,
+                              blockCategory: r.blockCategory,
                             );
                             totalCreated++;
                           }

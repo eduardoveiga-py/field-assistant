@@ -33,8 +33,70 @@ class TerritoryLandmark {
 
   /// Validador de coordenadas geográficas
   static bool isValidCoordinate(double? lat, double? lng) {
-    if (lat == null || lng == null) return false;
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite) {
+      return false;
+    }
     return lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0;
+  }
+
+  /// Faz o parsing tolerante de coordenadas digitadas manualmente (inclui vírgula decimal PT-BR,
+  /// pares `"lat, lng"` colados ou links do Google Maps `@lat,lng` / `q=lat,lng`).
+  static ({double? latitude, double? longitude, String? error})
+  parseCoordinateInputs(String rawLat, String rawLng) {
+    final trimmedLat = rawLat.trim();
+    final trimmedLng = rawLng.trim();
+
+    if (trimmedLat.isEmpty && trimmedLng.isEmpty) {
+      return (latitude: null, longitude: null, error: null);
+    }
+
+    // Se usuário colou URL do Google Maps ou par "lat, lng" em um dos campos:
+    final combinedSource = trimmedLng.isEmpty
+        ? trimmedLat
+        : (trimmedLat.isEmpty ? trimmedLng : '');
+    if (combinedSource.isNotEmpty) {
+      final pairMatch = RegExp(
+        r'(?:@|[?&](?:q|ll|query|center)=|^\s*)(-?\d+(?:[.,]\d+)?)\s*[,;\s]\s*(-?\d+(?:[.,]\d+)?)',
+      ).firstMatch(combinedSource);
+      if (pairMatch != null) {
+        final parsedLat = double.tryParse(
+          pairMatch.group(1)!.replaceAll(',', '.'),
+        );
+        final parsedLng = double.tryParse(
+          pairMatch.group(2)!.replaceAll(',', '.'),
+        );
+        if (isValidCoordinate(parsedLat, parsedLng)) {
+          return (latitude: parsedLat, longitude: parsedLng, error: null);
+        }
+        return (
+          latitude: null,
+          longitude: null,
+          error: 'Coordenadas fora da faixa válida (-90..90 e -180..180).',
+        );
+      }
+    }
+
+    if (trimmedLat.isEmpty || trimmedLng.isEmpty) {
+      return (
+        latitude: null,
+        longitude: null,
+        error:
+            'Informe Latitude e Longitude juntas (ou deixe ambas em branco).',
+      );
+    }
+
+    final normalizedLat = trimmedLat.replaceAll(',', '.');
+    final normalizedLng = trimmedLng.replaceAll(',', '.');
+    final lat = double.tryParse(normalizedLat);
+    final lng = double.tryParse(normalizedLng);
+    if (lat == null || lng == null || !isValidCoordinate(lat, lng)) {
+      return (
+        latitude: null,
+        longitude: null,
+        error: 'Coordenadas inválidas. Use números válidos (ex: -4.2612 e -69.9412).',
+      );
+    }
+    return (latitude: lat, longitude: lng, error: null);
   }
 
   /// Retorna true apenas se o ponto possuir coordenadas geográficas reais e válidas
@@ -217,6 +279,10 @@ class LandmarkManager {
     double? longitude,
     String? notes,
   }) async {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw ArgumentError('Nome do ponto de referência é obrigatório.');
+    }
     final id = _uuid.v4();
     final now = DateTime.now().toUtc();
 
@@ -229,7 +295,7 @@ class LandmarkManager {
 
     final landmark = TerritoryLandmark(
       id: id,
-      name: name.trim(),
+      name: trimmedName,
       category: category,
       address: address,
       latitude: cleanLat,
@@ -244,7 +310,7 @@ class LandmarkManager {
           .insert(
             TerritoryLandmarksCompanion.insert(
               id: id,
-              name: name.trim(),
+              name: trimmedName,
               category: category,
               address: Value(address),
               latitude: Value(cleanLat),
@@ -373,11 +439,19 @@ class LandmarkManager {
 
     await _refresh();
   }
+
+  void dispose() {
+    if (!_landmarksController.isClosed) {
+      _landmarksController.close();
+    }
+  }
 }
 
 final landmarkManagerProvider = Provider<LandmarkManager>((ref) {
   final repo = ref.watch(repositoryProvider);
-  return LandmarkManager(repo.db);
+  final mgr = LandmarkManager(repo.db);
+  ref.onDispose(mgr.dispose);
+  return mgr;
 });
 
 final landmarksStreamProvider = StreamProvider<List<TerritoryLandmark>>((ref) {

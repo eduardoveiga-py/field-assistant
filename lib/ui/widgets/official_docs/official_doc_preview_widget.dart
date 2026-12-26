@@ -33,6 +33,10 @@ class OfficialDocPreviewWidget extends StatelessWidget {
     return Color(0xFF000000 | parsed);
   }
 
+  static Color _mixColor(Color base, Color target, double amount) {
+    return Color.lerp(base, target, amount) ?? base;
+  }
+
   @override
   Widget build(BuildContext context) {
     final style = OfficialDocLayoutStyle.fromId(doc.layoutStyleId);
@@ -127,28 +131,19 @@ class OfficialDocPreviewWidget extends StatelessWidget {
               ],
               if (style == OfficialDocLayoutStyle.stationeryWatermark &&
                   showHeader) ...[
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: Container(
-                    height: 112,
-                    color: Color.alphaBlend(
-                      primary.withValues(alpha: 0.06),
-                      Colors.white,
-                    ),
-                  ),
-                ),
                 Positioned.fill(
                   child: IgnorePointer(
                     child: Center(
                       child: Transform.rotate(
                         angle: -0.35,
                         child: Text(
-                          header!.extractedCode,
+                          (header?.topSubtitle.trim().isNotEmpty ?? false)
+                              ? header!.topSubtitle.trim()
+                              : (header?.extractedCode ?? ''),
+                          textAlign: TextAlign.center,
                           style: TextStyle(
                             fontFamily: headerFamily,
-                            fontSize: 96,
+                            fontSize: 44,
                             fontWeight: FontWeight.w700,
                             color: primary.withValues(alpha: 0.045),
                           ),
@@ -279,25 +274,26 @@ class OfficialDocPreviewWidget extends StatelessWidget {
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           decoration: BoxDecoration(
-            color: const Color(0xFF0F294A),
+            color: _mixColor(primary, const Color(0xFF0B192C), 0.58),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
+                flex: 3,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (header.topSubtitle.isNotEmpty)
                       Text(
-                        header.topSubtitle,
+                        header.topSubtitle.toUpperCase(),
                         style: TextStyle(
                           fontFamily: headerFamily,
-                          fontSize: 10.5,
+                          fontSize: 10,
                           fontWeight: FontWeight.w700,
-                          letterSpacing: 0.8,
-                          color: const Color(0xFF93C5FD),
+                          letterSpacing: 0.9,
+                          color: _mixColor(accent, Colors.white, 0.58),
                         ),
                       ),
                     const SizedBox(height: 2),
@@ -305,7 +301,7 @@ class OfficialDocPreviewWidget extends StatelessWidget {
                       header.mainTitle,
                       style: TextStyle(
                         fontFamily: headerFamily,
-                        fontSize: 20,
+                        fontSize: 19,
                         fontWeight: FontWeight.w700,
                         color: Colors.white,
                       ),
@@ -313,29 +309,35 @@ class OfficialDocPreviewWidget extends StatelessWidget {
                   ],
                 ),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  for (final line in addr)
-                    Text(
-                      line,
-                      style: TextStyle(
-                        fontFamily: headerFamily,
-                        fontSize: 10.5,
-                        color: const Color(0xFFE2E8F0),
+              const SizedBox(width: 12),
+              Flexible(
+                flex: 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    for (final line in addr)
+                      Text(
+                        line,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: headerFamily,
+                          fontSize: 10,
+                          color: const Color(0xFFE2E8F0),
+                        ),
                       ),
-                    ),
-                  if (header.contactEmail.trim().isNotEmpty)
-                    Text(
-                      header.contactEmail.trim(),
-                      style: TextStyle(
-                        fontFamily: headerFamily,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        color: const Color(0xFF93C5FD),
+                    if (header.contactEmail.trim().isNotEmpty)
+                      Text(
+                        header.contactEmail.trim(),
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: headerFamily,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: _mixColor(accent, Colors.white, 0.58),
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),
@@ -447,29 +449,35 @@ class OfficialDocPreviewWidget extends StatelessWidget {
                   ],
                 ),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  for (final line in addr)
-                    Text(
-                      line,
-                      style: TextStyle(
-                        fontFamily: headerFamily,
-                        fontSize: 10,
-                        color: const Color(0xFF475569),
+              const SizedBox(width: 12),
+              Flexible(
+                flex: 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    for (final line in addr)
+                      Text(
+                        line,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: headerFamily,
+                          fontSize: 10,
+                          color: const Color(0xFF475569),
+                        ),
                       ),
-                    ),
-                  if (header.contactEmail.isNotEmpty)
-                    Text(
-                      header.contactEmail,
-                      style: TextStyle(
-                        fontFamily: headerFamily,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: primary,
+                    if (header.contactEmail.isNotEmpty)
+                      Text(
+                        header.contactEmail,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: headerFamily,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: primary,
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),
@@ -477,68 +485,77 @@ class OfficialDocPreviewWidget extends StatelessWidget {
 
       case OfficialDocLayoutStyle.stationeryWatermark:
         return Container(
-          padding: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
+            color: Color.alphaBlend(
+              primary.withValues(alpha: 0.055),
+              Colors.white,
+            ),
+            borderRadius: BorderRadius.circular(6),
             border: Border(
+              top: BorderSide(color: primary, width: 2),
               bottom: BorderSide(color: primary.withValues(alpha: 0.35)),
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (header.topSubtitle.isNotEmpty)
-                        Text(
-                          header.topSubtitle,
-                          style: TextStyle(
-                            fontFamily: headerFamily,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            color: accent,
-                          ),
-                        ),
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (header.topSubtitle.isNotEmpty)
                       Text(
-                        header.mainTitle,
+                        header.topSubtitle,
                         style: TextStyle(
                           fontFamily: headerFamily,
-                          fontSize: 20,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: accent,
+                        ),
+                      ),
+                    Text(
+                      header.mainTitle,
+                      style: TextStyle(
+                        fontFamily: headerFamily,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF0F172A),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Flexible(
+                flex: 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    for (final line in addr)
+                      Text(
+                        line,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: headerFamily,
+                          fontSize: 10,
+                          color: const Color(0xFF475569),
+                        ),
+                      ),
+                    if (header.contactEmail.isNotEmpty)
+                      Text(
+                        header.contactEmail,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: headerFamily,
+                          fontSize: 10,
                           fontWeight: FontWeight.w700,
                           color: primary,
                         ),
                       ),
-                    ],
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      for (final line in addr)
-                        Text(
-                          line,
-                          style: TextStyle(
-                            fontFamily: headerFamily,
-                            fontSize: 10,
-                            color: const Color(0xFF475569),
-                          ),
-                        ),
-                      if (header.contactEmail.isNotEmpty)
-                        Text(
-                          header.contactEmail,
-                          style: TextStyle(
-                            fontFamily: headerFamily,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color: primary,
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),
@@ -589,29 +606,35 @@ class OfficialDocPreviewWidget extends StatelessWidget {
                   ],
                 ),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  for (final line in addr)
-                    Text(
-                      line,
-                      style: TextStyle(
-                        fontFamily: headerFamily,
-                        fontSize: 10.5,
-                        color: const Color(0xFF475569),
+              const SizedBox(width: 12),
+              Flexible(
+                flex: 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    for (final line in addr)
+                      Text(
+                        line,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: headerFamily,
+                          fontSize: 10,
+                          color: const Color(0xFF475569),
+                        ),
                       ),
-                    ),
-                  if (header.contactEmail.trim().isNotEmpty)
-                    Text(
-                      header.contactEmail.trim(),
-                      style: TextStyle(
-                        fontFamily: headerFamily,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        color: primary,
+                    if (header.contactEmail.trim().isNotEmpty)
+                      Text(
+                        header.contactEmail.trim(),
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: headerFamily,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: primary,
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),
@@ -883,6 +906,14 @@ class OfficialDocPreviewWidget extends StatelessWidget {
             ),
           );
           break;
+        case OfficialBlockKind.divider:
+          widgets.add(
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Divider(height: 1, color: Color(0xFFCBD5E1)),
+            ),
+          );
+          break;
         case OfficialBlockKind.paragraph:
           widgets.add(
             Padding(
@@ -951,22 +982,25 @@ class OfficialDocPreviewWidget extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     SizedBox(
-                      height: 36,
+                      height: 46,
                       child: Center(
                         child: pngBytes != null
                             ? Image.memory(
                                 pngBytes,
-                                height: 34,
+                                height: 40,
                                 fit: BoxFit.contain,
                               )
-                            : Text(
-                                slot.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontFamily: sigFont,
-                                  fontSize: 22,
-                                  color: const Color(0xFF0F172A),
+                            : FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  slot.name,
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontFamily: sigFont,
+                                    fontSize: 22,
+                                    height: 1.2,
+                                    color: const Color(0xFF0F294A),
+                                  ),
                                 ),
                               ),
                       ),

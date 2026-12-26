@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
+import 'package:sqlite3/sqlite3.dart' as sql;
 import 'package:ministerio_pessoal/database/app_database.dart';
 import 'package:ministerio_pessoal/database/repository.dart';
 import 'package:ministerio_pessoal/database/connection/connection.dart';
@@ -375,6 +376,110 @@ void main() {
         equals('Levar folheto sobre o futuro'),
       );
       expect(updatedPerson?.revision, equals(initialPerson.revision + 1));
+    });
+
+    test('Migração de banco legado v9->v11 com colunas ausentes e NULLs não falha com Null check operator', () async {
+      final raw = sql.sqlite3.openInMemory();
+      raw.execute('PRAGMA user_version = 9;');
+      raw.execute('''
+          CREATE TABLE people (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            first_contact_at INTEGER NOT NULL,
+            status TEXT,
+            tags TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER,
+            revision INTEGER
+          );
+          INSERT INTO people (id, name, first_contact_at, status, tags, created_at, updated_at, revision)
+          VALUES ('p1', 'Ana Silva', 1700000000, NULL, NULL, 1700000000, 1700000000, NULL);
+
+          CREATE TABLE app_kv_store (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          );
+
+          CREATE TABLE knowledge_areas (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            sort_order INTEGER,
+            is_archived INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER,
+            revision INTEGER
+          );
+
+          CREATE TABLE knowledge_notes (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
+            tags TEXT,
+            is_favorite INTEGER,
+            review_level INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER,
+            revision INTEGER
+          );
+          INSERT INTO knowledge_notes (id, title, tags, is_favorite, review_level, created_at, updated_at, revision)
+          VALUES ('n1', 'Nota Legada', 'Nota Tag', NULL, NULL, 1700000000, 1700000000, NULL);
+
+          CREATE TABLE appointments (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            start_time INTEGER NOT NULL,
+            end_time INTEGER NOT NULL,
+            duration_minutes INTEGER,
+            status TEXT,
+            is_provisional INTEGER,
+            task_id TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER,
+            revision INTEGER
+          );
+
+          CREATE TABLE app_languages (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            code TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            diacritics TEXT,
+            is_default INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+
+          CREATE TABLE ticuna_tags (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL
+          );
+          INSERT INTO ticuna_tags (id, name, created_at)
+          VALUES ('t1', 'Teste Legado', '2026-01-01T00:00:00Z');
+        ''');
+
+      final upgradedDb = AppDatabase.forTesting(NativeDatabase.opened(raw));
+      addTearDown(() async => upgradedDb.close());
+
+      await upgradedDb.customSelect('SELECT 1').get();
+      final tags = await upgradedDb.select(upgradedDb.ticunaTags).get();
+      expect(tags.single.name, 'teste-legado');
+      expect(tags.single.revision, 1);
+
+      final peopleRows = await upgradedDb.select(upgradedDb.people).get();
+      expect(peopleRows.single.tags, '[]');
+      expect(peopleRows.single.revision, 1);
+
+      final notesRows = await upgradedDb
+          .select(upgradedDb.knowledgeNotes)
+          .get();
+      expect(notesRows.single.tags, '["nota-tag"]');
+      expect(notesRows.single.propertiesJson, '{}');
+      expect(notesRows.single.revision, 1);
     });
   });
 }

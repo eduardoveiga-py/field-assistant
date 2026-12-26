@@ -20,6 +20,22 @@ String? _pendingMediaKvKey(String tableName, String entityId) {
   }
 }
 
+final Map<String, Uint8List> _webLargeDocSessionCache = <String, Uint8List>{};
+const int _webLargeDocCacheMaxEntries = 6;
+
+/// Recupera bytes de documentos > 4 MiB baixados nesta sessão na Web/PWA
+/// (evita estourar a cota de base64 do IndexedDB/SQLite no Safari do iPad).
+Uint8List? getCachedWebDocumentBytes(String entityId) =>
+    _webLargeDocSessionCache[entityId];
+
+void _cacheWebLargeDocumentBytes(String entityId, Uint8List bytes) {
+  _webLargeDocSessionCache.remove(entityId);
+  _webLargeDocSessionCache[entityId] = bytes;
+  while (_webLargeDocSessionCache.length > _webLargeDocCacheMaxEntries) {
+    _webLargeDocSessionCache.remove(_webLargeDocSessionCache.keys.first);
+  }
+}
+
 mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
   @override
   Future<EncryptedMediaTransfer?> _getEncryptedMediaTransfer(
@@ -631,6 +647,11 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
                   updatedAt: drift.Value(DateTime.now().toUtc()),
                 ),
               );
+        } else {
+          // Documentos > 4 MiB na Web/iPad PWA ficam em cache de sessão em RAM
+          // para abrir imediatamente sem serem descartados silenciosamente nem
+          // estourar a cota de base64 do IndexedDB/Safari!
+          _cacheWebLargeDocumentBytes(entityId, bytes);
         }
         await _clearPendingMediaDownload(tableName, entityId);
         return true;

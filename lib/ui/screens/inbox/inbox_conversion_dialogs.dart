@@ -36,16 +36,17 @@ extension _InboxConversionDialogs on _InboxScreenState {
                     children: [
                       TextField(
                         controller: titleCtrl,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Título da Tarefa',
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
+                          suffixIcon: EmojiFieldButton(controller: titleCtrl),
                         ),
                       ),
                       const SizedBox(height: 12),
                       Row(
                         children: [
                           Expanded(
-                            child: DropdownButtonFormField<String>(
+                            child: SearchableDropdownFormField<String>(
                               initialValue: priority,
                               decoration: const InputDecoration(
                                 labelText: 'Prioridade',
@@ -75,7 +76,7 @@ extension _InboxConversionDialogs on _InboxScreenState {
                           ),
                           const SizedBox(width: 12),
                           Expanded(
-                            child: DropdownButtonFormField<String>(
+                            child: SearchableDropdownFormField<String>(
                               initialValue: category,
                               decoration: const InputDecoration(
                                 labelText: 'Categoria',
@@ -297,9 +298,10 @@ extension _InboxConversionDialogs on _InboxScreenState {
                 children: [
                   TextField(
                     controller: titleCtrl,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Título da Nota',
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
+                      suffixIcon: EmojiFieldButton(controller: titleCtrl),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -475,7 +477,7 @@ extension _InboxConversionDialogs on _InboxScreenState {
                       ),
                     ),
                     const SizedBox(height: 14),
-                    DropdownButtonFormField<String>(
+                    SearchableDropdownFormField<String>(
                       initialValue: category,
                       decoration: const InputDecoration(
                         labelText: 'Categoria Sugerida',

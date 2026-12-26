@@ -180,7 +180,7 @@ extension _InboxEmailCard on _InboxScreenState {
                               : Colors.grey,
                         ),
                       ),
-                      PopupMenuButton<String>(
+                      SearchablePopupMenuButton<String>(
                         icon: const Icon(Icons.more_vert, size: 16),
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
@@ -300,12 +300,52 @@ extension _InboxEmailCard on _InboxScreenState {
 
                   if (msg.isDraft ||
                       isHub ||
+                      msg.isPendingRelay ||
+                      (msg.relayError?.isNotEmpty ?? false) ||
                       (accBadge != null && accBadge.isNotEmpty)) ...[
                     const SizedBox(height: 3),
                     Wrap(
                       spacing: 4,
                       runSpacing: 2,
                       children: [
+                        if (msg.isPendingRelay)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.indigo.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              'Aguardando dispositivo',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.indigo,
+                              ),
+                            ),
+                          ),
+                        if (msg.relayError?.isNotEmpty ?? false)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.red.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              'Falha no servidor',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.red,
+                              ),
+                            ),
+                          ),
                         if (msg.isDraft)
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -493,7 +533,7 @@ extension _InboxEmailCard on _InboxScreenState {
           st,
         );
       }
-      return (bytes: rawBytes, filePath: hasPath ? rawPath : null, error: null);
+      return (bytes: rawBytes, filePath: null, error: null);
     }
 
     // Consulta cache offline antes de ir à rede.
@@ -505,7 +545,7 @@ extension _InboxEmailCard on _InboxScreenState {
       );
       if (cached != null && cached.isNotEmpty) {
         att['rawBytes'] = cached;
-        return (bytes: cached, filePath: hasPath ? rawPath : null, error: null);
+        return (bytes: cached, filePath: null, error: null);
       }
     } catch (e, st) {
       AppLogger.warning(
@@ -515,10 +555,14 @@ extension _InboxEmailCard on _InboxScreenState {
       );
     }
 
-    if (hasPath) {
+    // Só retorna filePath local se o arquivo físico realmente existir e tiver bytes.
+    // Referências remotas do Exchange (ou nomes salvos em `path` na Web) nunca devem
+    // bloquear o download sob demanda.
+    if (hasPath && !kIsWeb) {
       try {
         final localBytes = await readMediaBytes(rawPath);
         if (localBytes != null && localBytes.isNotEmpty) {
+          att['rawBytes'] = localBytes;
           return (bytes: localBytes, filePath: rawPath, error: null);
         }
       } catch (e, st) {
@@ -527,63 +571,179 @@ extension _InboxEmailCard on _InboxScreenState {
           st,
         );
       }
-      return (bytes: null, filePath: rawPath, error: null);
     }
 
-    final attachmentId = att['attachmentId'] as String?;
-    if (attachmentId != null && attachmentId.isNotEmpty) {
+    String? lastError;
+
+    // 1) Se o e-mail teve anexos grandes (>700 KiB) movidos para o Vault E2EE, tenta hidratar sob demanda.
+    if (SupabaseSyncService.isInitialized) {
       try {
-        final acc = accounts.cast<EmailAccount?>().firstWhere(
-          (a) =>
-              a?.email.toLowerCase() == (msg.accountEmail ?? '').toLowerCase(),
-          orElse: () => accounts.cast<EmailAccount?>().firstWhere(
-            (a) => a?.isOAuth == true,
-            orElse: () => null,
-          ),
-        );
-        if (acc != null) {
-          Uint8List? downloaded;
-          if (acc.incomingProtocol == 'gmail_api') {
-            downloaded = await GmailOAuthService().downloadAttachment(
-              accountId: acc.id,
-              messageId: msg.id,
-              attachmentId: attachmentId,
+        final ok = await ref
+            .read(supabaseSyncServiceProvider)
+            .downloadEncryptedMediaOnDemand(
+              tableName: 'inbox_entries',
+              entityId: entryId,
+              interactive: true,
             );
-          } else if (acc.incomingProtocol == 'microsoft_graph') {
-            downloaded = await MicrosoftOAuthService().downloadAttachment(
-              accountId: acc.id,
-              messageId: msg.id,
-              attachmentId: attachmentId,
-            );
-          }
-          if (downloaded != null && downloaded.isNotEmpty) {
-            att['rawBytes'] = downloaded;
-            try {
-              await EmailOfflineCacheService.cacheAttachmentBytes(
-                db: db,
-                entryId: entryId,
-                attachmentKey: attKey,
-                fileName: name,
-                mimeType: mimeType,
-                bytes: downloaded,
-              );
-            } catch (e, st) {
-              AppLogger.warning(
-                'Anexo baixado, mas falha ao persistir cache offline ($name)',
-                e,
-                st,
-              );
+        if (ok) {
+          final refreshed = await (db.select(
+            db.inboxEntries,
+          )..where((t) => t.id.equals(entryId))).getSingleOrNull();
+          if (refreshed != null && refreshed.metadata.isNotEmpty) {
+            final meta = jsonDecode(refreshed.metadata);
+            if (meta is Map && meta['email'] is Map) {
+              final emailMap = meta['email'] as Map;
+              final refreshedAtts = emailMap['attachments'];
+              if (refreshedAtts is List && index < refreshedAtts.length) {
+                final refreshedAtt = refreshedAtts[index];
+                final b64 = refreshedAtt is Map
+                    ? refreshedAtt['base64']?.toString()
+                    : null;
+                if (b64 != null && b64.isNotEmpty) {
+                  final decoded = base64.decode(
+                    b64.trim().replaceAll(RegExp(r'\s+'), ''),
+                  );
+                  if (decoded.isNotEmpty) {
+                    att['base64'] = b64;
+                    att['rawBytes'] = decoded;
+                    await EmailOfflineCacheService.cacheAttachmentBytes(
+                      db: db,
+                      entryId: entryId,
+                      attachmentKey: attKey,
+                      fileName: name,
+                      mimeType: mimeType,
+                      bytes: decoded,
+                    );
+                    return (bytes: decoded, filePath: null, error: null);
+                  }
+                }
+              }
             }
-            return (bytes: downloaded, filePath: null, error: null);
           }
+        }
+      } catch (e, st) {
+        lastError = 'Falha ao hidratar anexo da nuvem E2EE: $e';
+        AppLogger.warning(
+          'Falha ao baixar metadados E2EE do e-mail ($entryId) sob demanda',
+          e,
+          st,
+        );
+      }
+    }
+
+    // 2) Download direto sob demanda no provedor (Exchange, Gmail API ou Microsoft Graph).
+    final attachmentId = att['attachmentId']?.toString().trim() ?? '';
+    final rawFileRef = att['fileReference']?.toString().trim() ?? '';
+    final targetEmail = (msg.accountEmail ?? '').trim().toLowerCase();
+    final matchedAcc = targetEmail.isNotEmpty
+        ? accounts.firstWhereOrNull(
+            (a) => a.email.trim().toLowerCase() == targetEmail,
+          )
+        : null;
+    final effectiveFileRef = rawFileRef.isNotEmpty
+        ? rawFileRef
+        : ((matchedAcc?.isExchange == true && hasPath && rawPath != name)
+              ? rawPath
+              : '');
+    final effectiveMessageId =
+        (msg.remoteId != null && msg.remoteId!.trim().isNotEmpty)
+        ? msg.remoteId!.trim()
+        : msg.id;
+
+    if (matchedAcc != null &&
+        (attachmentId.isNotEmpty || effectiveFileRef.isNotEmpty)) {
+      try {
+        Uint8List? downloaded;
+        if (matchedAcc.isExchange && effectiveFileRef.isNotEmpty) {
+          if (kIsWeb) {
+            return (
+              bytes: null,
+              filePath: null,
+              error: 'Anexos Exchange não podem ser baixados diretamente no navegador Web. Abra o app no iPhone/iPad/Desktop ou sincronize o anexo via E2EE.',
+            );
+          }
+          final pass = await EmailAccountsManager.getAccountPassword(
+            matchedAcc.id,
+            db,
+          );
+          if (pass == null || pass.trim().isEmpty) {
+            return (
+              bytes: null,
+              filePath: null,
+              error:
+                  'Senha da conta ${matchedAcc.name} não encontrada neste dispositivo.',
+            );
+          }
+          const storage = FlutterSecureStorage();
+          final deviceId =
+              (await storage.read(key: 'jw_eas_device_id')) ??
+              const Uuid().v4();
+          final session = ExchangeProtocolSession(
+            host: matchedAcc.incomingHost,
+            username: matchedAcc.username,
+            password: pass,
+            deviceId: deviceId,
+          );
+          try {
+            downloaded = await session.downloadAttachmentBytes(
+              effectiveFileRef,
+            );
+          } finally {
+            session.close();
+          }
+        } else if (matchedAcc.incomingProtocol == 'gmail_api' &&
+            attachmentId.isNotEmpty) {
+          downloaded = await GmailOAuthService().downloadAttachment(
+            accountId: matchedAcc.id,
+            messageId: effectiveMessageId,
+            attachmentId: attachmentId,
+            allowInteractiveRefresh: true,
+          );
+        } else if (matchedAcc.incomingProtocol == 'microsoft_graph' &&
+            attachmentId.isNotEmpty) {
+          downloaded = await MicrosoftOAuthService().downloadAttachment(
+            accountId: matchedAcc.id,
+            messageId: effectiveMessageId,
+            attachmentId: attachmentId,
+          );
+        }
+
+        if (downloaded != null && downloaded.isNotEmpty) {
+          att['rawBytes'] = downloaded;
+          try {
+            await EmailOfflineCacheService.cacheAttachmentBytes(
+              db: db,
+              entryId: entryId,
+              attachmentKey: attKey,
+              fileName: name,
+              mimeType: mimeType,
+              bytes: downloaded,
+            );
+          } catch (e, st) {
+            AppLogger.warning(
+              'Anexo baixado, mas falha ao persistir cache offline ($name)',
+              e,
+              st,
+            );
+          }
+          return (bytes: downloaded, filePath: null, error: null);
         }
       } catch (e, st) {
         AppLogger.warning('Falha ao baixar anexo sob demanda ($name)', e, st);
         return (bytes: null, filePath: null, error: e.toString());
       }
+    } else if (matchedAcc == null &&
+        (attachmentId.isNotEmpty || effectiveFileRef.isNotEmpty)) {
+      return (
+        bytes: null,
+        filePath: null,
+        error: targetEmail.isEmpty
+            ? 'Conta de e-mail não identificada neste anexo.'
+            : 'Conta "$targetEmail" não está configurada neste dispositivo para baixar o anexo.',
+      );
     }
 
-    return (bytes: null, filePath: null, error: null);
+    return (bytes: null, filePath: null, error: lastError);
   }
 
   Future<void> _openAttachment(
@@ -686,6 +846,415 @@ extension _InboxEmailCard on _InboxScreenState {
           backgroundColor: Colors.red,
         ),
       );
+    }
+  }
+
+  /// Exibe menu completo de ações para qualquer anexo de e-mail:
+  /// abrir, salvar em Documentos, transformar em Tarefa/Ação, criar Nota,
+  /// enviar para Pesquisa ou baixar arquivo.
+  Future<void> _showEmailAttachmentActionsSheet(
+    BuildContext hostContext,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+    List<EmailAccount>? accounts,
+  }) async {
+    final name = att['name']?.toString().trim().isNotEmpty == true
+        ? att['name'].toString().trim()
+        : 'anexo_${index + 1}';
+    final isPdf = name.toLowerCase().endsWith('.pdf');
+    final sizeVal = att['size'];
+    final sizeNum = sizeVal is num ? sizeVal : null;
+    final sizeLabel = sizeNum != null && sizeNum > 0
+        ? '${(sizeNum / 1024).toStringAsFixed(1)} KB'
+        : null;
+
+    await showModalBottomSheet<void>(
+      context: hostContext,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                isPdf
+                    ? Icons.picture_as_pdf_rounded
+                    : Icons.attach_file_rounded,
+                color: isPdf ? Colors.redAccent : AppTheme.primaryBlue,
+              ),
+              title: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(
+                ['De: ${msg.from}', ?sizeLabel].join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              key: const Key('att_action_open'),
+              leading: const Icon(Icons.visibility_outlined),
+              title: const Text('Abrir / Visualizar'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                final accs =
+                    accounts ??
+                    await EmailAccountsManager.loadAccounts(
+                      ref.read(repositoryProvider).db,
+                    );
+                if (!hostContext.mounted) return;
+                await _openAttachment(
+                  hostContext,
+                  msg,
+                  att,
+                  accs,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
+              key: const Key('att_action_save_docs'),
+              leading: const Icon(Icons.folder_copy_outlined),
+              title: const Text('Salvar nos Documentos (Base / Drive)'),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                _archiveAttachmentToKnowledgeAndDrive(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
+              key: const Key('att_action_to_task'),
+              leading: const Icon(Icons.task_alt_rounded),
+              title: const Text('Transformar em Ação / Tarefa'),
+              subtitle: const Text(
+                'Cria uma tarefa vinculada a este e-mail e ao anexo',
+                style: TextStyle(fontSize: 12),
+              ),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                await _convertAttachmentToTask(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
+              key: const Key('att_action_to_note'),
+              leading: const Icon(Icons.note_add_outlined),
+              title: const Text('Salvar como Nota de Conhecimento'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                await _convertAttachmentToNote(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
+              key: const Key('att_action_to_research'),
+              leading: const Icon(Icons.auto_stories_outlined),
+              title: const Text('Enviar para Pesquisa'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                await _convertAttachmentToResearch(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
+              key: const Key('att_action_download'),
+              leading: const Icon(Icons.download_rounded),
+              title: const Text('Baixar / Salvar Arquivo'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                await _downloadEmailAttachment(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _convertAttachmentToTask(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+  }) async {
+    final name = att['name']?.toString().trim().isNotEmpty == true
+        ? att['name'].toString().trim()
+        : 'Anexo';
+    final titleCtrl = TextEditingController(text: 'Revisar: $name');
+    final descCtrl = TextEditingController(
+      text: 'Anexo do e-mail "${msg.subject}" (de ${msg.from}).',
+    );
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Transformar Anexo em Ação'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: titleCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Título da Tarefa / Ação',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: descCtrl,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Descrição',
+                isDense: true,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dCtx, true),
+            child: const Text('Criar Tarefa'),
+          ),
+        ],
+      ),
+    );
+    final title = titleCtrl.text.trim();
+    final desc = descCtrl.text.trim();
+    titleCtrl.dispose();
+    descCtrl.dispose();
+    if (confirmed != true || title.isEmpty) return;
+
+    try {
+      final safeAtt = JwEmailMessage.sanitizeAttachmentsForPersistence([att]);
+      await ref
+          .read(taskManagerProvider)
+          .createTask(
+            title: title,
+            description: desc,
+            priority: 'normal',
+            category: 'ministry',
+            originInboxId: _resolveEmailEntryId(msg),
+            tags: {...msg.tags, 'anexo'}.toList(),
+            attachments: safeAtt,
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Tarefa "$title" criada com o anexo!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.error('Erro ao converter anexo em tarefa: $e', st);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao criar tarefa: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _convertAttachmentToNote(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+  }) async {
+    final name = att['name']?.toString().trim().isNotEmpty == true
+        ? att['name'].toString().trim()
+        : 'Anexo';
+    try {
+      final db = ref.read(repositoryProvider).db;
+      final accounts = await EmailAccountsManager.loadAccounts(db);
+      final resolved = await _resolveAndCacheAttachmentBytes(
+        msg,
+        att,
+        accounts,
+        index: index,
+      );
+      var extracted = '';
+      if (name.toLowerCase().endsWith('.pdf') &&
+          resolved.bytes != null &&
+          resolved.bytes!.isNotEmpty) {
+        extracted = PdfTextExtractor.extractText(resolved.bytes!);
+      }
+      final body = StringBuffer()
+        ..writeln('Origem: E-mail "${msg.subject}" — de ${msg.from}')
+        ..writeln('Arquivo: $name');
+      if (extracted.trim().isNotEmpty) {
+        body
+          ..writeln()
+          ..writeln(extracted.trim());
+      }
+      await ref
+          .read(knowledgeManagerProvider)
+          .createNote(
+            title: name,
+            content: body.toString().trim(),
+            category: 'general',
+            tags: {...msg.tags, 'anexo_email'}.toList(),
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Nota criada a partir de "$name"!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.error('Erro ao criar nota do anexo: $e', st);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao criar nota: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _convertAttachmentToResearch(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+  }) async {
+    final name = att['name']?.toString().trim().isNotEmpty == true
+        ? att['name'].toString().trim()
+        : 'Anexo';
+    try {
+      final db = ref.read(repositoryProvider).db;
+      final accounts = await EmailAccountsManager.loadAccounts(db);
+      final resolved = await _resolveAndCacheAttachmentBytes(
+        msg,
+        att,
+        accounts,
+        index: index,
+      );
+      var extracted = '';
+      if (name.toLowerCase().endsWith('.pdf') &&
+          resolved.bytes != null &&
+          resolved.bytes!.isNotEmpty) {
+        extracted = PdfTextExtractor.extractText(resolved.bytes!);
+      }
+      await ref
+          .read(researchManagerProvider)
+          .addArticle(
+            title: name,
+            summary: 'Anexo do e-mail "${msg.subject}" (de ${msg.from})',
+            content: extracted.trim().isNotEmpty
+                ? extracted.trim()
+                : 'Anexo salvo a partir do e-mail "${msg.subject}".',
+            tags: {...msg.tags, 'anexo_email'}.toList(),
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('"$name" enviado para Pesquisa!')),
+        );
+      }
+    } catch (e, st) {
+      AppLogger.error('Erro ao enviar anexo para Pesquisa: $e', st);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao enviar para Pesquisa: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _downloadEmailAttachment(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+  }) async {
+    try {
+      final db = ref.read(repositoryProvider).db;
+      final accounts = await EmailAccountsManager.loadAccounts(db);
+      final resolved = await _resolveAndCacheAttachmentBytes(
+        msg,
+        att,
+        accounts,
+        index: index,
+      );
+      var bytes = resolved.bytes;
+      if ((bytes == null || bytes.isEmpty) &&
+          resolved.filePath != null &&
+          resolved.filePath!.isNotEmpty) {
+        bytes = await readMediaBytes(resolved.filePath!);
+      }
+      if (bytes == null || bytes.isEmpty) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                resolved.error?.trim().isNotEmpty == true
+                    ? 'Não foi possível obter este anexo: ${resolved.error}'
+                    : 'Não foi possível obter os dados deste anexo.',
+              ),
+              duration: const Duration(seconds: 5),
+            ),
+          );
+        }
+        return;
+      }
+      final name = att['name']?.toString().trim().isNotEmpty == true
+          ? att['name'].toString().trim()
+          : 'anexo_${index + 1}';
+      await BinaryFileSaver.saveBytes(
+        fileName: name,
+        bytes: bytes,
+        mimeType:
+            att['mimeType']?.toString() ??
+            att['contentType']?.toString() ??
+            'application/octet-stream',
+        dialogTitle: 'Salvar anexo',
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Anexo "$name" salvo!')));
+      }
+    } catch (e, st) {
+      AppLogger.error('Erro ao baixar anexo: $e', st);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao salvar anexo: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
     }
   }
 

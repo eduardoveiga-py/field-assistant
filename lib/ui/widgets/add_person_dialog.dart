@@ -12,6 +12,7 @@ import 'managed_text_controllers.dart';
 import 'map_location_picker_dialog.dart';
 import 'rich_formatted_editing_controller.dart';
 import 'rich_markdown_toolbar.dart';
+import 'searchable_select.dart';
 
 /// Abre diretamente o formulário modal de cadastro de novo contato / nova pessoa.
 Future<void> showAddPersonDialog(BuildContext context, WidgetRef ref) async {
@@ -88,7 +89,7 @@ Future<void> showAddPersonDialog(BuildContext context, WidgetRef ref) async {
                       const SizedBox(width: 8),
                       Expanded(
                         flex: 2,
-                        child: DropdownButtonFormField<String>(
+                        child: SearchableDropdownFormField<String>(
                           initialValue: selectedStatus,
                           decoration: const InputDecoration(
                             labelText: 'Situação',
@@ -498,7 +499,7 @@ Future<void> showAddPersonDialog(BuildContext context, WidgetRef ref) async {
                     children: [
                       Expanded(
                         flex: 3,
-                        child: DropdownButtonFormField<String>(
+                        child: SearchableDropdownFormField<String>(
                           initialValue: selectedWeekday,
                           decoration: const InputDecoration(
                             labelText: 'Dia da Semana',

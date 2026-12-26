@@ -8,6 +8,7 @@ import '../../core/app_theme.dart';
 import '../../database/app_database.dart';
 import '../../publications/imported_publications_service.dart';
 import '../../references/app_reference.dart';
+import 'searchable_select.dart';
 
 /// Resultado devolvido pelo seletor de referências cruzadas.
 class AppReferencePickResult {
@@ -359,7 +360,7 @@ class _AppReferencePickerDialogState extends State<AppReferencePickerDialog> {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: DropdownButtonFormField<AppRefCategory>(
+              child: SearchableDropdownFormField<AppRefCategory>(
                 key: const Key('dropdown_ref_category'),
                 initialValue: _selectedCategory,
                 isExpanded: true,
@@ -394,7 +395,7 @@ class _AppReferencePickerDialogState extends State<AppReferencePickerDialog> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      DropdownButtonFormField<int>(
+                      SearchableDropdownFormField<int>(
                         key: const Key('dropdown_bible_book'),
                         initialValue: _selectedBookNum,
                         isExpanded: true,
@@ -489,38 +490,36 @@ class _AppReferencePickerDialogState extends State<AppReferencePickerDialog> {
                                             fontWeight: FontWeight.bold,
                                           ),
                                         )
-                                      : DropdownButtonHideUnderline(
-                                          child: DropdownButton<String>(
-                                            key: const Key(
-                                              'dropdown_picker_bible_translation',
-                                            ),
-                                            isDense: true,
-                                            isExpanded: true,
-                                            value: _selectedBibleTranslationId,
-                                            items: _bibleTranslations.map((t) {
-                                              return DropdownMenuItem<String>(
-                                                value: t.id,
-                                                child: Text(
-                                                  '${t.title} (${t.languageDisplay})',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.bold,
-                                                  ),
-                                                ),
-                                              );
-                                            }).toList(),
-                                            onChanged: (val) {
-                                              if (val == null) return;
-                                              setState(() {
-                                                _selectedBibleTranslationId =
-                                                    val;
-                                              });
-                                              _refreshBiblePreview();
-                                            },
+                                      : SearchableDropdownButton<String>(
+                                          key: const Key(
+                                            'dropdown_picker_bible_translation',
                                           ),
+                                          isDense: true,
+                                          isExpanded: true,
+                                          underline: const SizedBox.shrink(),
+                                          menuTitle: 'Tradução da Bíblia',
+                                          value: _selectedBibleTranslationId,
+                                          items: _bibleTranslations.map((t) {
+                                            return DropdownMenuItem<String>(
+                                              value: t.id,
+                                              child: Text(
+                                                '${t.title} (${t.languageDisplay})',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                            );
+                                          }).toList(),
+                                          onChanged: (val) {
+                                            if (val == null) return;
+                                            setState(() {
+                                              _selectedBibleTranslationId = val;
+                                            });
+                                            _refreshBiblePreview();
+                                          },
                                         ),
                                 ),
                               ],
@@ -990,7 +989,7 @@ class _PublicationChapterParagraphDialogState
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    DropdownButtonFormField<int>(
+                    SearchableDropdownFormField<int>(
                       key: const Key('dropdown_pub_chapter'),
                       initialValue: _selectedChapterIdx,
                       isExpanded: true,

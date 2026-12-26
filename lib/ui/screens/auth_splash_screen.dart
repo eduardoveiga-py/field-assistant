@@ -153,7 +153,9 @@ class _AuthGateShellState extends ConsumerState<AuthGateShell>
           }
           // Não transiciona prematuramente se a splash screen ainda estiver ativa
           if (!_isSplashActive) {
-            if (data.session == null) {
+            if (data.event == AuthChangeEvent.signedOut &&
+                data.session == null) {
+              ref.read(e2eeServiceProvider).clearMemoryCache();
               try {
                 final db = ref.read(databaseProvider);
                 await (db.delete(
@@ -166,6 +168,9 @@ class _AuthGateShellState extends ConsumerState<AuthGateShell>
                   st,
                 );
               }
+            } else if (data.event == AuthChangeEvent.tokenRefreshed &&
+                data.session != null) {
+              ref.read(e2eeStatusEpochProvider.notifier).bump();
             }
             setState(() {
               _gateState = data.session != null

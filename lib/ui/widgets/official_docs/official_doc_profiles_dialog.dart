@@ -14,6 +14,7 @@ import '../../../official_docs/official_doc_models.dart';
 import '../../../official_docs/official_doc_presets.dart';
 import '../../../reports/binary_file_saver.dart';
 import '../../providers.dart';
+import '../searchable_select.dart';
 import 'signature_pad_dialog.dart';
 
 /// Modal completo de gerenciamento de Perfis Oficiais (Cabeçalhos, Anciãos + Assinatura PNG,
@@ -865,7 +866,7 @@ class _OfficialDocProfilesDialogState
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
         ),
         const SizedBox(height: 8),
-        DropdownButtonFormField<String>(
+        SearchableDropdownFormField<String>(
           isExpanded: true,
           initialValue: OfficialDocLayoutStyle.fromId(bundle.defaultStyleId).id,
           decoration: const InputDecoration(
@@ -991,7 +992,7 @@ class _OfficialDocProfilesDialogState
     );
     return SizedBox(
       width: 260,
-      child: DropdownButtonFormField<String>(
+      child: SearchableDropdownFormField<String>(
         isExpanded: true,
         initialValue: options.any((o) => o.id == norm)
             ? norm
@@ -1166,6 +1167,7 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
                     '#0F766E',
                     '#475569',
                     '#7C3AED',
+                    '#B4832E',
                   ])
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
@@ -1182,7 +1184,48 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
                             shape: BoxShape.circle,
                             border: Border.all(
                               color: _primaryHex == hex
-                                  ? Colors.black
+                                  ? Theme.of(context).colorScheme.onSurface
+                                  : Colors.transparent,
+                              width: 2.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  const Text(
+                    'Cor de Destaque:',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(width: 8),
+                  for (final hex in const [
+                    '#0F766E',
+                    '#B4832E',
+                    '#2563EB',
+                    '#475569',
+                    '#9333EA',
+                    '#DC2626',
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InkWell(
+                        onTap: () => setState(() => _accentHex = hex),
+                        child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: Color(
+                              0xFF000000 |
+                                  int.parse(hex.substring(1), radix: 16),
+                            ),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: _accentHex == hex
+                                  ? Theme.of(context).colorScheme.onSurface
                                   : Colors.transparent,
                               width: 2.5,
                             ),
@@ -1328,7 +1371,7 @@ class _ElderEditDialogState extends State<_ElderEditDialog> {
                 ),
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
+              SearchableDropdownFormField<String>(
                 isExpanded: true,
                 initialValue: _fontId,
                 decoration: const InputDecoration(
@@ -1508,8 +1551,9 @@ class _SignatureBlockEditDialogState extends State<_SignatureBlockEditDialog> {
                     'Assinantes neste bloco',
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                   ),
-                  PopupMenuButton<ElderSignerProfile?>(
+                  SearchablePopupMenuButton<ElderSignerProfile?>(
                     tooltip: 'Adicionar assinante',
+                    menuTitle: 'Adicionar assinante',
                     child: const Chip(
                       avatar: Icon(Icons.add, size: 16),
                       label: Text('Adicionar Assinante'),
@@ -1563,7 +1607,8 @@ class _SignatureBlockEditDialogState extends State<_SignatureBlockEditDialog> {
                               e.id == _slots[i].elderId &&
                               e.allRoles.length > 1,
                         ))
-                          DropdownButton<String>(
+                          SearchableDropdownButton<String>(
+                            menuTitle: 'Função do assinante',
                             value: _slots[i].role,
                             underline: const SizedBox(),
                             items: widget.elders
