@@ -8,28 +8,93 @@ import '../../../hourglass/congregation_accounts_models.dart';
 /// Gráfico comparativo de 12 meses para Contas da Congregação (S-27b):
 /// - Barras verdes: Recebimentos (`O + C + CE + J`)
 /// - Barras coral/âmbar: Despesas regulares (`D + G`, sem `GP` § 10)
-/// - Linha azul: Saldo Extrato mensal vs linha tracejada do **Saldo Limite (§ 8)**
+/// - Linha azul: Saldo Extrato mensal
+/// - Linha ciano/turquesa: Saldo Contábil (`S-26` / `S-30`) nos meses sem extrato
+/// - Linha tracejada amarela: **Saldo Limite (§ 8)**
 class CongregationAccounts12mChart extends StatelessWidget {
   final CongregationAccountsState state;
 
   const CongregationAccounts12mChart({super.key, required this.state});
 
+  static ({double maxY, double interval}) computeNiceAxis(
+    double rawMax, {
+    int targetSteps = 4,
+  }) {
+    final safeMax = rawMax <= 0 ? 500.0 : rawMax * 1.15;
+    final roughStep = safeMax / targetSteps;
+    final magnitude = math
+        .pow(10, (math.log(roughStep) / math.ln10).floor())
+        .toDouble();
+    final residual = roughStep / magnitude;
+    final double niceFactor;
+    if (residual <= 1.0) {
+      niceFactor = 1.0;
+    } else if (residual <= 2.0) {
+      niceFactor = 2.0;
+    } else if (residual <= 2.5) {
+      niceFactor = 2.5;
+    } else if (residual <= 5.0) {
+      niceFactor = 5.0;
+    } else {
+      niceFactor = 10.0;
+    }
+    final interval = niceFactor * magnitude;
+    final maxY = (safeMax / interval).ceil() * interval;
+    return (maxY: maxY, interval: interval);
+  }
+
+  static String _formatAxisLabel(double v) {
+    if (v >= 1000) {
+      final k = v / 1000.0;
+      return k == k.roundToDouble()
+          ? '${k.toStringAsFixed(0)}k'
+          : '${k.toStringAsFixed(1)}k';
+    }
+    return v.toStringAsFixed(0);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final months = state.last12Months.reversed.toList();
+    final months = state.effective12Months.reversed.toList();
+    final band = state.autoSaldoLimiteBand;
     final saldoLimite = state.effectiveSaldoLimiteCents / 100.0;
+    final yearsSpan = months.map((m) => m.split('-').first).toSet().length;
+    final periodCaption = months.isNotEmpty
+        ? '${CongregationAccountsState.monthLabel(months.first)} – ${CongregationAccountsState.monthLabel(months.last)}'
+        : '';
 
-    double maxVal = saldoLimite > 0 ? saldoLimite : 500;
+    double maxBarOrLimit = saldoLimite > 0 ? saldoLimite : 500;
+    double maxLineOrLimit = saldoLimite > 0 ? saldoLimite : 500;
     bool hasAny = false;
-    for (final mk in months) {
-      final l = state.monthlyLedgers[mk];
+    final extratoSpots = <FlSpot>[];
+    final bookSpots = <FlSpot>[];
+
+    for (int i = 0; i < months.length; i++) {
+      final l = state.monthlyLedgers[months[i]];
       if (l == null || !l.hasAnyValue) continue;
       hasAny = true;
-      maxVal = math.max(maxVal, l.totalRecebimentosCents / 100.0);
-      maxVal = math.max(maxVal, l.despesasRegularesCents / 100.0);
-      maxVal = math.max(maxVal, l.saldoExtratoBancarioCents / 100.0);
+      maxBarOrLimit = math.max(maxBarOrLimit, l.totalRecebimentosCents / 100.0);
+      maxBarOrLimit = math.max(maxBarOrLimit, l.despesasRegularesCents / 100.0);
+
+      if (l.saldoExtratoBancarioCents != 0) {
+        final v = l.saldoExtratoBancarioCents / 100.0;
+        extratoSpots.add(FlSpot(i.toDouble(), v));
+        maxLineOrLimit = math.max(maxLineOrLimit, v);
+      }
+      final bookCents = l.saldoS26Cents != 0
+          ? l.saldoS26Cents
+          : l.saldoS30Cents;
+      if (bookCents != 0) {
+        final v = bookCents / 100.0;
+        bookSpots.add(FlSpot(i.toDouble(), v));
+        maxLineOrLimit = math.max(maxLineOrLimit, v);
+      }
     }
-    final topY = (maxVal * 1.18).ceilToDouble();
+
+    final barAxis = computeNiceAxis(maxBarOrLimit, targetSteps: 4);
+    final lineAxis = computeNiceAxis(maxLineOrLimit, targetSteps: 3);
+    final min2x = band.min2xCents / 100.0;
+    final max3x = band.max3xCents / 100.0;
 
     return Card(
       child: Padding(
@@ -37,11 +102,11 @@ class CongregationAccounts12mChart extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Row(
+            Row(
               children: [
-                Icon(Icons.bar_chart_rounded, size: 20),
-                SizedBox(width: 6),
-                Expanded(
+                const Icon(Icons.bar_chart_rounded, size: 20),
+                const SizedBox(width: 6),
+                const Expanded(
                   child: Text(
                     'Comparativo 12 Meses — Recebimentos × Despesas × Saldo Limite',
                     style: TextStyle(
@@ -50,6 +115,11 @@ class CongregationAccounts12mChart extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (periodCaption.isNotEmpty)
+                  Text(
+                    periodCaption,
+                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
               ],
             ),
             const SizedBox(height: 6),
@@ -63,6 +133,7 @@ class CongregationAccounts12mChart extends StatelessWidget {
                   label: 'Despesas (sem GP)',
                 ),
                 _LegendDot(color: Color(0xFF2563EB), label: 'Saldo Extrato'),
+                _LegendDot(color: Color(0xFF14B8A6), label: 'Saldo S-26/S-30'),
                 _LegendDot(
                   color: Color(0xFFEAB308),
                   label: 'Saldo Limite (§ 8)',
@@ -83,12 +154,35 @@ class CongregationAccounts12mChart extends StatelessWidget {
               )
             else ...[
               SizedBox(
-                height: 190,
+                height: 196,
                 child: BarChart(
                   BarChartData(
-                    maxY: topY,
-                    gridData: const FlGridData(show: true),
+                    maxY: barAxis.maxY,
+                    gridData: FlGridData(
+                      show: true,
+                      horizontalInterval: barAxis.interval,
+                    ),
                     borderData: FlBorderData(show: false),
+                    barTouchData: BarTouchData(
+                      touchTooltipData: BarTouchTooltipData(
+                        getTooltipItem: (group, _, rod, rodIdx) {
+                          final mk = months[group.x.toInt()];
+                          final lbl = CongregationAccountsState.monthLabel(mk);
+                          final kind = rodIdx == 0
+                              ? 'Recebimentos'
+                              : 'Despesas';
+                          final cents = (rod.toY * 100).round();
+                          return BarTooltipItem(
+                            '$lbl\n$kind: ${CongregationAccountsState.formatBrl(cents)}',
+                            const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                     extraLinesData: ExtraLinesData(
                       horizontalLines: [
                         if (saldoLimite > 0)
@@ -97,6 +191,17 @@ class CongregationAccounts12mChart extends StatelessWidget {
                             color: const Color(0xFFEAB308),
                             strokeWidth: 2,
                             dashArray: [6, 4],
+                            label: HorizontalLineLabel(
+                              show: true,
+                              alignment: Alignment.topRight,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFFEAB308),
+                              ),
+                              labelResolver: (_) =>
+                                  'Limite ${CongregationAccountsState.formatBrl(state.effectiveSaldoLimiteCents)}',
+                            ),
                           ),
                       ],
                     ),
@@ -111,10 +216,9 @@ class CongregationAccounts12mChart extends StatelessWidget {
                         sideTitles: SideTitles(
                           showTitles: true,
                           reservedSize: 48,
+                          interval: barAxis.interval,
                           getTitlesWidget: (v, _) => Text(
-                            v >= 1000
-                                ? '${(v / 1000).toStringAsFixed(1)}k'
-                                : v.toStringAsFixed(0),
+                            _formatAxisLabel(v),
                             style: const TextStyle(fontSize: 10),
                           ),
                         ),
@@ -122,14 +226,18 @@ class CongregationAccounts12mChart extends StatelessWidget {
                       bottomTitles: AxisTitles(
                         sideTitles: SideTitles(
                           showTitles: true,
+                          reservedSize: 22,
                           getTitlesWidget: (idx, _) {
                             final i = idx.toInt();
                             if (i < 0 || i >= months.length) {
                               return const SizedBox.shrink();
                             }
-                            final lbl = CongregationAccountsState.monthLabel(
+                            final parts = CongregationAccountsState.monthLabel(
                               months[i],
-                            ).split('/').first;
+                            ).split('/');
+                            final lbl = yearsSpan > 1 && parts.length == 2
+                                ? '${parts[0]}/${parts[1].substring(parts[1].length - 2)}'
+                                : parts.first;
                             return Padding(
                               padding: const EdgeInsets.only(top: 4),
                               child: Text(
@@ -148,22 +256,55 @@ class CongregationAccounts12mChart extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               SizedBox(
-                height: 110,
+                height: 128,
                 child: LineChart(
                   LineChartData(
+                    minX: 0,
+                    maxX: (months.length - 1).toDouble(),
                     minY: 0,
-                    maxY: topY,
-                    gridData: const FlGridData(show: true),
+                    maxY: lineAxis.maxY,
+                    gridData: FlGridData(
+                      show: true,
+                      horizontalInterval: lineAxis.interval,
+                    ),
                     borderData: FlBorderData(show: false),
+                    rangeAnnotations: RangeAnnotations(
+                      horizontalRangeAnnotations: [
+                        if (min2x > 0 && max3x > min2x)
+                          HorizontalRangeAnnotation(
+                            y1: min2x,
+                            y2: math.min(max3x, lineAxis.maxY),
+                            color: const Color(0xFFEAB308)
+                                .withValues(alpha: 0.12),
+                          ),
+                      ],
+                    ),
+                    lineTouchData: LineTouchData(
+                      touchTooltipData: LineTouchTooltipData(
+                        getTooltipItems: (spots) => [
+                          for (final s in spots)
+                            LineTooltipItem(
+                              '${CongregationAccountsState.monthLabel(months[s.x.toInt()])}\n'
+                              '${s.bar.color == const Color(0xFF2563EB) ? 'Extrato' : 'S-26/S-30'}: '
+                              '${CongregationAccountsState.formatBrl((s.y * 100).round())}',
+                              const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                     extraLinesData: ExtraLinesData(
                       horizontalLines: [
                         if (saldoLimite > 0)
                           HorizontalLine(
                             y: saldoLimite,
                             color: const Color(0xFFEAB308),
-                            strokeWidth: 1.5,
+                            strokeWidth: 1.8,
                             dashArray: [6, 4],
                           ),
                       ],
@@ -179,40 +320,66 @@ class CongregationAccounts12mChart extends StatelessWidget {
                         sideTitles: SideTitles(
                           showTitles: true,
                           reservedSize: 48,
+                          interval: lineAxis.interval,
                           getTitlesWidget: (v, _) => Text(
-                            v >= 1000
-                                ? '${(v / 1000).toStringAsFixed(1)}k'
-                                : v.toStringAsFixed(0),
+                            _formatAxisLabel(v),
                             style: const TextStyle(fontSize: 10),
                           ),
                         ),
                       ),
-                      bottomTitles: const AxisTitles(
-                        sideTitles: SideTitles(showTitles: false),
+                      bottomTitles: AxisTitles(
+                        sideTitles: SideTitles(
+                          showTitles: true,
+                          reservedSize: 20,
+                          interval: 1,
+                          getTitlesWidget: (idx, _) {
+                            final i = idx.toInt();
+                            if (i < 0 || i >= months.length) {
+                              return const SizedBox.shrink();
+                            }
+                            final lbl = CongregationAccountsState.monthLabel(
+                              months[i],
+                            ).split('/').first;
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 3),
+                              child: Text(
+                                lbl,
+                                style: const TextStyle(fontSize: 9.5),
+                              ),
+                            );
+                          },
+                        ),
                       ),
                     ),
                     lineBarsData: [
-                      LineChartBarData(
-                        isCurved: true,
-                        color: const Color(0xFF2563EB),
-                        barWidth: 2.5,
-                        dotData: const FlDotData(show: true),
-                        spots: [
-                          for (int i = 0; i < months.length; i++)
-                            FlSpot(
-                              i.toDouble(),
-                              (state
-                                          .monthlyLedgers[months[i]]
-                                          ?.saldoExtratoBancarioCents ??
-                                      0) /
-                                  100.0,
-                            ),
-                        ],
-                      ),
+                      if (bookSpots.isNotEmpty)
+                        LineChartBarData(
+                          isCurved: false,
+                          color: const Color(0xFF14B8A6),
+                          barWidth: 2.2,
+                          dotData: const FlDotData(show: true),
+                          spots: bookSpots,
+                        ),
+                      if (extratoSpots.isNotEmpty)
+                        LineChartBarData(
+                          isCurved: false,
+                          color: const Color(0xFF2563EB),
+                          barWidth: 2.5,
+                          dotData: const FlDotData(show: true),
+                          spots: extratoSpots,
+                        ),
                     ],
                   ),
                 ),
               ),
+              if (extratoSpots.isEmpty && bookSpots.isNotEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text(
+                    'Exibindo saldo contábil (S-26/S-30) enquanto os extratos bancários não são informados.',
+                    style: TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                ),
             ],
           ],
         ),

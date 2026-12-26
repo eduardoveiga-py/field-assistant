@@ -15,4 +15,10 @@ class ReliableFilePicker {
   }) async {
     return const [];
   }
+
+  static Future<List<PickedAccountFile>> pickDirectory({
+    List<String>? allowedExtensions,
+  }) async {
+    return const [];
+  }
 }

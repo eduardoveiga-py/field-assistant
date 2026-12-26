@@ -14,7 +14,8 @@ class ExtractedAccountPdfData {
   final String? extractionHint;
   final List<int> allAmountsCents;
   final int parsedTransactionsCount;
-  final int? donativosObraMundialCents; // O
+  final int? donativosObraMundialCents; // O (caixas de donativos)
+  final int? resolucaoMensalCents; // Resolução mensal p/ obra mundial
   final int? donativosCongregacaoCents; // C
   final int? donativosEletronicosCents; // CE
   final int? depositosEspecieCents; // D (caixas depositadas)
@@ -37,6 +38,7 @@ class ExtractedAccountPdfData {
     required this.allAmountsCents,
     this.parsedTransactionsCount = 0,
     this.donativosObraMundialCents,
+    this.resolucaoMensalCents,
     this.donativosCongregacaoCents,
     this.donativosEletronicosCents,
     this.depositosEspecieCents,
@@ -53,6 +55,7 @@ class ExtractedAccountPdfData {
 
   bool get hasSuggestedValues =>
       donativosObraMundialCents != null ||
+      resolucaoMensalCents != null ||
       donativosCongregacaoCents != null ||
       donativosEletronicosCents != null ||
       depositosEspecieCents != null ||
@@ -72,6 +75,7 @@ class ExtractedAccountPdfData {
     final isExtrato = detectedForm == 'Extrato';
     return base.copyWith(
       donativosObraMundialCents: donativosObraMundialCents,
+      resolucaoMensalCents: resolucaoMensalCents,
       donativosCongregacaoCents: donativosCongregacaoCents,
       donativosEletronicosCents: donativosEletronicosCents,
       depositosEspecieCents: depositosEspecieCents,
@@ -153,6 +157,201 @@ class PdfTextExtractor {
     'novembro': 11,
     'dezembro': 12,
   };
+
+  /// Extrai o texto legível **por página** (1 entrada por página do PDF, em ordem).
+  /// Suporta `/Pages -> /Kids -> /Page -> /Contents` (único ou array) e `ToUnicode` CMap.
+  static List<String> extractTextByPage(Uint8List pdfBytes) {
+    final objs = _parseObjects(pdfBytes);
+    final fontCMaps = _resolveFontCMaps(objs);
+    final decoder = const ZLibDecoder();
+
+    List<String> extractFromStreamObj(_PdfObj? obj) {
+      if (obj == null || obj.rawStream == null || obj.rawStream!.length < 8) {
+        return const [];
+      }
+      if (obj.dict.contains('/Subtype /Image') ||
+          obj.dict.contains('/Subtype/Image')) {
+        return const [];
+      }
+      Uint8List bytes = obj.rawStream!;
+      if (obj.isFlate) {
+        try {
+          bytes = Uint8List.fromList(decoder.decodeBytes(bytes));
+        } catch (_) {
+          return const [];
+        }
+      }
+      if (bytes.isEmpty) return const [];
+      final content = latin1.decode(bytes, allowInvalid: true);
+      if (content.contains('beginbfchar') || content.contains('beginbfrange')) {
+        return const [];
+      }
+      if (!content.contains('Tj') && !content.contains('TJ')) return const [];
+      return _extractLinesFromContentStream(content, fontCMaps);
+    }
+
+    // Descobre nós `/Type /Page` percorrendo `/Pages` -> `/Kids` em ordem.
+    final pageObjNums = <int>[];
+    final refRe = RegExp(r'(\d+)\s+0\s+R');
+    final visited = <int>{};
+
+    void collectPages(int objNum) {
+      if (!visited.add(objNum)) return;
+      final obj = objs[objNum];
+      if (obj == null || obj.rawStream != null) return;
+      final isPagesNode = RegExp(r'/Type\s*/Pages\b').hasMatch(obj.dict);
+      final isPageNode =
+          !isPagesNode && RegExp(r'/Type\s*/Page\b').hasMatch(obj.dict);
+      if (isPagesNode) {
+        final kidsMatch = RegExp(
+          r'/Kids\s*\[([^\]]+)\]',
+          dotAll: true,
+        ).firstMatch(obj.dict);
+        if (kidsMatch != null) {
+          for (final km in refRe.allMatches(kidsMatch.group(1)!)) {
+            final child = int.tryParse(km.group(1)!);
+            if (child != null) collectPages(child);
+          }
+        }
+      } else if (isPageNode) {
+        pageObjNums.add(objNum);
+      }
+    }
+
+    // Encontra nó raiz `/Catalog` -> `/Pages` ou primeiro `/Type /Pages` sem `/Parent`.
+    int? rootPagesNum;
+    for (final entry in objs.entries) {
+      if (RegExp(r'/Type\s*/Catalog\b').hasMatch(entry.value.dict)) {
+        final pm = RegExp(r'/Pages\s+(\d+)\s+0\s+R')
+            .firstMatch(entry.value.dict);
+        if (pm != null) {
+          rootPagesNum = int.tryParse(pm.group(1)!);
+          break;
+        }
+      }
+    }
+    if (rootPagesNum == null) {
+      for (final entry in objs.entries) {
+        if (RegExp(r'/Type\s*/Pages\b').hasMatch(entry.value.dict) &&
+            !entry.value.dict.contains('/Parent')) {
+          rootPagesNum = entry.key;
+          break;
+        }
+      }
+    }
+    if (rootPagesNum != null) collectPages(rootPagesNum);
+
+    if (pageObjNums.isNotEmpty) {
+      final pages = <String>[];
+      for (final pNum in pageObjNums) {
+        final pObj = objs[pNum];
+        if (pObj == null) {
+          pages.add('');
+          continue;
+        }
+        final lines = <String>[];
+        final arrMatch = RegExp(
+          r'/Contents\s*\[([^\]]+)\]',
+          dotAll: true,
+        ).firstMatch(pObj.dict);
+        if (arrMatch != null) {
+          for (final cm in refRe.allMatches(arrMatch.group(1)!)) {
+            final cNum = int.tryParse(cm.group(1)!);
+            if (cNum != null) lines.addAll(extractFromStreamObj(objs[cNum]));
+          }
+        } else {
+          final singleMatch = RegExp(r'/Contents\s+(\d+)\s+0\s+R')
+              .firstMatch(pObj.dict);
+          if (singleMatch != null) {
+            final cNum = int.tryParse(singleMatch.group(1)!);
+            if (cNum != null) lines.addAll(extractFromStreamObj(objs[cNum]));
+          }
+        }
+        pages.add(lines.join('\n').trim());
+      }
+      return pages;
+    }
+
+    // Fallback: 1 entrada por stream de texto em ordem
+    final fallback = <String>[];
+    final sortedKeys = objs.keys.toList()..sort();
+    for (final k in sortedKeys) {
+      final lines = extractFromStreamObj(objs[k]);
+      if (lines.isNotEmpty) fallback.add(lines.join('\n').trim());
+    }
+    return fallback;
+  }
+
+  /// Normaliza acentos e caixa para matching resiliente de títulos em PDFs.
+  static String _normalizePt(String raw) => raw
+      .toLowerCase()
+      .replaceAll(RegExp(r'[áàâãä]'), 'a')
+      .replaceAll(RegExp(r'[éèêë]'), 'e')
+      .replaceAll(RegExp(r'[íìîï]'), 'i')
+      .replaceAll(RegExp(r'[óòôõö]'), 'o')
+      .replaceAll(RegExp(r'[úùûü]'), 'u')
+      .replaceAll('ç', 'c');
+
+  /// Identifica qual página do PDF `S-26` é a folha de **Confronto — Conta Bancária**.
+  /// Quando o texto não permite confirmar com segurança, retorna **por padrão a última página**.
+  static ({int pageIndex, bool detectedByText, int score, String reason})
+  detectConfrontoPageIndex(List<String> pageTexts) {
+    if (pageTexts.isEmpty) {
+      return (
+        pageIndex: 0,
+        detectedByText: false,
+        score: 0,
+        reason: 'PDF sem páginas legíveis.',
+      );
+    }
+
+    int bestIdx = pageTexts.length - 1;
+    int bestScore = 0;
+
+    for (int i = 0; i < pageTexts.length; i++) {
+      final norm = _normalizePt(pageTexts[i]);
+      if (norm.trim().isEmpty) continue;
+      int score = 0;
+      if (norm.contains('confronto') && norm.contains('conta banc')) {
+        score += 10;
+      }
+      if (norm.contains('confronto')) score += 5;
+      if (norm.contains('saldo final que aparece no extrato')) score += 6;
+      if (norm.contains('depositos que nao aparecem')) score += 5;
+      if (norm.contains('taxas bancarias nao registradas')) score += 5;
+      if (norm.contains('ainda nao processad')) score += 5;
+      if (norm.contains('saldo apos confronto')) score += 6;
+      if (norm.contains('nao registradas na folha de contas')) score += 4;
+      if (norm.contains('saldo disponivel no final do mes') &&
+          !norm.contains('confronto')) {
+        score -= 2;
+      }
+      if (score > bestScore ||
+          (score == bestScore && score > 0 && i > bestIdx)) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+
+    if (bestScore >= 5) {
+      return (
+        pageIndex: bestIdx,
+        detectedByText: true,
+        score: bestScore,
+        reason:
+            'Página ${bestIdx + 1} identificada automaticamente pelos campos de "CONFRONTO — CONTA BANCÁRIA".',
+      );
+    }
+
+    final lastIdx = pageTexts.length - 1;
+    return (
+      pageIndex: lastIdx,
+      detectedByText: false,
+      score: bestScore,
+      reason:
+          'Padrão selecionado: última página (${lastIdx + 1} de ${pageTexts.length}) — confirme visualmente antes de gravar.',
+    );
+  }
 
   /// Extrai o texto legível (com linhas reconstruídas via `ToUnicode` CMap e `(x, y)`).
   static String extractText(Uint8List pdfBytes) {
@@ -325,6 +524,7 @@ class PdfTextExtractor {
 
     int? saldoFinal;
     int? diferencaDonativos;
+    int? resolucaoMensal;
     String? to62Ref;
 
     // Agrupa os streams do mesmo bloco de página por coordenada Y aproximada;
@@ -419,11 +619,10 @@ class PdfTextExtractor {
       // Linha de Resolução mensal (resumo inferior do S-26, ex.: "Resolução mensal (180,00) G")
       if (lower.contains('resolu') && lower.contains('(')) {
         final inside = _brlRegex.firstMatch(line);
-        if (inside != null && !hasO) {
+        if (inside != null) {
           final v = _parseBrlToCents(inside.group(1));
           if (v != null) {
-            sumO += v;
-            hasO = true;
+            resolucaoMensal = v;
           }
         }
       }
@@ -489,6 +688,7 @@ class PdfTextExtractor {
       allAmountsCents: allAmounts,
       parsedTransactionsCount: txCount,
       donativosObraMundialCents: hasO ? sumO : null,
+      resolucaoMensalCents: resolucaoMensal,
       donativosCongregacaoCents: hasC ? sumC : null,
       donativosEletronicosCents: hasCE ? sumCE : null,
       depositosEspecieCents: hasD ? sumD : null,
@@ -522,8 +722,13 @@ class PdfTextExtractor {
       extractionHint: hint,
       allAmountsCents: allAmounts,
       donativosObraMundialCents: _findAmountNear(text, const [
+        'donativos.*obra mundial.*caixa',
+        'donativos para a obra mundial',
+        'obra mundial.*caixa',
+      ]),
+      resolucaoMensalCents: _findAmountNear(text, const [
         'resolu.*donativo mensal',
-        'obra mundial',
+        'resolu.*mensal',
       ]),
       donativosCongregacaoCents: _findAmountNear(text, const [
         'donativos para a congrega.*caixas',

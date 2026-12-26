@@ -8,6 +8,8 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
+import '../../../finance/finance_currency_input_formatter.dart';
+import '../../../finance/finance_models.dart';
 import '../../../hourglass/congregation_accounts_models.dart';
 import '../../../hourglass/congregation_accounts_reminders.dart';
 import '../../../hourglass/congregation_accounts_repository.dart';
@@ -55,15 +57,53 @@ class _CongregationAccountsTabState
   String? _selectedMonth;
   bool _busy = false;
 
-  void _snack(String msg, {bool error = false}) {
+  void _snack(String msg, {bool error = false, SnackBarAction? action}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
       SnackBar(
         content: Text(msg),
         backgroundColor: error ? Colors.redAccent : null,
+        duration: Duration(seconds: action != null ? 6 : 4),
+        persist: false,
+        showCloseIcon: true,
+        action: action,
       ),
     );
   }
+
+  Widget _moneyField(
+    TextEditingController ctrl,
+    String label, {
+    String? helperText,
+    bool allowNegative = false,
+    ValueChanged<String>? onChanged,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: TextField(
+      controller: ctrl,
+      keyboardType: TextInputType.numberWithOptions(
+        decimal: true,
+        signed: allowNegative,
+      ),
+      inputFormatters: [
+        BrazilCurrencyInputFormatter(allowNegative: allowNegative),
+      ],
+      onChanged: onChanged,
+      decoration: InputDecoration(
+        labelText: label,
+        helperText: helperText,
+        prefixText: 'R\$ ',
+        isDense: true,
+      ),
+    ),
+  );
+
+  String _formatCentsInput(int cents) =>
+      BrazilCurrencyInputFormatter.formatCentsForInput(cents);
+
+  int _parseCentsInput(String raw) => FinanceFormatters.parseCents(raw);
 
   CongregationAccountsRepository get _repo =>
       ref.read(congregationAccountsRepoProvider);
@@ -90,55 +130,94 @@ class _CongregationAccountsTabState
     try {
       final picked = await ReliableFilePicker.pickFiles(allowMultiple: true);
       if (picked.isEmpty) return;
-      setState(() => _busy = true);
-      int added = 0;
-      for (final file in picked) {
-        if (file.bytes.isEmpty) {
-          _snack(
-            'Não foi possível ler os bytes de "${file.name}".',
-            error: true,
-          );
-          continue;
-        }
-        if (kIsWeb &&
-            file.bytes.length >
-                CongregationAccountsRepository.webWarningSizeBytes) {
-          _snack(
-            'Aviso: "${file.name}" tem ${(file.bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB — salvo em sessão e enfileirado para sync E2EE.',
-          );
-        }
-        await _repo.addDocument(
-          scope: scope,
-          periodKey: periodKey,
-          slotKey: slot.key,
-          fileName: file.name,
-          mimeType: _mimeFromName(file.name),
-          bytes: file.bytes,
-          autoRename: true,
-        );
-        added++;
-
-        // Leitura automática imediata ao importar PDF (mantendo também o botão manual "Ler valores do PDF")!
-        if (file.name.toLowerCase().endsWith('.pdf') &&
-            scope == AccountFolderScope.currentMonth &&
-            periodKey.length == 7) {
-          await _autoExtractAndMerge(
-            bytes: file.bytes,
-            fileName: file.name,
-            fallbackMonthKey: periodKey,
-          );
-        }
-      }
-      if (added > 0) {
-        _snack(
-          '$added arquivo(s) anexado(s), lido(s) automaticamente e padronizado(s) (sync E2EE).',
-        );
-      }
+      await _attachPickedFiles(
+        scope: scope,
+        periodKey: periodKey,
+        slot: slot,
+        picked: picked,
+        sourceLabel: 'arquivo(s)',
+      );
     } catch (e, st) {
       AppLogger.warning('Falha ao importar documento de contas', e, st);
       _snack('Erro ao anexar arquivo: $e', error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _importFolderToSlot({
+    required AccountFolderScope scope,
+    required String periodKey,
+    required AccountSlotSpec slot,
+  }) async {
+    try {
+      final picked = await ReliableFilePicker.pickDirectory();
+      if (picked.isEmpty) {
+        _snack('Nenhum arquivo encontrado na pasta selecionada.');
+        return;
+      }
+      await _attachPickedFiles(
+        scope: scope,
+        periodKey: periodKey,
+        slot: slot,
+        picked: picked,
+        sourceLabel: 'arquivo(s) da pasta',
+      );
+    } catch (e, st) {
+      AppLogger.warning('Falha ao importar pasta de contas', e, st);
+      _snack('Erro ao anexar pasta: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _attachPickedFiles({
+    required AccountFolderScope scope,
+    required String periodKey,
+    required AccountSlotSpec slot,
+    required List<PickedAccountFile> picked,
+    required String sourceLabel,
+  }) async {
+    setState(() => _busy = true);
+    int added = 0;
+    for (final file in picked) {
+      if (file.bytes.isEmpty) {
+        _snack('Não foi possível ler os bytes de "${file.name}".', error: true);
+        continue;
+      }
+      if (kIsWeb &&
+          file.bytes.length >
+              CongregationAccountsRepository.webWarningSizeBytes) {
+        _snack(
+          'Aviso: "${file.name}" tem ${(file.bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB — salvo em sessão e enfileirado para sync E2EE.',
+        );
+      }
+      await _repo.addDocument(
+        scope: scope,
+        periodKey: periodKey,
+        slotKey: slot.key,
+        fileName: file.name,
+        mimeType: _mimeFromName(file.name),
+        bytes: file.bytes,
+        autoRename: true,
+      );
+      added++;
+
+      // Leitura automática imediata ao importar PDF (mantendo também o botão manual "Ler valores do PDF")!
+      if (file.name.toLowerCase().endsWith('.pdf') &&
+          scope == AccountFolderScope.currentMonth &&
+          periodKey.length == 7) {
+        await _autoExtractAndMerge(
+          bytes: file.bytes,
+          fileName: file.name,
+          fallbackMonthKey: periodKey,
+        );
+      }
+    }
+    if (added > 0) {
+      _snack(
+        '$added $sourceLabel anexado(s), lido(s) automaticamente e padronizado(s) (sync E2EE).',
+      );
     }
   }
 
@@ -155,7 +234,12 @@ class _CongregationAccountsTabState
           final t = await WebPdfRasterizer.extractText(bytes)
               .timeout(const Duration(seconds: 10), onTimeout: () => '');
           if (t.trim().isNotEmpty) preText = t;
-        } catch (_) {}
+        } catch (e, st) {
+          AppLogger.debug(
+            'Fallback p/ extrator Dart puro em "$fileName": $e',
+            st,
+          );
+        }
       }
       final parsed = PdfTextExtractor.parseAccountPdf(
         bytes,
@@ -286,18 +370,6 @@ class _CongregationAccountsTabState
     final todayBr =
         '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}';
 
-    int parseCents(String raw) {
-      final clean = raw
-          .replaceAll('R\$', '')
-          .replaceAll('.', '')
-          .replaceAll(',', '.')
-          .trim();
-      return ((double.tryParse(clean) ?? 0) * 100).round();
-    }
-
-    String fmt(int cents) =>
-        (cents / 100).toStringAsFixed(2).replaceAll('.', ',');
-
     final existingRec = ledger.reconciliation;
     // Sugestão inteligente do item 5: até Nov/2026, se houver remessa TO-62 e Extrato > S-26,
     // pré-preenche automaticamente a remessa pendente para Betel!
@@ -323,22 +395,26 @@ class _CongregationAccountsTabState
           : todayBr,
     );
     final item1Ctrl = TextEditingController(
-      text: fmt(
+      text: _formatCentsInput(
         existingRec?.item1BankEndingBalanceCents ??
             ledger.saldoExtratoBancarioCents,
       ),
     );
     final item2Ctrl = TextEditingController(
-      text: fmt(existingRec?.item2DepositsNotInStatementCents ?? 0),
+      text: _formatCentsInput(
+        existingRec?.item2DepositsNotInStatementCents ?? 0,
+      ),
     );
     final item3Ctrl = TextEditingController(
-      text: fmt(existingRec?.item3UnrecordedBankFeesCents ?? 0),
+      text: _formatCentsInput(existingRec?.item3UnrecordedBankFeesCents ?? 0),
     );
     final item7Ctrl = TextEditingController(
-      text: fmt(existingRec?.item7UnrecordedInterestCents ?? 0),
+      text: _formatCentsInput(existingRec?.item7UnrecordedInterestCents ?? 0),
     );
     final item8Ctrl = TextEditingController(
-      text: fmt(existingRec?.item8UnrecordedElectronicDonationsCents ?? 0),
+      text: _formatCentsInput(
+        existingRec?.item8UnrecordedElectronicDonationsCents ?? 0,
+      ),
     );
     final refCtrl = TextEditingController();
     final valCtrl = TextEditingController();
@@ -349,12 +425,14 @@ class _CongregationAccountsTabState
         builder: (ctx, setD) {
           final rec = CongregationBankReconciliation(
             filledDate: dateCtrl.text.trim(),
-            item1BankEndingBalanceCents: parseCents(item1Ctrl.text),
-            item2DepositsNotInStatementCents: parseCents(item2Ctrl.text),
-            item3UnrecordedBankFeesCents: parseCents(item3Ctrl.text),
+            item1BankEndingBalanceCents: _parseCentsInput(item1Ctrl.text),
+            item2DepositsNotInStatementCents: _parseCentsInput(item2Ctrl.text),
+            item3UnrecordedBankFeesCents: _parseCentsInput(item3Ctrl.text),
             item5PendingTransfers: initialPending,
-            item7UnrecordedInterestCents: parseCents(item7Ctrl.text),
-            item8UnrecordedElectronicDonationsCents: parseCents(item8Ctrl.text),
+            item7UnrecordedInterestCents: _parseCentsInput(item7Ctrl.text),
+            item8UnrecordedElectronicDonationsCents: _parseCentsInput(
+              item8Ctrl.text,
+            ),
           );
           final targetS26 = ledger.saldoS26Cents;
           final diff = rec.item9ReconciledBalanceCents - targetS26;
@@ -393,36 +471,20 @@ class _CongregationAccountsTabState
                       ),
                     ),
                     const SizedBox(height: 6),
-                    TextField(
-                      controller: item1Ctrl,
-                      keyboardType: TextInputType.number,
+                    _moneyField(
+                      item1Ctrl,
+                      '1. Saldo final que aparece no extrato bancário',
                       onChanged: (_) => setD(() {}),
-                      decoration: const InputDecoration(
-                        labelText:
-                            '1. Saldo final que aparece no extrato bancário',
-                        isDense: true,
-                      ),
                     ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: item2Ctrl,
-                      keyboardType: TextInputType.number,
+                    _moneyField(
+                      item2Ctrl,
+                      '2. Depósitos no S-26 que não aparecem no extrato (+)',
                       onChanged: (_) => setD(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '2. Depósitos no S-26 que não aparecem no extrato (+)',
-                        isDense: true,
-                      ),
                     ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: item3Ctrl,
-                      keyboardType: TextInputType.number,
+                    _moneyField(
+                      item3Ctrl,
+                      '3. Taxas bancárias não registradas no S-26 (+)',
                       onChanged: (_) => setD(() {}),
-                      decoration: const InputDecoration(
-                        labelText:
-                            '3. Taxas bancárias não registradas no S-26 (+)',
-                        isDense: true,
-                      ),
                     ),
                     const SizedBox(height: 8),
                     Text(
@@ -475,9 +537,15 @@ class _CongregationAccountsTabState
                         Expanded(
                           child: TextField(
                             controller: valCtrl,
-                            keyboardType: TextInputType.number,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            inputFormatters: const [
+                              BrazilCurrencyInputFormatter(),
+                            ],
                             decoration: const InputDecoration(
-                              hintText: 'Valor R\$',
+                              hintText: '0,00',
+                              prefixText: 'R\$ ',
                               isDense: true,
                             ),
                           ),
@@ -486,7 +554,7 @@ class _CongregationAccountsTabState
                           tooltip: 'Adicionar item',
                           icon: const Icon(Icons.add_circle_outline),
                           onPressed: () {
-                            final c = parseCents(valCtrl.text);
+                            final c = _parseCentsInput(valCtrl.text);
                             if (c <= 0) return;
                             setD(() {
                               initialPending.add(
@@ -510,25 +578,15 @@ class _CongregationAccountsTabState
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 6),
-                    TextField(
-                      controller: item7Ctrl,
-                      keyboardType: TextInputType.number,
+                    _moneyField(
+                      item7Ctrl,
+                      '7. Juros bancários não registrados no S-26 (-)',
                       onChanged: (_) => setD(() {}),
-                      decoration: const InputDecoration(
-                        labelText:
-                            '7. Juros bancários não registrados no S-26 (-)',
-                        isDense: true,
-                      ),
                     ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: item8Ctrl,
-                      keyboardType: TextInputType.number,
+                    _moneyField(
+                      item8Ctrl,
+                      '8. Donativos eletrônicos não registrados no S-26 (-)',
                       onChanged: (_) => setD(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '8. Donativos eletrônicos não registrados no S-26 (-)',
-                        isDense: true,
-                      ),
                     ),
                     const Divider(),
                     Container(
@@ -589,12 +647,12 @@ class _CongregationAccountsTabState
     if (resultAction == null || resultAction == 'cancel') return;
     final finalRec = CongregationBankReconciliation(
       filledDate: dateCtrl.text.trim(),
-      item1BankEndingBalanceCents: parseCents(item1Ctrl.text),
-      item2DepositsNotInStatementCents: parseCents(item2Ctrl.text),
-      item3UnrecordedBankFeesCents: parseCents(item3Ctrl.text),
+      item1BankEndingBalanceCents: _parseCentsInput(item1Ctrl.text),
+      item2DepositsNotInStatementCents: _parseCentsInput(item2Ctrl.text),
+      item3UnrecordedBankFeesCents: _parseCentsInput(item3Ctrl.text),
       item5PendingTransfers: initialPending,
-      item7UnrecordedInterestCents: parseCents(item7Ctrl.text),
-      item8UnrecordedElectronicDonationsCents: parseCents(item8Ctrl.text),
+      item7UnrecordedInterestCents: _parseCentsInput(item7Ctrl.text),
+      item8UnrecordedElectronicDonationsCents: _parseCentsInput(item8Ctrl.text),
       confirmed: true,
     );
     await _repo.saveMonthlyLedger(
@@ -677,8 +735,126 @@ class _CongregationAccountsTabState
         ));
       }
 
+      final pages = await PdfAnnotationService.rasterizePdf(srcBytes, dpi: 180);
+      if (pages.length < 2) {
+        _snack(
+          'O PDF "${targetDoc.fileName}" possui apenas ${pages.length} página(s); a folha de Confronto fica na última página.',
+          error: true,
+        );
+        return;
+      }
+
+      List<String> pageTexts = const [];
+      if (kIsWeb && WebPdfRasterizer.isSupported) {
+        try {
+          pageTexts = await WebPdfRasterizer.extractTextByPage(srcBytes)
+              .timeout(const Duration(seconds: 12), onTimeout: () => const []);
+        } catch (e, st) {
+          AppLogger.debug(
+            'Fallback p/ extração de texto por página em Dart puro (${targetDoc.fileName}): $e',
+            st,
+          );
+        }
+      }
+      if (pageTexts.isEmpty || pageTexts.every((t) => t.trim().isEmpty)) {
+        pageTexts = PdfTextExtractor.extractTextByPage(srcBytes);
+      }
+
+      final detection = PdfTextExtractor.detectConfrontoPageIndex(
+        pageTexts.length == pages.length
+            ? pageTexts
+            : List<String>.generate(
+                pages.length,
+                (i) => i < pageTexts.length ? pageTexts[i] : '',
+              ),
+      );
+      int targetPageIndex = detection.pageIndex.clamp(0, pages.length - 1);
+
+      // Quando há 3+ páginas (ex.: outubro com muitos lançamentos) ou o texto não
+      // confirmou com segurança, pede confirmação visual com seletor + miniatura.
+      if (mounted && (pages.length > 2 || !detection.detectedByText)) {
+        setState(() => _busy = false);
+        final confirmedPage = await showDialog<int>(
+          context: context,
+          builder: (ctx) => StatefulBuilder(
+            builder: (ctx, setD) {
+              final preview = pages[targetPageIndex];
+              return AlertDialog(
+                title: const Text('Confirmar página do Confronto'),
+                content: SizedBox(
+                  width: 460,
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          detection.reason,
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                        const SizedBox(height: 10),
+                        DropdownButtonFormField<int>(
+                          initialValue: targetPageIndex,
+                          decoration: InputDecoration(
+                            labelText:
+                                'Página de destino (${pages.length} páginas no S-26)',
+                            isDense: true,
+                          ),
+                          items: [
+                            for (int i = 0; i < pages.length; i++)
+                              DropdownMenuItem(
+                                value: i,
+                                child: Text(
+                                  'Página ${i + 1}${i == pages.length - 1 ? ' (última)' : ''}${i == detection.pageIndex && detection.detectedByText ? ' — detectada' : ''}',
+                                ),
+                              ),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setD(() => targetPageIndex = v);
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                        Container(
+                          height: 280,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.grey.shade400),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Image.memory(
+                            preview.pngBytes,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Cancelar'),
+                  ),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.edit_document, size: 17),
+                    label: Text('Gravar na página ${targetPageIndex + 1}'),
+                    onPressed: () => Navigator.pop(ctx, targetPageIndex),
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+        if (confirmedPage == null) return;
+        targetPageIndex = confirmedPage;
+        if (mounted) setState(() => _busy = true);
+      }
+
       final stampedBytes = await PdfAnnotationService.stampConfrontoOnS26(
         sourcePdfBytes: srcBytes,
+        preRasterizedPages: pages,
+        targetPageIndex: targetPageIndex,
         filledDate: rec.filledDate,
         item1Formatted: CongregationAccountsState.formatBrl(
           rec.item1BankEndingBalanceCents,
@@ -721,23 +897,19 @@ class _CongregationAccountsTabState
       );
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Confronto gravado na página 2 de "$outName" (salvo e sincronizado via E2EE)!',
-          ),
-          action: SnackBarAction(
-            label: 'Visualizar',
-            onPressed: () {
-              showUniversalAttachmentViewer(
-                context,
-                filePath: outName,
-                title: outName,
-                fileType: 'pdf',
-                bytes: stampedBytes,
-              );
-            },
-          ),
+      _snack(
+        'Confronto gravado na página ${targetPageIndex + 1} de "$outName" (salvo e sincronizado via E2EE)!',
+        action: SnackBarAction(
+          label: 'Visualizar',
+          onPressed: () {
+            showUniversalAttachmentViewer(
+              context,
+              filePath: outName,
+              title: outName,
+              fileType: 'pdf',
+              bytes: stampedBytes,
+            );
+          },
         ),
       );
     } catch (e, st) {
@@ -878,7 +1050,11 @@ class _CongregationAccountsTabState
                 else ...[
                   if (extracted.donativosObraMundialCents != null)
                     Text(
-                      'Obra Mundial [O]: ${CongregationAccountsState.formatBrl(extracted.donativosObraMundialCents!)}',
+                      'Obra Mundial — Caixas [O]: ${CongregationAccountsState.formatBrl(extracted.donativosObraMundialCents!)}',
+                    ),
+                  if (extracted.resolucaoMensalCents != null)
+                    Text(
+                      'Resolução Mensal Obra Mundial: ${CongregationAccountsState.formatBrl(extracted.resolucaoMensalCents!)}',
                     ),
                   if (extracted.donativosCongregacaoCents != null)
                     Text(
@@ -1436,9 +1612,13 @@ class _CongregationAccountsTabState
                     ),
                     TextField(
                       controller: donorValCtrl,
-                      keyboardType: TextInputType.number,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      inputFormatters: const [BrazilCurrencyInputFormatter()],
                       decoration: const InputDecoration(
-                        labelText: 'Valor do donativo (R\$)',
+                        labelText: 'Valor do donativo',
+                        prefixText: 'R\$ ',
                       ),
                     ),
                   ],
@@ -1487,12 +1667,7 @@ class _CongregationAccountsTabState
     if (action == null) return;
     setState(() => _busy = true);
     try {
-      final rawVal = donorValCtrl.text
-          .replaceAll('R\$', '')
-          .replaceAll('.', '')
-          .replaceAll(',', '.')
-          .trim();
-      final donorCents = ((double.tryParse(rawVal) ?? 0) * 100).round();
+      final donorCents = _parseCentsInput(donorValCtrl.text);
 
       final pdfBytes = await CongregationOfficialTemplates.generatePdf(
         template: template,
@@ -1554,56 +1729,54 @@ class _CongregationAccountsTabState
     final existing =
         state.monthlyLedgers[monthKey] ??
         CongregationMonthlyLedger(monthKey: monthKey);
-    int parseCents(String raw) {
-      final clean = raw
-          .replaceAll('R\$', '')
-          .replaceAll('.', '')
-          .replaceAll(',', '.')
-          .trim();
-      return ((double.tryParse(clean) ?? 0) * 100).round();
-    }
-
-    String fmt(int cents) =>
-        (cents / 100).toStringAsFixed(2).replaceAll('.', ',');
 
     final oCtrl = TextEditingController(
-      text: fmt(existing.donativosObraMundialCents),
+      text: _formatCentsInput(existing.donativosObraMundialCents),
+    );
+    final resCtrl = TextEditingController(
+      text: _formatCentsInput(existing.resolucaoMensalCents),
     );
     final cCtrl = TextEditingController(
-      text: fmt(existing.donativosCongregacaoCents),
+      text: _formatCentsInput(existing.donativosCongregacaoCents),
     );
     final ceCtrl = TextEditingController(
-      text: fmt(existing.donativosEletronicosCents),
+      text: _formatCentsInput(existing.donativosEletronicosCents),
     );
-    final fCtrl = TextEditingController(text: fmt(existing.fundosBetelCents));
+    final fCtrl = TextEditingController(
+      text: _formatCentsInput(existing.fundosBetelCents),
+    );
     final jCtrl = TextEditingController(
-      text: fmt(existing.jurosRendimentosCents),
+      text: _formatCentsInput(existing.jurosRendimentosCents),
     );
     final dCtrl = TextEditingController(
-      text: fmt(existing.despesasGeraisCents),
+      text: _formatCentsInput(existing.despesasGeraisCents),
     );
     final gCtrl = TextEditingController(
-      text: fmt(existing.assembleiaEventosCents),
+      text: _formatCentsInput(existing.assembleiaEventosCents),
     );
     final gpCtrl = TextEditingController(
-      text: fmt(existing.grandesDespesasPrevistasCents),
+      text: _formatCentsInput(existing.grandesDespesasPrevistasCents),
     );
     final to62Ctrl = TextEditingController(
-      text: fmt(existing.transferenciaBetelTo62Cents),
+      text: _formatCentsInput(existing.transferenciaBetelTo62Cents),
     );
     final depCtrl = TextEditingController(
-      text: fmt(existing.depositosEspecieCents),
+      text: _formatCentsInput(existing.depositosEspecieCents),
     );
     final bigDonCtrl = TextEditingController(
-      text: fmt(existing.maiorDonativoEspecieCents),
+      text: _formatCentsInput(existing.maiorDonativoEspecieCents),
     );
     final extCtrl = TextEditingController(
-      text: fmt(existing.saldoExtratoBancarioCents),
+      text: _formatCentsInput(existing.saldoExtratoBancarioCents),
     );
-    final s26Ctrl = TextEditingController(text: fmt(existing.saldoS26Cents));
-    final s30Ctrl = TextEditingController(text: fmt(existing.saldoS30Cents));
+    final s26Ctrl = TextEditingController(
+      text: _formatCentsInput(existing.saldoS26Cents),
+    );
+    final s30Ctrl = TextEditingController(
+      text: _formatCentsInput(existing.saldoS30Cents),
+    );
     final diffCtrl = TextEditingController(
-      text: fmt(existing.diferencaDonativosS26Cents),
+      text: _formatCentsInput(existing.diferencaDonativosS26Cents),
     );
     final notesCtrl = TextEditingController(text: existing.notas);
     bool to62Sent = existing.to62EnviadoNoPrazo;
@@ -1627,38 +1800,48 @@ class _CongregationAccountsTabState
                     style: TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                   const SizedBox(height: 8),
-                  _numField(oCtrl, '[O] Donativos Obra Mundial (R\$)'),
-                  _numField(cCtrl, '[C] Donativos Congregação (R\$)'),
-                  _numField(ceCtrl, '[CE] Donativos Eletrônicos (R\$)'),
-                  _numField(fCtrl, '[F] Fundos em Betel / ATCJ (R\$)'),
-                  _numField(jCtrl, '[J] Juros / Rendimentos (R\$)'),
+                  _moneyField(
+                    oCtrl,
+                    '[O] Donativos Obra Mundial — Caixas de Donativos',
+                    helperText: 'Valores recolhidos das caixas para a obra mundial (símbolo O no S-26).',
+                  ),
+                  _moneyField(
+                    resCtrl,
+                    '[Res.] Resolução mensal — Obra Mundial',
+                    helperText: 'Valor mensal aprovado em resolução (S-30), separado das caixas.',
+                  ),
+                  _moneyField(cCtrl, '[C] Donativos Congregação — Caixas'),
+                  _moneyField(ceCtrl, '[CE] Donativos Eletrônicos'),
+                  _moneyField(fCtrl, '[F] Fundos em Betel / ATCJ'),
+                  _moneyField(jCtrl, '[J] Juros / Rendimentos'),
                   const Divider(),
-                  _numField(
+                  _moneyField(
                     dCtrl,
                     '[D] Despesas Gerais (entra no Saldo Limite)',
                   ),
-                  _numField(
+                  _moneyField(
                     gCtrl,
                     '[G] Assembleias/Eventos (entra no Saldo Limite)',
                   ),
-                  _numField(
+                  _moneyField(
                     gpCtrl,
                     '[GP] Grandes Despesas Previstas (§ 10, separado)',
                   ),
                   const Divider(),
-                  _numField(to62Ctrl, 'Transferência Betel TO-62 (R\$)'),
-                  _numField(depCtrl, 'Total depositado em espécie (R\$)'),
-                  _numField(
+                  _moneyField(to62Ctrl, 'Transferência Betel TO-62'),
+                  _moneyField(depCtrl, 'Total depositado em espécie'),
+                  _moneyField(
                     bigDonCtrl,
-                    'Maior donativo individual em espécie (R\$)',
+                    'Maior donativo individual em espécie',
                   ),
                   const Divider(),
-                  _numField(extCtrl, 'Saldo Final Extrato Bancário (R\$)'),
-                  _numField(s26Ctrl, 'Saldo Final Folha S-26 (R\$)'),
-                  _numField(s30Ctrl, 'Saldo Final Relatório S-30 (R\$)'),
-                  _numField(
+                  _moneyField(extCtrl, 'Saldo Final Extrato Bancário'),
+                  _moneyField(s26Ctrl, 'Saldo Final Folha S-26'),
+                  _moneyField(s30Ctrl, 'Saldo Final Relatório S-30'),
+                  _moneyField(
                     diffCtrl,
                     'Total Seção Donativos S-26 (ideal: 0,00)',
+                    allowNegative: true,
                   ),
                   CheckboxListTile(
                     dense: true,
@@ -1700,23 +1883,24 @@ class _CongregationAccountsTabState
     );
     if (ok != true) return;
     await _repo.saveMonthlyLedger(
-      CongregationMonthlyLedger(
+      existing.copyWith(
         monthKey: monthKey,
-        donativosObraMundialCents: parseCents(oCtrl.text),
-        donativosCongregacaoCents: parseCents(cCtrl.text),
-        donativosEletronicosCents: parseCents(ceCtrl.text),
-        fundosBetelCents: parseCents(fCtrl.text),
-        jurosRendimentosCents: parseCents(jCtrl.text),
-        despesasGeraisCents: parseCents(dCtrl.text),
-        assembleiaEventosCents: parseCents(gCtrl.text),
-        grandesDespesasPrevistasCents: parseCents(gpCtrl.text),
-        transferenciaBetelTo62Cents: parseCents(to62Ctrl.text),
-        depositosEspecieCents: parseCents(depCtrl.text),
-        maiorDonativoEspecieCents: parseCents(bigDonCtrl.text),
-        saldoExtratoBancarioCents: parseCents(extCtrl.text),
-        saldoS26Cents: parseCents(s26Ctrl.text),
-        saldoS30Cents: parseCents(s30Ctrl.text),
-        diferencaDonativosS26Cents: parseCents(diffCtrl.text),
+        donativosObraMundialCents: _parseCentsInput(oCtrl.text),
+        resolucaoMensalCents: _parseCentsInput(resCtrl.text),
+        donativosCongregacaoCents: _parseCentsInput(cCtrl.text),
+        donativosEletronicosCents: _parseCentsInput(ceCtrl.text),
+        fundosBetelCents: _parseCentsInput(fCtrl.text),
+        jurosRendimentosCents: _parseCentsInput(jCtrl.text),
+        despesasGeraisCents: _parseCentsInput(dCtrl.text),
+        assembleiaEventosCents: _parseCentsInput(gCtrl.text),
+        grandesDespesasPrevistasCents: _parseCentsInput(gpCtrl.text),
+        transferenciaBetelTo62Cents: _parseCentsInput(to62Ctrl.text),
+        depositosEspecieCents: _parseCentsInput(depCtrl.text),
+        maiorDonativoEspecieCents: _parseCentsInput(bigDonCtrl.text),
+        saldoExtratoBancarioCents: _parseCentsInput(extCtrl.text),
+        saldoS26Cents: _parseCentsInput(s26Ctrl.text),
+        saldoS30Cents: _parseCentsInput(s30Ctrl.text),
+        diferencaDonativosS26Cents: _parseCentsInput(diffCtrl.text),
         to62EnviadoNoPrazo: to62Sent,
         extratoRubricadoSecretario: secInitialed,
         notas: notesCtrl.text.trim(),
@@ -1724,15 +1908,6 @@ class _CongregationAccountsTabState
     );
     _snack('Dados do mês salvos! Saldo Limite recalculado automaticamente.');
   }
-
-  Widget _numField(TextEditingController ctrl, String label) => Padding(
-    padding: const EdgeInsets.only(bottom: 6),
-    child: TextField(
-      controller: ctrl,
-      keyboardType: TextInputType.number,
-      decoration: InputDecoration(labelText: label, isDense: true),
-    ),
-  );
 
   @override
   Widget build(BuildContext context) {
@@ -2066,6 +2241,18 @@ class _CongregationAccountsTabState
                     runSpacing: 4,
                     children: [
                       Text(
+                        'Obra Mundial (caixas): ${CongregationAccountsState.formatBrl(ledger.donativosObraMundialCents)}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (ledger.resolucaoMensalCents > 0)
+                        Text(
+                          'Resolução: ${CongregationAccountsState.formatBrl(ledger.resolucaoMensalCents)}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      Text(
                         'Receb.: ${CongregationAccountsState.formatBrl(ledger.totalRecebimentosCents)}',
                         style: const TextStyle(fontSize: 12),
                       ),
@@ -2084,6 +2271,19 @@ class _CongregationAccountsTabState
                           fontWeight: FontWeight.w600,
                         ),
                       ),
+                      if (ledger.saldoS26Cents > 0 &&
+                          ledger.saldoS26Cents !=
+                              ledger.saldoExtratoBancarioCents)
+                        Text(
+                          'S-26: ${CongregationAccountsState.formatBrl(ledger.saldoS26Cents)}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      if (ledger.saldoS30Cents > 0 &&
+                          ledger.saldoS30Cents != ledger.saldoS26Cents)
+                        Text(
+                          'S-30: ${CongregationAccountsState.formatBrl(ledger.saldoS30Cents)}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
                     ],
                   ),
                   for (final a in alerts)
@@ -2367,16 +2567,37 @@ class _CongregationAccountsTabState
                       visualDensity: VisualDensity.compact,
                     ),
                   ),
-                FilledButton.tonalIcon(
-                  icon: const Icon(Icons.upload_file_outlined, size: 17),
-                  label: const Text('Anexar'),
-                  onPressed: _busy
-                      ? null
-                      : () => _importToSlot(
-                          scope: scope,
-                          periodKey: periodKey,
-                          slot: spec,
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    if (!spec.storeInMonthRoot)
+                      OutlinedButton.icon(
+                        icon: const Icon(
+                          Icons.drive_folder_upload_outlined,
+                          size: 17,
                         ),
+                        label: const Text('Pasta'),
+                        onPressed: _busy
+                            ? null
+                            : () => _importFolderToSlot(
+                                scope: scope,
+                                periodKey: periodKey,
+                                slot: spec,
+                              ),
+                      ),
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.upload_file_outlined, size: 17),
+                      label: const Text('Anexar'),
+                      onPressed: _busy
+                          ? null
+                          : () => _importToSlot(
+                              scope: scope,
+                              periodKey: periodKey,
+                              slot: spec,
+                            ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -2525,7 +2746,8 @@ class _CongregationAccountsTabState
                 if (effCongName.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(
-                    'Congregação: $effCongName${effCongNumber.isNotEmpty ? ' ($effCongNumber)' : ''}'
+                    'Congregação: $effCongName'
+                    '${effCongNumber.isNotEmpty && !effCongName.contains(effCongNumber) ? ' ($effCongNumber)' : ''}'
                     '${state.congregationName.isEmpty ? ' (auto)' : ''}',
                     style: const TextStyle(
                       fontSize: 12.5,
@@ -2545,6 +2767,95 @@ class _CongregationAccountsTabState
                   'Média mensal [C] = ${CongregationAccountsState.formatBrl(band.monthlyAverageCents)}  •  '
                   'Faixa oficial (2× a 3×): ${CongregationAccountsState.formatBrl(band.min2xCents)} a ${CongregationAccountsState.formatBrl(band.max3xCents)}',
                 ),
+                if (band.suggestedSaldoLimiteCents > 0) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF16A34A).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: const Color(0xFF16A34A).withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              'Sugestão recomendada (${band.suggestedMultiplier.toStringAsFixed(2).replaceAll('.', ',')}×): '
+                              '${CongregationAccountsState.formatBrl(band.suggestedSaldoLimiteCents)}',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            if (state.manualSaldoLimiteOverrideCents !=
+                                band.suggestedSaldoLimiteCents)
+                              FilledButton.tonalIcon(
+                                icon: const Icon(Icons.check, size: 15),
+                                label: const Text('Usar sugestão'),
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed: () async {
+                                  await _repo.saveState(
+                                    state.copyWith(
+                                      manualSaldoLimiteOverrideCents:
+                                          band.suggestedSaldoLimiteCents,
+                                      approvedSaldoLimiteCents:
+                                          band.suggestedSaldoLimiteCents,
+                                    ),
+                                  );
+                                  _snack(
+                                    'Saldo limite definido para ${CongregationAccountsState.formatBrl(band.suggestedSaldoLimiteCents)}!',
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                        if (band.suggestionReason.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            band.suggestionReason,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                        ],
+                        Builder(
+                          builder: (_) {
+                            final latest = state.latestLedgerWithValues;
+                            final curBal =
+                                latest?.saldoExtratoBancarioCents != 0 &&
+                                    latest?.saldoExtratoBancarioCents != null
+                                ? latest!.saldoExtratoBancarioCents
+                                : (latest?.saldoS26Cents ??
+                                      latest?.saldoS30Cents ??
+                                      0);
+                            final status = band.balanceStatusLabel(curBal);
+                            if (status.isEmpty) return const SizedBox.shrink();
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 3),
+                              child: Text(
+                                'Saldo atual (${CongregationAccountsState.formatBrl(curBal)}): $status',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 if (band.computedFromLedgers &&
                     band.monthsCountUsed > 0 &&
                     band.monthsCountUsed < 12) ...[
@@ -2870,18 +3181,7 @@ class _CongregationAccountsTabState
   }
 
   Future<void> _editGovernanceDialog(CongregationAccountsState state) async {
-    int parseCents(String raw) {
-      final cleaned = raw
-          .replaceAll('R\$', '')
-          .replaceAll('.', '')
-          .replaceAll(',', '.')
-          .trim();
-      final v = double.tryParse(cleaned) ?? 0;
-      return (v * 100).round();
-    }
-
-    String fmtInput(int cents) =>
-        (cents / 100).toStringAsFixed(2).replaceAll('.', ',');
+    final band = state.autoSaldoLimiteBand;
 
     final congCtrl = TextEditingController(
       text: state.congregationName.isNotEmpty
@@ -2902,24 +3202,24 @@ class _CongregationAccountsTabState
       text: state.approvedPayers.join(', '),
     );
     final expCtrl = TextEditingController(
-      text: fmtInput(state.autoExpenses12mCents),
+      text: _formatCentsInput(state.autoExpenses12mCents),
     );
     final adjCtrl = TextEditingController(
-      text: fmtInput(state.expectedAdjustmentsCents),
+      text: _formatCentsInput(state.expectedAdjustmentsCents),
     );
     final overrideCtrl = TextEditingController(
       text: state.manualSaldoLimiteOverrideCents != null
-          ? fmtInput(state.manualSaldoLimiteOverrideCents!)
+          ? _formatCentsInput(state.manualSaldoLimiteOverrideCents!)
           : '',
     );
     final bigCtrl = TextEditingController(
-      text: fmtInput(state.autoLargeExpensesCents),
+      text: _formatCentsInput(state.autoLargeExpensesCents),
     );
     final resCtrl = TextEditingController(
-      text: fmtInput(state.autoMonthlyResolutionCents),
+      text: _formatCentsInput(state.autoMonthlyResolutionCents),
     );
     final coordLimCtrl = TextEditingController(
-      text: fmtInput(state.coordinatorLimitCents),
+      text: _formatCentsInput(state.coordinatorLimitCents),
     );
 
     final ok = await showDialog<bool>(
@@ -2939,6 +3239,41 @@ class _CongregationAccountsTabState
                     style: TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                 ),
+                if (band.suggestedSaldoLimiteCents > 0)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF16A34A).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'Sugestão (${band.suggestedMultiplier.toStringAsFixed(2).replaceAll('.', ',')}×): '
+                          '${CongregationAccountsState.formatBrl(band.suggestedSaldoLimiteCents)} '
+                          '(faixa ${CongregationAccountsState.formatBrl(band.min2xCents)} – ${CongregationAccountsState.formatBrl(band.max3xCents)})',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        TextButton.icon(
+                          icon: const Icon(Icons.auto_fix_high, size: 15),
+                          label: const Text('Aplicar sugestão'),
+                          onPressed: () {
+                            overrideCtrl.text = _formatCentsInput(
+                              band.suggestedSaldoLimiteCents,
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
                 TextField(
                   controller: congCtrl,
                   decoration: const InputDecoration(labelText: 'Congregação'),
@@ -2973,48 +3308,27 @@ class _CongregationAccountsTabState
                   ),
                 ),
                 const SizedBox(height: 8),
-                TextField(
-                  controller: expCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: '[A] Despesas 12m (usado só se não houver meses lançados)',
-                  ),
+                _moneyField(
+                  expCtrl,
+                  '[A] Despesas 12m (usado só se não houver meses lançados)',
                 ),
-                TextField(
-                  controller: adjCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: '[B] Ajustes previstos p/ próximo ano (R\$)',
-                  ),
+                _moneyField(
+                  adjCtrl,
+                  '[B] Ajustes previstos p/ próximo ano',
+                  allowNegative: true,
                 ),
-                TextField(
-                  controller: overrideCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Ajuste manual final do Saldo Limite (deixe vazio p/ automático)',
-                  ),
+                _moneyField(
+                  overrideCtrl,
+                  'Ajuste manual final do Saldo Limite',
+                  helperText:
+                      'Deixe vazio para usar o cálculo automático (2×).',
                 ),
-                TextField(
-                  controller: bigCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Grandes despesas previstas (§ 10) (R\$)',
-                  ),
+                _moneyField(bigCtrl, 'Grandes despesas previstas (§ 10)'),
+                _moneyField(
+                  resCtrl,
+                  'Donativo mensal resolvido — Obra Mundial',
                 ),
-                TextField(
-                  controller: resCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Donativo mensal resolvido — Obra Mundial (R\$)',
-                  ),
-                ),
-                TextField(
-                  controller: coordLimCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Limite do Coordenador (§ 20.3) (R\$)',
-                  ),
-                ),
+                _moneyField(coordLimCtrl, 'Limite do Coordenador (§ 20.3)'),
               ],
             ),
           ),
@@ -3033,7 +3347,9 @@ class _CongregationAccountsTabState
     );
     if (ok != true) return;
     final overrideRaw = overrideCtrl.text.trim();
-    final parsedOverride = overrideRaw.isEmpty ? null : parseCents(overrideRaw);
+    final parsedOverride = overrideRaw.isEmpty
+        ? null
+        : _parseCentsInput(overrideRaw);
     await _repo.saveState(
       state.copyWith(
         congregationName: congCtrl.text.trim(),
@@ -3046,13 +3362,13 @@ class _CongregationAccountsTabState
             .map((e) => e.trim())
             .where((e) => e.isNotEmpty)
             .toList(),
-        expenses12mCents: parseCents(expCtrl.text),
-        expectedAdjustmentsCents: parseCents(adjCtrl.text),
+        expenses12mCents: _parseCentsInput(expCtrl.text),
+        expectedAdjustmentsCents: _parseCentsInput(adjCtrl.text),
         manualSaldoLimiteOverrideCents: parsedOverride,
         clearManualSaldoLimiteOverride: parsedOverride == null,
-        expectedLargeExpensesCents: parseCents(bigCtrl.text),
-        monthlyWorldWorkResolutionCents: parseCents(resCtrl.text),
-        coordinatorLimitCents: parseCents(coordLimCtrl.text),
+        expectedLargeExpensesCents: _parseCentsInput(bigCtrl.text),
+        monthlyWorldWorkResolutionCents: _parseCentsInput(resCtrl.text),
+        coordinatorLimitCents: _parseCentsInput(coordLimCtrl.text),
       ),
     );
     _snack('Configurações de governança salvas!');

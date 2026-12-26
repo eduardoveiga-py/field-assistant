@@ -462,4 +462,151 @@ SALDO DISPONIVEL NO FINAL DO MES
     final stored = await svc.getAllReminders();
     expect(stored.length, 3);
   });
+
+  test('effective12Months anchors on latest closed month (Dez/2025..Nov/2026) when current month is empty', () {
+    final ledgers = <String, CongregationMonthlyLedger>{
+      for (final mk in [
+        '2025-12',
+        '2026-01',
+        '2026-02',
+        '2026-03',
+        '2026-04',
+        '2026-05',
+        '2026-06',
+        '2026-07',
+        '2026-08',
+        '2026-09',
+        '2026-10',
+        '2026-11',
+      ])
+        mk: CongregationMonthlyLedger(
+          monthKey: mk,
+          despesasGeraisCents: mk == '2026-10' ? 120000 : 70000,
+          donativosObraMundialCents: 15000,
+          resolucaoMensalCents: 5200,
+        ),
+    };
+    final state = CongregationAccountsState(monthlyLedgers: ledgers);
+    final months = state.effective12Months;
+    expect(months.length, 12);
+    expect(months.first, '2026-11');
+    expect(months.last, '2025-12');
+
+    final band = state.autoSaldoLimiteBand;
+    expect(band.computedFromLedgers, isTrue);
+    expect(band.monthsCountUsed, 12);
+    // 11 * 700 + 1200 = 8900 -> /12 = 741.67
+    expect(band.expenses12mCents, 890000);
+    expect(band.monthlyAverageCents, 74167);
+    expect(band.min2xCents, 148334);
+    expect(band.max3xCents, 222501);
+    expect(
+      band.suggestedSaldoLimiteCents,
+      inInclusiveRange(band.min2xCents, band.max3xCents),
+    );
+    expect(band.suggestedMultiplier, inInclusiveRange(2.0, 3.0));
+    expect(state.autoMonthlyResolutionCents, 5200);
+  });
+
+  test('SaldoLimiteBand suggests higher reserve for volatile expenses than stable ones', () {
+    final stable = CongregationAccountsState.computeSaldoLimiteBand(
+      expenses12mCents: 1200000,
+      monthlyExpensesCents: List.filled(12, 100000),
+    );
+    final volatile = CongregationAccountsState.computeSaldoLimiteBand(
+      expenses12mCents: 1200000,
+      monthlyExpensesCents: const [
+        30000,
+        30000,
+        40000,
+        40000,
+        50000,
+        50000,
+        60000,
+        70000,
+        150000,
+        180000,
+        240000,
+        260000,
+      ],
+    );
+    expect(stable.monthlyAverageCents, 100000);
+    expect(stable.suggestedSaldoLimiteCents, inInclusiveRange(200000, 300000));
+    expect(
+      volatile.suggestedSaldoLimiteCents,
+      inInclusiveRange(200000, 300000),
+    );
+    expect(
+      volatile.suggestedMultiplier,
+      greaterThan(stable.suggestedMultiplier),
+    );
+    expect(
+      volatile.suggestedSaldoLimiteCents,
+      greaterThan(stable.suggestedSaldoLimiteCents),
+    );
+    expect(
+      stable.balanceStatusLabel(250000),
+      contains('Dentro da faixa oficial'),
+    );
+    expect(stable.balanceStatusLabel(150000), contains('Abaixo do mínimo'));
+    expect(stable.balanceStatusLabel(350000), contains('Acima do máximo'));
+  });
+
+  test('S-30 separates world work box donations from monthly resolution', () {
+    const s30Sample = '''
+RELATORIO MENSAL DE CONTAS DA CONGREGACAO (S-30)
+Congregacao Teste (99999) outubro de 2026
+Donativos para a obra mundial (caixas de donativos) 185,50
+Donativos para a congregacao (caixas de donativos) 240,00
+Donativos para a congregacao (transferencias eletronicas) 80,00
+Resolucao de donativo mensal 52,00
+Total das despesas da congregacao 620,00
+FUNDOS DA CONGREGACAO DISPONIVEIS NO FINAL DO MES 1.100,00
+''';
+    final parsed = PdfTextExtractor.parseAccountPdf(
+      Uint8List(0),
+      fileName: 'S-30.pdf',
+      preExtractedText: s30Sample,
+    );
+    expect(parsed.detectedForm, 'S-30');
+    expect(parsed.donativosObraMundialCents, 18550);
+    expect(parsed.resolucaoMensalCents, 5200);
+    expect(parsed.donativosCongregacaoCents, 24000);
+    expect(parsed.donativosEletronicosCents, 8000);
+    expect(parsed.saldoFinalCents, 110000);
+  });
+
+  test('detectConfrontoPageIndex handles 2-page, 3-page October S-26 and empty fallback to last page', () {
+    final det2 = PdfTextExtractor.detectConfrontoPageIndex(const [
+      'FOLHA DE CONTAS (S-26)\nSaldo disponível no final do mês 1.000,00',
+      'CONFRONTO — CONTA BANCÁRIA\n1. Saldo final que aparece no extrato\n9. Saldo após confronto',
+    ]);
+    expect(det2.detectedByText, isTrue);
+    expect(det2.pageIndex, 1);
+
+    final det3 = PdfTextExtractor.detectConfrontoPageIndex(const [
+      'FOLHA DE CONTAS (S-26) pagina 1 lançamentos',
+      'FOLHA DE CONTAS (S-26) continuação\nSaldo disponível no final do mês 1.000,00',
+      'CONFRONTO — CONTA BANCÁRIA\n1. Saldo final que aparece no extrato\n2. Depósitos que não aparecem\n9. Saldo após confronto',
+    ]);
+    expect(det3.detectedByText, isTrue);
+    expect(det3.pageIndex, 2);
+
+    final detFallback = PdfTextExtractor.detectConfrontoPageIndex(const [
+      '',
+      '',
+      '',
+    ]);
+    expect(detFallback.detectedByText, isFalse);
+    expect(detFallback.pageIndex, 2); // default to last page!
+  });
+
+  test('CongregationMonthlyLedger.fromJson is backward compatible when resolucaoMensalCents is absent', () {
+    final ledger = CongregationMonthlyLedger.fromJson(const {
+      'monthKey': '2026-10',
+      'donativosObraMundialCents': 12300,
+    });
+    expect(ledger.donativosObraMundialCents, 12300);
+    expect(ledger.resolucaoMensalCents, 0);
+  });
 }

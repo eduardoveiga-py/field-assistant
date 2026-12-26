@@ -16,8 +16,49 @@ class PickedAccountFile {
 class ReliableFilePicker {
   ReliableFilePicker._();
 
+  static const Set<String> _ignoredNames = {
+    '.ds_store',
+    'thumbs.db',
+    'desktop.ini',
+  };
+
+  static bool _shouldKeepFileName(
+    String name,
+    List<String>? allowedExtensions,
+  ) {
+    final lower = name.toLowerCase();
+    if (lower.startsWith('.') || _ignoredNames.contains(lower)) return false;
+    if (allowedExtensions == null || allowedExtensions.isEmpty) return true;
+    final dot = lower.lastIndexOf('.');
+    if (dot == -1 || dot == lower.length - 1) return false;
+    final ext = lower.substring(dot + 1);
+    return allowedExtensions
+        .map((e) => e.toLowerCase().replaceFirst(RegExp(r'^\.'), ''))
+        .contains(ext);
+  }
+
   static Future<List<PickedAccountFile>> pickFiles({
     bool allowMultiple = true,
+    List<String>? allowedExtensions,
+  }) => _pickWithInput(
+    allowMultiple: allowMultiple,
+    directoryMode: false,
+    allowedExtensions: allowedExtensions,
+  );
+
+  /// Seleciona uma pasta inteira via `<input type="file" webkitdirectory multiple>`.
+  /// Filtra arquivos ocultos/de sistema e ordena por nome.
+  static Future<List<PickedAccountFile>> pickDirectory({
+    List<String>? allowedExtensions,
+  }) => _pickWithInput(
+    allowMultiple: true,
+    directoryMode: true,
+    allowedExtensions: allowedExtensions,
+  );
+
+  static Future<List<PickedAccountFile>> _pickWithInput({
+    required bool allowMultiple,
+    required bool directoryMode,
     List<String>? allowedExtensions,
   }) async {
     final completer = Completer<List<PickedAccountFile>>();
@@ -29,7 +70,10 @@ class ReliableFilePicker {
       ..style.top = '0'
       ..style.opacity = '0';
 
-    if (allowedExtensions != null && allowedExtensions.isNotEmpty) {
+    if (directoryMode) {
+      input.setAttribute('webkitdirectory', '');
+      input.setAttribute('directory', '');
+    } else if (allowedExtensions != null && allowedExtensions.isNotEmpty) {
       input.accept = allowedExtensions
           .map((e) => e.startsWith('.') ? e : '.$e')
           .join(',');
@@ -53,9 +97,17 @@ class ReliableFilePicker {
       try {
         final files = input.files;
         if (files != null) {
+          final entries = <web.File>[];
           for (int i = 0; i < files.length; i++) {
             final file = files.item(i);
             if (file == null) continue;
+            if (!_shouldKeepFileName(file.name, allowedExtensions)) continue;
+            entries.add(file);
+          }
+          entries.sort(
+            (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+          );
+          for (final file in entries) {
             final bytes = await _readFileBytes(file);
             if (bytes != null && bytes.isNotEmpty) {
               out.add(PickedAccountFile(name: file.name, bytes: bytes));

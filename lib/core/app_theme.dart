@@ -158,6 +158,14 @@ class AppTheme {
         textColor: textDark,
         iconColor: textMuted,
       ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF0F172A),
+        contentTextStyle: const TextStyle(color: Colors.white, fontSize: 13.5),
+        actionTextColor: const Color(0xFF60A5FA),
+        closeIconColor: const Color(0xFFCBD5E1),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
       textTheme: const TextTheme(
         bodyLarge: TextStyle(color: textDark, fontSize: 15.5, height: 1.5),
         bodyMedium: TextStyle(
@@ -335,6 +343,17 @@ class AppTheme {
         textColor: darkTextPrimary,
         iconColor: darkTextMuted,
       ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF1E293B),
+        contentTextStyle: const TextStyle(color: Colors.white, fontSize: 13.5),
+        actionTextColor: const Color(0xFF60A5FA),
+        closeIconColor: const Color(0xFFCBD5E1),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+        ),
+      ),
       textTheme: const TextTheme(
         bodyLarge: TextStyle(
           color: darkTextPrimary,
@@ -483,6 +502,18 @@ class AppTheme {
       dividerTheme: const DividerThemeData(
         color: Color(0xFF000000),
         thickness: 2,
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF000000),
+        contentTextStyle: const TextStyle(
+          color: Colors.white,
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+        ),
+        actionTextColor: const Color(0xFFFDE047),
+        closeIconColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
       textTheme: const TextTheme(
         bodyLarge: TextStyle(

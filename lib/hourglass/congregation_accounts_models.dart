@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 enum AccountFolderScope {
   currentMonth('current_month', 'Arquivo Corrente'),
@@ -188,7 +189,8 @@ class CongregationBankReconciliation {
 /// e as alertas de conciliação (Extrato = S-26 = S-30 / Donativos = 0 / > R$ 30.000).
 class CongregationMonthlyLedger {
   final String monthKey; // YYYY-MM
-  final int donativosObraMundialCents; // O
+  final int donativosObraMundialCents; // O (caixas de donativos)
+  final int resolucaoMensalCents; // Resolução mensal para a obra mundial
   final int donativosCongregacaoCents; // C
   final int donativosEletronicosCents; // CE
   final int fundosBetelCents; // F
@@ -212,6 +214,7 @@ class CongregationMonthlyLedger {
   const CongregationMonthlyLedger({
     required this.monthKey,
     this.donativosObraMundialCents = 0,
+    this.resolucaoMensalCents = 0,
     this.donativosCongregacaoCents = 0,
     this.donativosEletronicosCents = 0,
     this.fundosBetelCents = 0,
@@ -251,6 +254,7 @@ class CongregationMonthlyLedger {
   /// Verifica se o usuário lançou algum número neste mês.
   bool get hasAnyValue =>
       totalRecebimentosCents != 0 ||
+      resolucaoMensalCents != 0 ||
       totalDespesasCents != 0 ||
       transferenciaBetelTo62Cents != 0 ||
       fundosBetelCents != 0 ||
@@ -311,6 +315,7 @@ class CongregationMonthlyLedger {
   CongregationMonthlyLedger copyWith({
     String? monthKey,
     int? donativosObraMundialCents,
+    int? resolucaoMensalCents,
     int? donativosCongregacaoCents,
     int? donativosEletronicosCents,
     int? fundosBetelCents,
@@ -335,6 +340,7 @@ class CongregationMonthlyLedger {
       monthKey: monthKey ?? this.monthKey,
       donativosObraMundialCents:
           donativosObraMundialCents ?? this.donativosObraMundialCents,
+      resolucaoMensalCents: resolucaoMensalCents ?? this.resolucaoMensalCents,
       donativosCongregacaoCents:
           donativosCongregacaoCents ?? this.donativosCongregacaoCents,
       donativosEletronicosCents:
@@ -371,6 +377,7 @@ class CongregationMonthlyLedger {
   Map<String, dynamic> toJson() => {
     'monthKey': monthKey,
     'donativosObraMundialCents': donativosObraMundialCents,
+    if (resolucaoMensalCents != 0) 'resolucaoMensalCents': resolucaoMensalCents,
     'donativosCongregacaoCents': donativosCongregacaoCents,
     'donativosEletronicosCents': donativosEletronicosCents,
     'fundosBetelCents': fundosBetelCents,
@@ -398,6 +405,8 @@ class CongregationMonthlyLedger {
       monthKey: json['monthKey']?.toString() ?? '',
       donativosObraMundialCents:
           (json['donativosObraMundialCents'] as num?)?.toInt() ?? 0,
+      resolucaoMensalCents:
+          (json['resolucaoMensalCents'] as num?)?.toInt() ?? 0,
       donativosCongregacaoCents:
           (json['donativosCongregacaoCents'] as num?)?.toInt() ?? 0,
       donativosEletronicosCents:
@@ -738,6 +747,10 @@ class SaldoLimiteBand {
   final int monthlyAverageCents; // [C] = (A + B) / 12
   final int min2xCents;
   final int max3xCents;
+  final double suggestedMultiplier;
+  final int suggestedSaldoLimiteCents;
+  final String suggestionReason;
+  final int maxMonthlyExpenseCents;
   final bool computedFromLedgers;
   final int monthsCountUsed;
   final int projectedAnnualized12mCents;
@@ -748,21 +761,67 @@ class SaldoLimiteBand {
     required this.monthlyAverageCents,
     required this.min2xCents,
     required this.max3xCents,
+    this.suggestedMultiplier = 2.5,
+    this.suggestedSaldoLimiteCents = 0,
+    this.suggestionReason = '',
+    this.maxMonthlyExpenseCents = 0,
     this.computedFromLedgers = false,
     this.monthsCountUsed = 0,
     this.projectedAnnualized12mCents = 0,
   });
 
+  /// Arredonda um valor sugerido mantendo-o estritamente dentro de `[min2xCents, max3xCents]`.
+  static int roundSuggestedWithinBand(
+    int rawCents,
+    int min2xCents,
+    int max3xCents,
+  ) {
+    if (max3xCents <= min2xCents) return min2xCents;
+    final clamped = rawCents.clamp(min2xCents, max3xCents);
+    for (final step in const [5000, 1000, 500, 100]) {
+      final rounded = (clamped / step).round() * step;
+      if (rounded >= min2xCents && rounded <= max3xCents) {
+        return rounded;
+      }
+    }
+    return clamped;
+  }
+
   /// Média mensal projetada quando há menos de 12 meses lançados.
+  /// Evita `1 << 60`, que vira `0` em Dart Web (`dart2js`).
   int get projectedMonthlyAverageCents {
     final base = projectedAnnualized12mCents > 0
         ? projectedAnnualized12mCents
         : expenses12mCents;
-    return ((base + expectedAdjustmentsCents).clamp(0, 1 << 60) / 12.0).round();
+    final rawTotal = base + expectedAdjustmentsCents;
+    final safeTotal = rawTotal < 0 ? 0 : rawTotal;
+    return (safeTotal / 12.0).round();
   }
 
   int get projectedMin2xCents => projectedMonthlyAverageCents * 2;
   int get projectedMax3xCents => projectedMonthlyAverageCents * 3;
+
+  int get projectedSuggestedSaldoLimiteCents {
+    if (projectedMonthlyAverageCents <= 0) return 0;
+    final raw = (projectedMonthlyAverageCents * suggestedMultiplier).round();
+    return roundSuggestedWithinBand(
+      raw,
+      projectedMin2xCents,
+      projectedMax3xCents,
+    );
+  }
+
+  /// Classifica o saldo bancário/S-26 atual frente à faixa oficial 2×–3×.
+  String balanceStatusLabel(int currentBalanceCents) {
+    if (currentBalanceCents <= 0 || min2xCents <= 0) return '';
+    if (currentBalanceCents < min2xCents) {
+      return 'Abaixo do mínimo (2×): falta ${CongregationAccountsState.formatBrl(min2xCents - currentBalanceCents)}';
+    }
+    if (currentBalanceCents > max3xCents) {
+      return 'Acima do máximo (3×): excedente de ${CongregationAccountsState.formatBrl(currentBalanceCents - max3xCents)} (§ 9)';
+    }
+    return 'Dentro da faixa oficial 2×–3×';
+  }
 }
 
 class OfficialBankInfo {
@@ -1057,6 +1116,36 @@ class CongregationAccountsState {
     return set.toList()..sort((a, b) => b.compareTo(a));
   }
 
+  /// Janela móvel de 12 meses usada no **gráfico** e no **cálculo automático do Saldo Limite**.
+  /// Se o mês corrente (ex.: Dez/2026) ainda não tem lançamentos mas há meses fechados
+  /// (ex.: Dez/2025–Nov/2026), ancora no último mês lançado para cobrir 12/12 meses reais.
+  List<String> get effective12Months {
+    final defaults = last12Months;
+    final currentMonth = defaults.first;
+    final currentLedger = monthlyLedgers[currentMonth];
+    if (currentLedger != null && currentLedger.hasAnyValue) {
+      return defaults;
+    }
+    final latestWithData =
+        monthlyLedgers.keys
+            .where(
+              (k) => k.length == 7 && (monthlyLedgers[k]?.hasAnyValue ?? false),
+            )
+            .toList()
+          ..sort((a, b) => b.compareTo(a));
+    if (latestWithData.isEmpty) return defaults;
+    final anchorParts = latestWithData.first.split('-');
+    final y = int.tryParse(anchorParts[0]);
+    final m = int.tryParse(anchorParts[1]);
+    if (y == null || m == null || m < 1 || m > 12) return defaults;
+    final out = <String>[];
+    for (int i = 0; i < 12; i++) {
+      final d = DateTime(y, m - i, 1);
+      out.add('${d.year}-${d.month.toString().padLeft(2, '0')}');
+    }
+    return out;
+  }
+
   /// Meses mais antigos que 12 meses (com documentos, lançamentos ou adicionados manualmente).
   List<String> get olderMonths {
     final recent = last12Months.toSet();
@@ -1249,27 +1338,74 @@ class CongregationAccountsState {
   }
 
   /// Calculadora Oficial de Saldo Limite (S-27b § 8).
+  /// Evita `1 << 60`, que vira `0` em Dart Web (`dart2js`) e zerava a média mensal.
   static SaldoLimiteBand computeSaldoLimiteBand({
     required int expenses12mCents,
     int expectedAdjustmentsCents = 0,
     bool computedFromLedgers = false,
     int monthsCountUsed = 0,
+    List<int> monthlyExpensesCents = const [],
   }) {
-    final total = (expenses12mCents + expectedAdjustmentsCents).clamp(
-      0,
-      1 << 60,
-    );
+    final rawTotal = expenses12mCents + expectedAdjustmentsCents;
+    final total = rawTotal < 0 ? 0 : rawTotal;
     final avg = (total / 12.0).round();
+    final min2x = avg * 2;
+    final max3x = avg * 3;
     final projected =
         (computedFromLedgers && monthsCountUsed > 0 && monthsCountUsed < 12)
         ? ((expenses12mCents / monthsCountUsed) * 12).round()
         : expenses12mCents;
+
+    final positives = monthlyExpensesCents.where((e) => e > 0).toList();
+    double multiplier = 2.5;
+    int maxMonthly = positives.isNotEmpty ? positives.reduce(math.max) : 0;
+    String reason;
+
+    if (positives.length >= 2) {
+      final mean = positives.reduce((a, b) => a + b) / positives.length;
+      double variance = 0;
+      for (final v in positives) {
+        final d = v - mean;
+        variance += d * d;
+      }
+      final stdDev = math.sqrt(variance / positives.length);
+      final cv = mean > 0 ? stdDev / mean : 0.0;
+      final spikeRatio = mean > 0 ? maxMonthly / mean : 1.0;
+      final rawMult =
+          2.30 + (cv * 0.85) + math.max(0.0, spikeRatio - 1.35) * 0.25;
+      multiplier = (rawMult.clamp(2.0, 3.0) * 20).round() / 20.0;
+      final multLabel = multiplier.toStringAsFixed(2).replaceAll('.', ',');
+      if (multiplier <= 2.35) {
+        reason =
+            'Despesas mensais estáveis — reserva próxima de $multLabel× cobre bem o mês.';
+      } else if (multiplier <= 2.65) {
+        reason =
+            'Variação moderada entre meses — $multLabel× equilibra segurança e evita excesso.';
+      } else {
+        reason =
+            'Picos sazonais (maior mês: ${formatBrl(maxMonthly)}) — reserva de $multLabel× dá margem segura.';
+      }
+    } else {
+      reason =
+          'Ponto central oficial (2,50×) entre o mínimo (2×) e o máximo (3×).';
+    }
+
+    final suggested = SaldoLimiteBand.roundSuggestedWithinBand(
+      (avg * multiplier).round(),
+      min2x,
+      max3x,
+    );
+
     return SaldoLimiteBand(
       expenses12mCents: expenses12mCents,
       expectedAdjustmentsCents: expectedAdjustmentsCents,
       monthlyAverageCents: avg,
-      min2xCents: avg * 2,
-      max3xCents: avg * 3,
+      min2xCents: min2x,
+      max3xCents: max3x,
+      suggestedMultiplier: multiplier,
+      suggestedSaldoLimiteCents: suggested,
+      suggestionReason: reason,
+      maxMonthlyExpenseCents: maxMonthly,
       computedFromLedgers: computedFromLedgers,
       monthsCountUsed: monthsCountUsed,
       projectedAnnualized12mCents: projected,
@@ -1277,17 +1413,19 @@ class CongregationAccountsState {
   }
 
   /// Calcula automaticamente o Saldo Limite a partir dos lançamentos mensais registrados
-  /// (usando os últimos 12 meses de despesas regulares `D + G`, excluindo `GP` per § 10).
-  /// Caso não haja lançamentos nos últimos 12 meses, aproveita automaticamente quaisquer
+  /// (usando os 12 meses de `effective12Months`, despesas regulares `D + G`, excluindo `GP` per § 10).
+  /// Caso não haja lançamentos nessa janela, aproveita automaticamente quaisquer
   /// meses anteriores já importados; só usa `expenses12mCents` manual se não houver nenhum mês.
   SaldoLimiteBand get autoSaldoLimiteBand {
-    final keys = last12Months;
+    final keys = effective12Months;
     int sum = 0;
     int used = 0;
+    final monthlyList = <int>[];
     for (final mk in keys) {
       final l = monthlyLedgers[mk];
       if (l != null && l.despesasRegularesCents > 0) {
         sum += l.despesasRegularesCents;
+        monthlyList.add(l.despesasRegularesCents);
         used++;
       }
     }
@@ -1299,6 +1437,7 @@ class CongregationAccountsState {
         final l = monthlyLedgers[mk];
         if (l != null && l.despesasRegularesCents > 0) {
           sum += l.despesasRegularesCents;
+          monthlyList.add(l.despesasRegularesCents);
           used++;
         }
       }
@@ -1309,6 +1448,7 @@ class CongregationAccountsState {
         expectedAdjustmentsCents: expectedAdjustmentsCents,
         computedFromLedgers: true,
         monthsCountUsed: used,
+        monthlyExpensesCents: monthlyList,
       );
     }
     return computeSaldoLimiteBand(
@@ -1333,12 +1473,16 @@ class CongregationAccountsState {
   }
 
   /// Resolução mensal Obra Mundial: usa o valor salvo ou infere automaticamente
-  /// do lançamento mensal mais recente (`O` no S-26/S-30).
+  /// do lançamento mensal mais recente (`resolucaoMensalCents` ou fallback legado `donativosObraMundialCents`).
   int get autoMonthlyResolutionCents {
     if (monthlyWorldWorkResolutionCents > 0) {
       return monthlyWorldWorkResolutionCents;
     }
     final keys = monthlyLedgers.keys.toList()..sort((a, b) => b.compareTo(a));
+    for (final k in keys) {
+      final v = monthlyLedgers[k]?.resolucaoMensalCents ?? 0;
+      if (v > 0) return v;
+    }
     for (final k in keys) {
       final v = monthlyLedgers[k]?.donativosObraMundialCents ?? 0;
       if (v > 0) return v;
@@ -1681,6 +1825,10 @@ class CongregationAccountsState {
     buf.writeln(
       '  Faixa oficial (2x a 3x): ${formatBrl(band.min2xCents)} a ${formatBrl(band.max3xCents)}',
     );
+    buf.writeln(
+      '  Sugestão recomendada (${band.suggestedMultiplier.toStringAsFixed(2).replaceAll('.', ',')}x): '
+      '${formatBrl(band.suggestedSaldoLimiteCents)}',
+    );
     if (band.computedFromLedgers &&
         band.monthsCountUsed > 0 &&
         band.monthsCountUsed < 12) {
@@ -1723,7 +1871,8 @@ class CongregationAccountsState {
       final ledger = monthlyLedgers[mk];
       if (ledger != null && ledger.hasAnyValue) {
         buf.writeln(
-          '      Recebimentos: ${formatBrl(ledger.totalRecebimentosCents)} · '
+          '      Obra Mundial (caixas): ${formatBrl(ledger.donativosObraMundialCents)} · '
+          'Recebimentos: ${formatBrl(ledger.totalRecebimentosCents)} · '
           'Despesas: ${formatBrl(ledger.totalDespesasCents)} · '
           'TO-62: ${formatBrl(ledger.transferenciaBetelTo62Cents)} · '
           'Saldo Extrato: ${formatBrl(ledger.saldoExtratoBancarioCents)}',

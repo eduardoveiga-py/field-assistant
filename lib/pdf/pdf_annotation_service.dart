@@ -284,21 +284,32 @@ class PdfAnnotationService {
     return out;
   }
 
-  /// Estampa os dados do Confronto na página 2 usando páginas já rasterizadas
-  /// (útil tanto em testes unitários puros quanto após prévia).
+  /// Estampa os dados do Confronto na página indicada (ou valida que o PDF tem >= 2 páginas)
+  /// usando páginas já rasterizadas (útil tanto em testes unitários puros quanto após prévia).
   static Future<Uint8List> stampConfrontoOnS26Pages({
     required List<RasterizedPdfPage> pages,
     required List<PdfOverlayAnnotation> annotations,
+    int? targetPageIndex,
   }) async {
     if (pages.length < 2) {
       throw StateError(
-        'O PDF do S-26 selecionado possui apenas ${pages.length} página(s); a folha de Confronto fica na página 2.',
+        'O PDF do S-26 selecionado possui apenas ${pages.length} página(s); a folha de Confronto fica na última página.',
+      );
+    }
+    if (targetPageIndex != null &&
+        (targetPageIndex < 0 || targetPageIndex >= pages.length)) {
+      throw RangeError.range(
+        targetPageIndex,
+        0,
+        pages.length - 1,
+        'targetPageIndex',
       );
     }
     return buildSignedPdfFromPages(pages: pages, annotations: annotations);
   }
 
-  /// Rasteriza o PDF do `S-26` e escreve todos os campos do Confronto na página 2.
+  /// Rasteriza o PDF do `S-26` e escreve todos os campos do Confronto na página alvo
+  /// (por padrão, a **última página** — cobre tanto PDFs de 2 quanto de 3+ páginas!).
   static Future<Uint8List> stampConfrontoOnS26({
     required Uint8List sourcePdfBytes,
     required String filledDate,
@@ -311,9 +322,21 @@ class PdfAnnotationService {
     required String item7Formatted,
     required String item8Formatted,
     required String item9Formatted,
+    int? targetPageIndex,
+    List<RasterizedPdfPage>? preRasterizedPages,
     double dpi = 180,
   }) async {
-    final pages = await rasterizePdf(sourcePdfBytes, dpi: dpi);
+    final pages =
+        preRasterizedPages ?? await rasterizePdf(sourcePdfBytes, dpi: dpi);
+    if (pages.length < 2) {
+      throw StateError(
+        'O PDF do S-26 selecionado possui apenas ${pages.length} página(s); a folha de Confronto fica na última página.',
+      );
+    }
+    final resolvedPageIndex = (targetPageIndex ?? (pages.length - 1)).clamp(
+      0,
+      pages.length - 1,
+    );
     final annotations = buildConfrontoAnnotationsOnS26Page2(
       filledDate: filledDate,
       item1Formatted: item1Formatted,
@@ -325,8 +348,13 @@ class PdfAnnotationService {
       item7Formatted: item7Formatted,
       item8Formatted: item8Formatted,
       item9Formatted: item9Formatted,
+      pageIndex: resolvedPageIndex,
     );
-    return stampConfrontoOnS26Pages(pages: pages, annotations: annotations);
+    return stampConfrontoOnS26Pages(
+      pages: pages,
+      annotations: annotations,
+      targetPageIndex: resolvedPageIndex,
+    );
   }
 
   static String _truncate(String s, int maxLen) {

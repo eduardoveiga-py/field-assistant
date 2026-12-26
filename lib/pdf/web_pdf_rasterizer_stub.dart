@@ -33,4 +33,11 @@ class WebPdfRasterizer {
   }) async {
     return '';
   }
+
+  static Future<List<String>> extractTextByPage(
+    Uint8List pdfBytes, {
+    int maxPages = 20,
+  }) async {
+    return const [];
+  }
 }

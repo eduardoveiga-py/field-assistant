@@ -163,12 +163,21 @@ class WebPdfRasterizer {
     Uint8List pdfBytes, {
     int maxPages = 20,
   }) async {
+    final pages = await extractTextByPage(pdfBytes, maxPages: maxPages);
+    return pages.where((p) => p.isNotEmpty).join('\n').trim();
+  }
+
+  /// Extrai texto separado **por página** (`List<String>` na ordem real das páginas).
+  static Future<List<String>> extractTextByPage(
+    Uint8List pdfBytes, {
+    int maxPages = 20,
+  }) async {
     final lib = await _waitForPdfJsLib();
     final copy = Uint8List.fromList(pdfBytes);
     final task = lib.getDocument(_PdfJsGetDocOptions(data: copy.toJS));
     final docObj = await task.promise.toDart;
     final doc = docObj as _PdfJsDoc;
-    final allLines = <String>[];
+    final pageTexts = <String>[];
 
     try {
       final total = doc.numPages < maxPages ? doc.numPages : maxPages;
@@ -212,6 +221,7 @@ class WebPdfRasterizer {
           }
         }
         rows.sort((a, b) => b.first.y.compareTo(a.first.y));
+        final lines = <String>[];
         for (final r in rows) {
           r.sort((a, b) => a.x.compareTo(b.x));
           final line = r
@@ -219,10 +229,11 @@ class WebPdfRasterizer {
               .join(' ')
               .replaceAll(RegExp(r'\s{2,}'), ' ')
               .trim();
-          if (line.isNotEmpty) allLines.add(line);
+          if (line.isNotEmpty) lines.add(line);
         }
+        pageTexts.add(lines.join('\n').trim());
       }
-      return allLines.join('\n').trim();
+      return pageTexts;
     } finally {
       try {
         await doc.destroy().toDart;

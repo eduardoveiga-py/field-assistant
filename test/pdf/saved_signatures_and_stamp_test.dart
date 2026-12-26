@@ -147,4 +147,66 @@ void main() {
       );
     },
   );
+
+  test('stampConfrontoOnS26 defaults to last page for 3-page October S-26 and honors targetPageIndex', () async {
+    final pages = [
+      RasterizedPdfPage(
+        pageIndex: 0,
+        pngBytes: _tinyPng,
+        widthPx: 1240,
+        heightPx: 1754,
+      ),
+      RasterizedPdfPage(
+        pageIndex: 1,
+        pngBytes: _tinyPng,
+        widthPx: 1240,
+        heightPx: 1754,
+      ),
+      RasterizedPdfPage(
+        pageIndex: 2,
+        pngBytes: _tinyPng,
+        widthPx: 1240,
+        heightPx: 1754,
+      ),
+    ];
+    final pdfBytes = await PdfAnnotationService.stampConfrontoOnS26(
+      sourcePdfBytes: Uint8List(0),
+      preRasterizedPages: pages,
+      filledDate: '01/11/2026',
+      item1Formatted: 'R\$ 1.000,00',
+      item2Formatted: 'R\$ 0,00',
+      item3Formatted: 'R\$ 0,00',
+      item4Formatted: 'R\$ 1.000,00',
+      item5Rows: const [],
+      item6Formatted: 'R\$ 0,00',
+      item7Formatted: 'R\$ 0,00',
+      item8Formatted: 'R\$ 0,00',
+      item9Formatted: 'R\$ 1.000,00',
+    );
+    expect(ascii.decode(pdfBytes.sublist(0, 5), allowInvalid: true), '%PDF-');
+
+    final annotationsPage3 =
+        PdfAnnotationService.buildConfrontoAnnotationsOnS26Page2(
+          filledDate: '01/11/2026',
+          item1Formatted: 'R\$ 1.000,00',
+          item2Formatted: 'R\$ 0,00',
+          item3Formatted: 'R\$ 0,00',
+          item4Formatted: 'R\$ 1.000,00',
+          item5Rows: const [],
+          item6Formatted: 'R\$ 0,00',
+          item7Formatted: 'R\$ 0,00',
+          item8Formatted: 'R\$ 0,00',
+          item9Formatted: 'R\$ 1.000,00',
+          pageIndex: 2,
+        );
+    expect(annotationsPage3.every((a) => a.pageIndex == 2), isTrue);
+    await expectLater(
+      () => PdfAnnotationService.stampConfrontoOnS26Pages(
+        pages: pages,
+        annotations: annotationsPage3,
+        targetPageIndex: 5,
+      ),
+      throwsRangeError,
+    );
+  });
 }
