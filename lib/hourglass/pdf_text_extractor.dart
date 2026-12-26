@@ -5,38 +5,47 @@ import 'package:archive/archive.dart';
 
 import 'congregation_accounts_models.dart';
 
-/// Resultado da extração heurística de texto e valores monetários de um PDF
-/// (`S-26`, `S-30`, `TO-62` ou Extrato Bancário).
+/// Resultado da extração estruturada de texto e valores monetários de um PDF
+/// (`S-26`, `S-30`, `TO-62`, Extrato de Betel, Carta ATV ou Extrato Bancário).
 class ExtractedAccountPdfData {
   final String rawText;
   final String detectedForm; // 'S-26', 'S-30', 'TO-62', 'Betel', 'Carta ATV', 'Extrato', 'S-25b', 'Outro'
+  final String? detectedMonthKey; // Ex.: '2026-11'
   final String? extractionHint;
   final List<int> allAmountsCents;
-  final int? donativosObraMundialCents;
-  final int? donativosCongregacaoCents;
-  final int? donativosEletronicosCents;
-  final int? fundosBetelCents;
-  final int? jurosRendimentosCents;
-  final int? despesasGeraisCents;
+  final int parsedTransactionsCount;
+  final int? donativosObraMundialCents; // O
+  final int? donativosCongregacaoCents; // C
+  final int? donativosEletronicosCents; // CE
+  final int? depositosEspecieCents; // D (caixas depositadas)
+  final int? fundosBetelCents; // F
+  final int? jurosRendimentosCents; // J
+  final int? despesasGeraisCents; // G / despesas operacionais
   final int? assembleiaEventosCents;
-  final int? grandesDespesasPrevistasCents;
-  final int? transferenciaBetelTo62Cents;
+  final int? grandesDespesasPrevistasCents; // GP
+  final int? transferenciaBetelTo62Cents; // Para Betel / TO-62
+  final int?
+  diferencaDonativosS26Cents; // Resumo -> Entradas -> Total (ideal 0,00)
   final int? saldoFinalCents;
 
   const ExtractedAccountPdfData({
     required this.rawText,
     required this.detectedForm,
+    this.detectedMonthKey,
     this.extractionHint,
     required this.allAmountsCents,
+    this.parsedTransactionsCount = 0,
     this.donativosObraMundialCents,
     this.donativosCongregacaoCents,
     this.donativosEletronicosCents,
+    this.depositosEspecieCents,
     this.fundosBetelCents,
     this.jurosRendimentosCents,
     this.despesasGeraisCents,
     this.assembleiaEventosCents,
     this.grandesDespesasPrevistasCents,
     this.transferenciaBetelTo62Cents,
+    this.diferencaDonativosS26Cents,
     this.saldoFinalCents,
   });
 
@@ -44,12 +53,14 @@ class ExtractedAccountPdfData {
       donativosObraMundialCents != null ||
       donativosCongregacaoCents != null ||
       donativosEletronicosCents != null ||
+      depositosEspecieCents != null ||
       fundosBetelCents != null ||
       jurosRendimentosCents != null ||
       despesasGeraisCents != null ||
       assembleiaEventosCents != null ||
       grandesDespesasPrevistasCents != null ||
       transferenciaBetelTo62Cents != null ||
+      diferencaDonativosS26Cents != null ||
       saldoFinalCents != null;
 
   /// Mescla apenas os campos detectados sobre o lançamento mensal existente.
@@ -61,12 +72,14 @@ class ExtractedAccountPdfData {
       donativosObraMundialCents: donativosObraMundialCents,
       donativosCongregacaoCents: donativosCongregacaoCents,
       donativosEletronicosCents: donativosEletronicosCents,
+      depositosEspecieCents: depositosEspecieCents,
       fundosBetelCents: fundosBetelCents,
       jurosRendimentosCents: jurosRendimentosCents,
       despesasGeraisCents: despesasGeraisCents,
       assembleiaEventosCents: assembleiaEventosCents,
       grandesDespesasPrevistasCents: grandesDespesasPrevistasCents,
       transferenciaBetelTo62Cents: transferenciaBetelTo62Cents,
+      diferencaDonativosS26Cents: diferencaDonativosS26Cents,
       saldoExtratoBancarioCents: isExtrato ? saldoFinalCents : null,
       saldoS26Cents: isS26 ? saldoFinalCents : null,
       saldoS30Cents: isS30 ? saldoFinalCents : null,
@@ -74,8 +87,26 @@ class ExtractedAccountPdfData {
   }
 }
 
-/// Extrator puro Dart (100% offline, Web/iOS/Windows/Desktop safe) de texto e valores
-/// em BRL de PDFs gerados pelo JW Hub ou bancos (descomprime streams `FlateDecode`).
+class _PdfTextSpan {
+  final double x;
+  final double y;
+  final String text;
+  const _PdfTextSpan(this.x, this.y, this.text);
+}
+
+class _PdfObj {
+  final String dict;
+  final Uint8List? rawStream;
+  final bool isFlate;
+  const _PdfObj(this.dict, this.rawStream, this.isFlate);
+}
+
+/// Extrator puro Dart (100% offline, Web/iOS/iPad/Windows/Linux/macOS safe) com:
+/// - Descompressão `FlateDecode` (`package:archive`);
+/// - Decodificador completo de **`ToUnicode` CMap** (`beginbfchar` e `beginbfrange`,
+///   suportando PDFs `Skia/PDF` salvos pelo Chrome/Edge no JW Hub!);
+/// - Reconstrução de linhas por coordenadas `(x, y)` para tabelas `S-26`/`S-30`;
+/// - Leitura de `Extrato de Betel`, `Carta de Agradecimento ATV` e extratos bancários.
 class PdfTextExtractor {
   PdfTextExtractor._();
 
@@ -83,70 +114,83 @@ class PdfTextExtractor {
     r'(?:R\$\s*)?(-?\d{1,3}(?:\.\d{3})*,\d{2}|-?\d+,\d{2})',
   );
 
-  /// Extrai o texto legível (streams comprimidos ou não) de bytes PDF.
+  static const Map<String, int> _ptMonths = {
+    'janeiro': 1,
+    'fevereiro': 2,
+    'março': 3,
+    'marco': 3,
+    'abril': 4,
+    'maio': 5,
+    'junho': 6,
+    'julho': 7,
+    'agosto': 8,
+    'setembro': 9,
+    'outubro': 10,
+    'novembro': 11,
+    'dezembro': 12,
+  };
+
+  /// Extrai o texto legível (com linhas reconstruídas via `ToUnicode` CMap e `(x, y)`).
   static String extractText(Uint8List pdfBytes) {
-    final out = StringBuffer();
-    final rawLatin = latin1.decode(pdfBytes, allowInvalid: true);
-
-    // 1. Extrai literais diretos caso existam streams sem compressão
-    _extractPdfTextOperators(rawLatin, out);
-
-    // 2. Descomprime streams FlateDecode via ZLibDecoder (package:archive)
-    final markerStart = ascii.encode('stream');
-    final markerEnd = ascii.encode('endstream');
-    int pos = 0;
+    final objs = _parseObjects(pdfBytes);
+    final fontCMaps = _resolveFontCMaps(objs);
     final decoder = const ZLibDecoder();
+    final allLines = <String>[];
 
-    while (pos < pdfBytes.length) {
-      final sIdx = _indexOf(pdfBytes, markerStart, pos);
-      if (sIdx == -1) break;
-      int dataStart = sIdx + markerStart.length;
-      if (dataStart < pdfBytes.length && pdfBytes[dataStart] == 0x0D) {
-        dataStart++;
-      }
-      if (dataStart < pdfBytes.length && pdfBytes[dataStart] == 0x0A) {
-        dataStart++;
-      }
-      final eIdx = _indexOf(pdfBytes, markerEnd, dataStart);
-      if (eIdx == -1) break;
-      int dataEnd = eIdx;
-      while (dataEnd > dataStart &&
-          (pdfBytes[dataEnd - 1] == 0x0A || pdfBytes[dataEnd - 1] == 0x0D)) {
-        dataEnd--;
-      }
-      pos = eIdx + markerEnd.length;
-
-      if (dataEnd - dataStart < 8 || dataEnd - dataStart > 8 * 1024 * 1024) {
+    for (final obj in objs.values) {
+      if (obj.rawStream == null || obj.rawStream!.length < 8) continue;
+      // Ignora streams de CMap e imagens
+      if (obj.dict.contains('/Subtype /Image') ||
+          obj.dict.contains('/Subtype/Image')) {
         continue;
       }
-      try {
-        final slice = pdfBytes.sublist(dataStart, dataEnd);
-        final inflated = decoder.decodeBytes(slice);
-        if (inflated.isNotEmpty) {
-          final text = latin1.decode(inflated, allowInvalid: true);
-          _extractPdfTextOperators(text, out);
+      Uint8List bytes = obj.rawStream!;
+      if (obj.isFlate) {
+        try {
+          bytes = Uint8List.fromList(decoder.decodeBytes(bytes));
+        } catch (_) {
+          continue;
         }
-      } catch (_) {
-        // Nem todo stream é FlateDecode (ex.: imagens JPEG); ignora com segurança.
       }
+      if (bytes.isEmpty) continue;
+      final content = latin1.decode(bytes, allowInvalid: true);
+      if (content.contains('beginbfchar') || content.contains('beginbfrange')) {
+        continue;
+      }
+      if (!content.contains('Tj') && !content.contains('TJ')) continue;
+      final lines = _extractLinesFromContentStream(content, fontCMaps);
+      allLines.addAll(lines);
     }
 
-    return out.toString().replaceAll(RegExp(r'[ \t]{2,}'), ' ').trim();
+    // Fallback se não houver estrutura de objetos padrão (ex.: snippets sintéticos em teste)
+    if (allLines.isEmpty) {
+      final rawLatin = latin1.decode(pdfBytes, allowInvalid: true);
+      final buf = StringBuffer();
+      _extractSimpleLiterals(rawLatin, buf);
+      if (buf.isNotEmpty) return buf.toString().trim();
+    }
+
+    return allLines.join('\n').trim();
   }
 
-  /// Extrai e classifica valores financeiros S-27b de um PDF (incluindo Extrato de Betel,
-  /// Carta de Agradecimento ATV, Extratos Bancários, S-26, S-30 e TO-62).
+  /// Extrai e classifica valores financeiros S-27b de um PDF (JW Hub `S-26`, `S-30`,
+  /// `TO-62`, Extrato de Betel, Carta de Agradecimento ATV e Extratos Bancários).
   static ExtractedAccountPdfData parseAccountPdf(
     Uint8List pdfBytes, {
     String fileName = '',
+    String? preExtractedText,
   }) {
     final rawLatin = latin1.decode(pdfBytes, allowInvalid: true);
     final metaTitle = _extractMetadataTitle(pdfBytes);
     final isMsPrintToPdf = rawLatin.contains('Microsoft: Print To PDF');
     final isEncrypted = rawLatin.contains('/Encrypt');
-    final text = extractText(pdfBytes);
+    final text =
+        (preExtractedText != null && preExtractedText.trim().isNotEmpty)
+        ? preExtractedText.trim()
+        : extractText(pdfBytes);
     final combined = '$fileName\n$metaTitle\n$text';
     final form = _detectFormType(combined);
+    final monthKey = _detectMonthKey(text) ?? _detectMonthKey(fileName);
 
     final allAmounts = <int>[];
     for (final m in _brlRegex.allMatches(text)) {
@@ -159,8 +203,15 @@ class PdfTextExtractor {
       hint = 'PDF protegido/criptografado (comum em extratos de banco como Mercado Pago). Informe os valores manualmente.';
     } else if (text.trim().isEmpty && isMsPrintToPdf) {
       hint =
-          'PDF gerado via "Microsoft Print to PDF" (texto convertido em desenho vetorial sem camada de texto). '
-          'Baixe diretamente em PDF pelo JW Hub para leitura automática.';
+          'PDF gerado via "Microsoft Print to PDF" (texto convertido em curvas vetoriais). '
+          'No navegador, use Imprimir -> "Salvar como PDF" (Skia/Chrome) para leitura automática!';
+    }
+
+    if (form == 'S-26') {
+      return _parseS26(text, monthKey, allAmounts, hint);
+    }
+    if (form == 'S-30') {
+      return _parseS30(text, monthKey, allAmounts, hint);
     }
 
     final obraMundialSum = _sumAmountsNear(text, const [
@@ -181,6 +232,7 @@ class PdfTextExtractor {
     return ExtractedAccountPdfData(
       rawText: text,
       detectedForm: form,
+      detectedMonthKey: monthKey,
       extractionHint: hint,
       allAmountsCents: allAmounts,
       donativosObraMundialCents: obraMundialSum,
@@ -206,15 +258,289 @@ class PdfTextExtractor {
       transferenciaBetelTo62Cents: _findAmountNear(text, const [
         'to-62',
         'transfer.*betel',
+        'para betel',
         'valor transferido',
       ]),
       saldoFinalCents: _findAmountNear(text, const [
+        'saldo dispon[ií]vel',
         'saldo final',
         'saldo atual',
         'ending balance',
         'saldo em conta',
       ]),
     );
+  }
+
+  /// Parser dedicado ao formato oficial da **Folha de Contas (S-26)** do JW Hub.
+  static ExtractedAccountPdfData _parseS26(
+    String text,
+    String? monthKey,
+    List<int> allAmounts,
+    String? hint,
+  ) {
+    final lines = text.split('\n');
+    int sumO = 0;
+    int sumC = 0;
+    int sumCE = 0;
+    int sumD = 0;
+    int sumG = 0;
+    int sumJ = 0;
+    int sumGP = 0;
+    int sumF = 0;
+    int to62 = 0;
+    int txCount = 0;
+    bool hasO = false,
+        hasC = false,
+        hasCE = false,
+        hasD = false,
+        hasG = false,
+        hasJ = false,
+        hasGP = false,
+        hasF = false,
+        hasTo62 = false;
+
+    int? saldoFinal;
+    int? diferencaDonativos;
+
+    // Agrupa os streams do mesmo bloco de página por coordenada Y aproximada;
+    // quando descrição e valor estão em linhas consecutivas (ex.: Extrato de Betel / ATV),
+    // `_findAmountNear` e `_sumAmountsNear` olham também a próxima linha!
+    final txRow = RegExp(
+      r'^\s*(\d{1,2})\s+(.+?)\s+(CE|GP|O|C|D|G|J|F)\s+([\d.,]+(?:\s+[\d.,]+)?)\s*$',
+    );
+    final betelTransferRow = RegExp(
+      r'^\s*\d{1,2}\s+.*para\s+betel.*?(\d{1,3}(?:\.\d{3})*,\d{2})\s*$',
+      caseSensitive: false,
+    );
+
+    bool insideResumoEntradas = false;
+    bool seenResumoConta = false;
+    for (int i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      if (line.isEmpty) continue;
+      final lower = line.toLowerCase();
+      final upper = line.toUpperCase();
+
+      if (upper == 'ENTRADAS' || upper.startsWith('ENTRADAS ')) {
+        insideResumoEntradas = !seenResumoConta;
+      } else if (upper == 'CONTA' || upper.startsWith('CONTA ')) {
+        if (i > 0 && insideResumoEntradas) {
+          insideResumoEntradas = false;
+          seenResumoConta = true;
+        }
+      }
+
+      // Transferência Para Betel (TO-62)
+      if (lower.contains('para betel')) {
+        final bm = betelTransferRow.firstMatch(line);
+        final val = bm != null
+            ? _parseBrlToCents(bm.group(1))
+            : _lastAmountOnLine(line);
+        if (val != null) {
+          to62 += val;
+          hasTo62 = true;
+          txCount++;
+          continue;
+        }
+      }
+
+      // Movimentações por símbolo oficial S-26 (§ 33.3)
+      final tm = txRow.firstMatch(line);
+      if (tm != null) {
+        final descLower = tm.group(2)!.toLowerCase();
+        final sym = tm.group(3)!;
+        final valMatches = _brlRegex.allMatches(tm.group(4)!).toList();
+        if (valMatches.isNotEmpty) {
+          final firstVal = _parseBrlToCents(valMatches.first.group(1));
+          if (firstVal != null) {
+            txCount++;
+            switch (sym) {
+              case 'O':
+                sumO += firstVal;
+                hasO = true;
+              case 'C':
+                sumC += firstVal;
+                hasC = true;
+              case 'CE':
+                sumCE += firstVal;
+                hasCE = true;
+              case 'D':
+                sumD += firstVal;
+                hasD = true;
+              case 'J':
+                sumJ += firstVal;
+                hasJ = true;
+              case 'F':
+                sumF += firstVal;
+                hasF = true;
+              case 'GP':
+                sumGP += firstVal;
+                hasGP = true;
+              case 'G':
+                // Ignora linhas de resolução mensal se já contabilizadas no Para Betel
+                if (!descLower.contains('resolu')) {
+                  sumG += firstVal;
+                  hasG = true;
+                }
+            }
+            continue;
+          }
+        }
+      }
+
+      // Linha de Resolução mensal (resumo inferior do S-26, ex.: "Resolução mensal (180,00) G")
+      if (lower.contains('resolu') && lower.contains('(')) {
+        final inside = _brlRegex.firstMatch(line);
+        if (inside != null && !hasO) {
+          final v = _parseBrlToCents(inside.group(1));
+          if (v != null) {
+            sumO += v;
+            hasO = true;
+          }
+        }
+      }
+
+      // Quadro RESUMO: Saldo disponível no final do mês
+      if (lower.contains('saldo dispon') ||
+          lower.contains('deve ser igual a r\$')) {
+        final v =
+            _lastAmountOnLine(line) ??
+            (i + 1 < lines.length ? _lastAmountOnLine(lines[i + 1]) : null) ??
+            (i + 2 < lines.length ? _lastAmountOnLine(lines[i + 2]) : null);
+        if (v != null) saldoFinal = v;
+      }
+
+      // Quadro RESUMO: ENTRADAS -> Total (deve ser 0,00 per § 37)
+      // Ignora o "Total 1.212,96" da categoria CONTA!
+      if (lower.startsWith('total ') &&
+          insideResumoEntradas &&
+          !seenResumoConta &&
+          diferencaDonativos == null &&
+          i > 0 &&
+          lines
+              .sublist((i - 4).clamp(0, i), i)
+              .any(
+                (prev) =>
+                    prev.toUpperCase().contains('SAÍDA') ||
+                    prev.toUpperCase().contains('SAIDA'),
+              )) {
+        final v = _lastAmountOnLine(line);
+        if (v != null && v != saldoFinal) diferencaDonativos = v;
+      }
+    }
+
+    // Fallback por rótulos simples (ex.: testes unitários ou PDFs resumidos)
+    if (!hasO) {
+      final f = _findAmountNear(text, const ['obra mundial']);
+      if (f != null) {
+        sumO = f;
+        hasO = true;
+      }
+    }
+    if (!hasG) {
+      final f = _findAmountNear(text, const [
+        'despesas gerais',
+        'total de despesas',
+      ]);
+      if (f != null) {
+        sumG = f;
+        hasG = true;
+      }
+    }
+    saldoFinal ??= _findAmountNear(text, const [
+      'saldo final',
+      'saldo atual',
+      'saldo em conta',
+    ]);
+
+    return ExtractedAccountPdfData(
+      rawText: text,
+      detectedForm: 'S-26',
+      detectedMonthKey: monthKey,
+      extractionHint: hint,
+      allAmountsCents: allAmounts,
+      parsedTransactionsCount: txCount,
+      donativosObraMundialCents: hasO ? sumO : null,
+      donativosCongregacaoCents: hasC ? sumC : null,
+      donativosEletronicosCents: hasCE ? sumCE : null,
+      depositosEspecieCents: hasD ? sumD : null,
+      fundosBetelCents: hasF ? sumF : null,
+      jurosRendimentosCents: hasJ ? sumJ : null,
+      despesasGeraisCents: hasG ? sumG : null,
+      grandesDespesasPrevistasCents: hasGP ? sumGP : null,
+      transferenciaBetelTo62Cents: hasTo62 ? to62 : null,
+      diferencaDonativosS26Cents: diferencaDonativos,
+      saldoFinalCents: saldoFinal,
+    );
+  }
+
+  /// Parser dedicado ao **Relatório Mensal de Contas (S-30)** do JW Hub.
+  static ExtractedAccountPdfData _parseS30(
+    String text,
+    String? monthKey,
+    List<int> allAmounts,
+    String? hint,
+  ) {
+    final saldoFinal = _findAmountNear(text, const [
+      'saldo.*final',
+      'total de fundos',
+      'saldo dispon',
+    ]);
+    return ExtractedAccountPdfData(
+      rawText: text,
+      detectedForm: 'S-30',
+      detectedMonthKey: monthKey,
+      extractionHint: hint,
+      allAmountsCents: allAmounts,
+      donativosObraMundialCents: _findAmountNear(text, const ['obra mundial']),
+      donativosCongregacaoCents: _findAmountNear(text, const [
+        'donativos.*congrega',
+        'total.*recebimentos',
+      ]),
+      donativosEletronicosCents: _findAmountNear(text, const [
+        'donativos eletr',
+      ]),
+      fundosBetelCents: _findAmountNear(text, const ['fundos.*betel']),
+      jurosRendimentosCents: _findAmountNear(text, const [
+        'juros',
+        'rendiment',
+      ]),
+      despesasGeraisCents: _findAmountNear(text, const [
+        'total.*despesas',
+        'despesas.*congrega',
+      ]),
+      grandesDespesasPrevistasCents: _findAmountNear(text, const [
+        'grandes despesas',
+      ]),
+      transferenciaBetelTo62Cents: _findAmountNear(text, const [
+        'remessa.*betel',
+        'to-62',
+        'obra mundial.*resolu',
+      ]),
+      saldoFinalCents: saldoFinal,
+    );
+  }
+
+  static String? _detectMonthKey(String text) {
+    final lower = text.toLowerCase();
+    for (final entry in _ptMonths.entries) {
+      final m = RegExp('${entry.key}\\s+(?:de\\s+)?(20\\d{2})')
+          .firstMatch(lower);
+      if (m != null) {
+        final year = m.group(1)!;
+        final month = entry.value.toString().padLeft(2, '0');
+        return '$year-$month';
+      }
+    }
+    final iso = RegExp(r'(20\d{2})-(0[1-9]|1[0-2])').firstMatch(text);
+    if (iso != null) return '${iso.group(1)}-${iso.group(2)}';
+    return null;
+  }
+
+  static int? _lastAmountOnLine(String line) {
+    final matches = _brlRegex.allMatches(line).toList();
+    if (matches.isEmpty) return null;
+    return _parseBrlToCents(matches.last.group(1));
   }
 
   static String _detectFormType(String text) {
@@ -249,20 +575,331 @@ class PdfTextExtractor {
     final lines = text.split('\n');
     int total = 0;
     bool found = false;
-    for (final line in lines) {
+    for (int i = 0; i < lines.length; i++) {
+      final line = lines[i];
       final lower = line.toLowerCase();
       if (patterns.any((p) => RegExp(p).hasMatch(lower))) {
-        final matches = _brlRegex.allMatches(line).toList();
-        if (matches.isNotEmpty) {
-          final cents = _parseBrlToCents(matches.last.group(1));
-          if (cents != null) {
-            total += cents;
-            found = true;
-          }
+        final v =
+            _lastAmountOnLine(line) ??
+            (i + 1 < lines.length ? _lastAmountOnLine(lines[i + 1]) : null);
+        if (v != null) {
+          total += v;
+          found = true;
         }
       }
     }
     return found ? total : null;
+  }
+
+  static int? _findAmountNear(String text, List<String> patterns) {
+    final lines = text.split('\n');
+    for (int i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final lower = line.toLowerCase();
+      for (final p in patterns) {
+        if (RegExp(p).hasMatch(lower)) {
+          final v =
+              _lastAmountOnLine(line) ??
+              (i + 1 < lines.length ? _lastAmountOnLine(lines[i + 1]) : null);
+          if (v != null) return v;
+        }
+      }
+    }
+    return null;
+  }
+
+  static int? _parseBrlToCents(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final clean = raw.replaceAll('.', '').replaceAll(',', '.').trim();
+    final val = double.tryParse(clean);
+    if (val == null) return null;
+    return (val * 100).round();
+  }
+
+  // ---- Parser de objetos PDF & ToUnicode CMap ----
+
+  static Map<int, _PdfObj> _parseObjects(Uint8List data) {
+    final objs = <int, _PdfObj>{};
+    final latin = latin1.decode(data, allowInvalid: true);
+    final headerRe = RegExp(r'(\d+)\s+(\d+)\s+obj\b');
+
+    for (final m in headerRe.allMatches(latin)) {
+      final num = int.tryParse(m.group(1)!);
+      if (num == null) continue;
+      final bodyStart = m.end;
+      final endObjIdx = latin.indexOf('endobj', bodyStart);
+      if (endObjIdx == -1 || endObjIdx <= bodyStart) continue;
+
+      final streamMarkerIdx = latin.indexOf('stream', bodyStart);
+      if (streamMarkerIdx != -1 && streamMarkerIdx < endObjIdx) {
+        final dict = latin.substring(bodyStart, streamMarkerIdx);
+        int ds = streamMarkerIdx + 6;
+        if (ds < data.length && data[ds] == 0x0D) ds++;
+        if (ds < data.length && data[ds] == 0x0A) ds++;
+        final endStreamIdx = latin.indexOf('endstream', ds);
+        if (endStreamIdx != -1 && endStreamIdx <= endObjIdx) {
+          int de = endStreamIdx;
+          while (de > ds && (data[de - 1] == 0x0A || data[de - 1] == 0x0D)) {
+            de--;
+          }
+          final rawStream = de > ds ? data.sublist(ds, de) : null;
+          objs[num] = _PdfObj(dict, rawStream, dict.contains('/FlateDecode'));
+          continue;
+        }
+      }
+      objs[num] = _PdfObj(latin.substring(bodyStart, endObjIdx), null, false);
+    }
+    return objs;
+  }
+
+  static Map<String, Map<int, String>> _resolveFontCMaps(
+    Map<int, _PdfObj> objs,
+  ) {
+    final fontCMaps = <String, Map<int, String>>{};
+    final decoder = const ZLibDecoder();
+    final fontRefRe = RegExp(r'/(F\d+)\s+(\d+)\s+0\s+R');
+    final toUniRe = RegExp(r'/ToUnicode\s+(\d+)\s+0\s+R');
+
+    for (final obj in objs.values) {
+      if (obj.rawStream != null) continue;
+      for (final fm in fontRefRe.allMatches(obj.dict)) {
+        final fontKey = fm.group(1)!;
+        if (fontCMaps.containsKey(fontKey)) continue;
+        final fontObjNum = int.tryParse(fm.group(2)!);
+        final fontObj = fontObjNum != null ? objs[fontObjNum] : null;
+        if (fontObj == null) continue;
+        final tuMatch = toUniRe.firstMatch(fontObj.dict);
+        final tuObjNum = tuMatch != null
+            ? int.tryParse(tuMatch.group(1)!)
+            : null;
+        final tuObj = tuObjNum != null ? objs[tuObjNum] : null;
+        if (tuObj == null || tuObj.rawStream == null) continue;
+        try {
+          final inflated = tuObj.isFlate
+              ? decoder.decodeBytes(tuObj.rawStream!)
+              : tuObj.rawStream!;
+          final cmapText = latin1.decode(inflated, allowInvalid: true);
+          final parsed = _parseCMap(cmapText);
+          if (parsed.isNotEmpty) fontCMaps[fontKey] = parsed;
+        } catch (_) {}
+      }
+    }
+    return fontCMaps;
+  }
+
+  static Map<int, String> _parseCMap(String cmapText) {
+    final map = <int, String>{};
+
+    // beginbfchar ... endbfchar
+    final bfCharBlock = RegExp(
+      r'beginbfchar\s*(.*?)\s*endbfchar',
+      dotAll: true,
+    );
+    final bfCharPair = RegExp(r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>');
+    for (final block in bfCharBlock.allMatches(cmapText)) {
+      for (final p in bfCharPair.allMatches(block.group(1)!)) {
+        final src = int.tryParse(p.group(1)!, radix: 16);
+        if (src != null) map[src] = _hexUtf16ToString(p.group(2)!);
+      }
+    }
+
+    // beginbfrange ... endbfrange
+    final bfRangeBlock = RegExp(
+      r'beginbfrange\s*(.*?)\s*endbfrange',
+      dotAll: true,
+    );
+    final bfRangeSimple = RegExp(
+      r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>',
+    );
+    final bfRangeArray = RegExp(
+      r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[([^\]]+)\]',
+    );
+    final hexItem = RegExp(r'<([0-9A-Fa-f]+)>');
+
+    for (final block in bfRangeBlock.allMatches(cmapText)) {
+      final body = block.group(1)!;
+      for (final r in bfRangeSimple.allMatches(body)) {
+        final start = int.tryParse(r.group(1)!, radix: 16);
+        final end = int.tryParse(r.group(2)!, radix: 16);
+        final base = int.tryParse(r.group(3)!, radix: 16);
+        if (start == null || end == null || base == null || end < start) {
+          continue;
+        }
+        final count = end - start;
+        if (count > 512) continue;
+        for (int i = 0; i <= count; i++) {
+          map[start + i] = String.fromCharCode(base + i);
+        }
+      }
+      for (final r in bfRangeArray.allMatches(body)) {
+        final start = int.tryParse(r.group(1)!, radix: 16);
+        if (start == null) continue;
+        int offset = 0;
+        for (final h in hexItem.allMatches(r.group(3)!)) {
+          map[start + offset] = _hexUtf16ToString(h.group(1)!);
+          offset++;
+        }
+      }
+    }
+    return map;
+  }
+
+  static String _hexUtf16ToString(String hex) {
+    final clean = hex.length.isOdd ? '0$hex' : hex;
+    final buf = StringBuffer();
+    for (int i = 0; i + 3 < clean.length; i += 4) {
+      final unit = int.tryParse(clean.substring(i, i + 4), radix: 16);
+      if (unit != null) buf.writeCharCode(unit);
+    }
+    if (buf.isEmpty && clean.length == 2) {
+      final unit = int.tryParse(clean, radix: 16);
+      if (unit != null) buf.writeCharCode(unit);
+    }
+    return buf.toString();
+  }
+
+  static String _decodeHexWithCMap(String hex, Map<int, String>? cmap) {
+    final clean = hex.length.isOdd ? '${hex}0' : hex;
+    final buf = StringBuffer();
+    if (cmap != null && cmap.isNotEmpty) {
+      for (int i = 0; i + 3 < clean.length; i += 4) {
+        final code = int.tryParse(clean.substring(i, i + 4), radix: 16);
+        if (code != null) {
+          buf.write(cmap[code] ?? ' ');
+        }
+      }
+      return buf.toString();
+    }
+    // Fallback direto UTF-16BE / Latin1
+    for (int i = 0; i + 1 < clean.length; i += 2) {
+      final byte = int.tryParse(clean.substring(i, i + 2), radix: 16);
+      if (byte != null && byte >= 32 && byte <= 255) {
+        buf.writeCharCode(byte);
+      }
+    }
+    return buf.toString();
+  }
+
+  static List<String> _extractLinesFromContentStream(
+    String content,
+    Map<String, Map<int, String>> fontCMaps,
+  ) {
+    final spans = <_PdfTextSpan>[];
+    String activeFont = '';
+    double tx = 0;
+    double ty = 0;
+    double lineX = 0;
+    double lineY = 0;
+
+    final tokenRe = RegExp(
+      r'/(F\d+)\s+[\d.\-]+\s+Tf|'
+      r'([\d.\-]+)\s+[\d.\-]+\s+[\d.\-]+\s+([\d.\-]+)\s+([\d.\-]+)\s+([\d.\-]+)\s+Tm|'
+      r'([\d.\-]+)\s+([\d.\-]+)\s+(?:Td|TD)|'
+      r'<([0-9A-Fa-f]+)>\s*Tj|'
+      r'\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|'
+      r'\[((?:[^\[\]]|\\\[|\\\])*)\]\s*TJ',
+      dotAll: true,
+    );
+
+    final innerHexOrLit = RegExp(
+      r'<([0-9A-Fa-f]+)>|\(([^()\\]*(?:\\.[^()\\]*)*)\)',
+    );
+
+    for (final m in tokenRe.allMatches(content)) {
+      if (m.group(1) != null) {
+        activeFont = m.group(1)!;
+      } else if (m.group(2) != null) {
+        tx = double.tryParse(m.group(4)!) ?? tx;
+        ty = double.tryParse(m.group(5)!) ?? ty;
+        lineX = tx;
+        lineY = ty;
+      } else if (m.group(6) != null) {
+        final dx = double.tryParse(m.group(6)!) ?? 0;
+        final dy = double.tryParse(m.group(7)!) ?? 0;
+        lineX += dx;
+        lineY += dy;
+        tx = lineX;
+        ty = lineY;
+      } else if (m.group(8) != null) {
+        final decoded = _decodeHexWithCMap(m.group(8)!, fontCMaps[activeFont]);
+        if (decoded.isNotEmpty) {
+          spans.add(_PdfTextSpan(tx, ty, decoded));
+          tx += decoded.length * 4.2;
+        }
+      } else if (m.group(9) != null) {
+        final decoded = _unescapePdfString(m.group(9)!);
+        if (decoded.isNotEmpty) {
+          spans.add(_PdfTextSpan(tx, ty, decoded));
+          tx += decoded.length * 4.2;
+        }
+      } else if (m.group(10) != null) {
+        final cmap = fontCMaps[activeFont];
+        final buf = StringBuffer();
+        for (final inner in innerHexOrLit.allMatches(m.group(10)!)) {
+          if (inner.group(1) != null) {
+            buf.write(_decodeHexWithCMap(inner.group(1)!, cmap));
+          } else if (inner.group(2) != null) {
+            buf.write(_unescapePdfString(inner.group(2)!));
+          }
+        }
+        final decoded = buf.toString();
+        if (decoded.isNotEmpty) {
+          spans.add(_PdfTextSpan(tx, ty, decoded));
+          tx += decoded.length * 4.2;
+        }
+      }
+    }
+
+    if (spans.isEmpty) return const [];
+
+    // Agrupa spans próximos no eixo Y (tolerância de 4 pt) na mesma linha
+    final grouped = <List<_PdfTextSpan>>[];
+    for (final span in spans) {
+      List<_PdfTextSpan>? target;
+      for (final row in grouped) {
+        if ((row.first.y - span.y).abs() <= 4.0) {
+          target = row;
+          break;
+        }
+      }
+      if (target != null) {
+        target.add(span);
+      } else {
+        grouped.add([span]);
+      }
+    }
+
+    // Ordena linhas por Y (topo -> base; Skia usa transform invertida onde Y cresce p/ baixo!)
+    final isTopDown =
+        grouped.length >= 2 && grouped.first.first.y < grouped.last.first.y;
+    grouped.sort(
+      (a, b) => isTopDown
+          ? a.first.y.compareTo(b.first.y)
+          : b.first.y.compareTo(a.first.y),
+    );
+
+    final lines = <String>[];
+    for (final row in grouped) {
+      row.sort((a, b) => a.x.compareTo(b.x));
+      final buf = StringBuffer();
+      double? prevX;
+      for (final s in row) {
+        if (prevX != null &&
+            (s.x - prevX) > 12 &&
+            !buf.toString().endsWith(' ') &&
+            !s.text.startsWith(' ')) {
+          buf.write(' ');
+        }
+        buf.write(s.text);
+        prevX = s.x + s.text.length * 4.2;
+      }
+      final cleaned = buf
+          .toString()
+          .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+          .trim();
+      if (cleaned.isNotEmpty) lines.add(cleaned);
+    }
+    return lines;
   }
 
   static String _extractMetadataTitle(Uint8List pdfBytes) {
@@ -279,7 +916,6 @@ class PdfTextExtractor {
     }
     if (end <= start) return '';
     final slice = pdfBytes.sublist(start, end);
-    // Detecta BOM UTF-16BE (FE FF), usado pelo Microsoft Print to PDF
     if (slice.length >= 2 && slice[0] == 0xFE && slice[1] == 0xFF) {
       final buf = StringBuffer();
       for (int i = 2; i + 1 < slice.length; i += 2) {
@@ -290,52 +926,11 @@ class PdfTextExtractor {
     return latin1.decode(slice, allowInvalid: true);
   }
 
-  static int? _findAmountNear(String text, List<String> patterns) {
-    final lines = text.split('\n');
-    for (final line in lines) {
-      final lower = line.toLowerCase();
-      for (final p in patterns) {
-        if (RegExp(p).hasMatch(lower)) {
-          final m = _brlRegex.firstMatch(line);
-          if (m != null) return _parseBrlToCents(m.group(1));
-        }
-      }
-    }
-    return null;
-  }
-
-  static int? _parseBrlToCents(String? raw) {
-    if (raw == null || raw.trim().isEmpty) return null;
-    final clean = raw.replaceAll('.', '').replaceAll(',', '.').trim();
-    final val = double.tryParse(clean);
-    if (val == null) return null;
-    return (val * 100).round();
-  }
-
-  static void _extractPdfTextOperators(String streamText, StringBuffer out) {
+  static void _extractSimpleLiterals(String streamText, StringBuffer out) {
     final literalRegex = RegExp(r'\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj');
-    final arrayRegex = RegExp(r'\[((?:[^\[\]]|\\\[|\\\])*)\]\s*TJ');
-    final innerLit = RegExp(r'\(([^()\\]*(?:\\.[^()\\]*)*)\)');
-
-    if (streamText.contains('Tj')) {
-      for (final m in literalRegex.allMatches(streamText)) {
-        final decoded = _unescapePdfString(m.group(1) ?? '');
-        if (decoded.trim().isNotEmpty) {
-          out.writeln(decoded);
-        }
-      }
-    }
-    if (streamText.contains('TJ')) {
-      for (final m in arrayRegex.allMatches(streamText)) {
-        final buf = StringBuffer();
-        for (final inner in innerLit.allMatches(m.group(1) ?? '')) {
-          buf.write(_unescapePdfString(inner.group(1) ?? ''));
-        }
-        final s = buf.toString();
-        if (s.trim().isNotEmpty) {
-          out.writeln(s);
-        }
-      }
+    for (final m in literalRegex.allMatches(streamText)) {
+      final decoded = _unescapePdfString(m.group(1) ?? '');
+      if (decoded.trim().isNotEmpty) out.writeln(decoded);
     }
   }
 

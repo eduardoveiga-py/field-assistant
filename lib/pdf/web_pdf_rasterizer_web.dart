@@ -56,9 +56,16 @@ extension type _PdfJsViewport._(JSObject _) implements JSObject {
 
 @anonymous
 @JS()
+extension type _PdfJsTextContent._(JSObject _) implements JSObject {
+  external JSArray<JSObject> get items;
+}
+
+@anonymous
+@JS()
 extension type _PdfJsPage._(JSObject _) implements JSObject {
   external _PdfJsViewport getViewport(_PdfJsViewportOptions options);
   external _PdfJsLoadingTask render(_PdfJsRenderOptions options);
+  external JSPromise<_PdfJsTextContent> getTextContent();
 }
 
 @anonymous
@@ -143,6 +150,79 @@ class WebPdfRasterizer {
         }
       }
       return pages;
+    } finally {
+      try {
+        await doc.destroy().toDart;
+      } catch (_) {}
+    }
+  }
+
+  /// Extrai texto com linhas reconstruídas por coordenada `(x, y)` via `pdf.js getTextContent()`.
+  /// Suporta 100% dos PDFs do navegador (`Skia/PDF` com `ToUnicode` CMap) sem `eval()`!
+  static Future<String> extractText(
+    Uint8List pdfBytes, {
+    int maxPages = 20,
+  }) async {
+    final lib = await _waitForPdfJsLib();
+    final copy = Uint8List.fromList(pdfBytes);
+    final task = lib.getDocument(_PdfJsGetDocOptions(data: copy.toJS));
+    final docObj = await task.promise.toDart;
+    final doc = docObj as _PdfJsDoc;
+    final allLines = <String>[];
+
+    try {
+      final total = doc.numPages < maxPages ? doc.numPages : maxPages;
+      for (int p = 1; p <= total; p++) {
+        final page = await doc.getPage(p).toDart;
+        final tc = await page.getTextContent().toDart;
+        final items = tc.items.toDart;
+
+        final spans = <({double x, double y, String str})>[];
+        for (final item in items) {
+          final strProp = item.getProperty<JSAny?>('str'.toJS);
+          final str = (strProp != null && strProp.isA<JSString>())
+              ? (strProp as JSString).toDart
+              : '';
+          if (str.trim().isEmpty) continue;
+          final tfProp = item.getProperty<JSAny?>('transform'.toJS);
+          double x = 0, y = 0;
+          if (tfProp != null && tfProp.isA<JSArray<JSNumber>>()) {
+            final arr = (tfProp as JSArray<JSNumber>).toDart;
+            if (arr.length >= 6) {
+              x = arr[4].toDartDouble;
+              y = arr[5].toDartDouble;
+            }
+          }
+          spans.add((x: x, y: y, str: str));
+        }
+
+        final rows = <List<({double x, double y, String str})>>[];
+        for (final s in spans) {
+          List<({double x, double y, String str})>? hit;
+          for (final r in rows) {
+            if ((r.first.y - s.y).abs() <= 4.0) {
+              hit = r;
+              break;
+            }
+          }
+          if (hit != null) {
+            hit.add(s);
+          } else {
+            rows.add([s]);
+          }
+        }
+        rows.sort((a, b) => b.first.y.compareTo(a.first.y));
+        for (final r in rows) {
+          r.sort((a, b) => a.x.compareTo(b.x));
+          final line = r
+              .map((e) => e.str)
+              .join(' ')
+              .replaceAll(RegExp(r'\s{2,}'), ' ')
+              .trim();
+          if (line.isNotEmpty) allLines.add(line);
+        }
+      }
+      return allLines.join('\n').trim();
     } finally {
       try {
         await doc.destroy().toDart;

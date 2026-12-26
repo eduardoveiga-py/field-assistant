@@ -17,6 +17,7 @@ import '../../../hourglass/pdf_text_extractor.dart';
 import '../../../hourglass/reliable_file_picker.dart';
 import '../../../notifications/local_reminder_service.dart';
 import '../../../pdf/saved_signatures_store.dart';
+import '../../../pdf/web_pdf_rasterizer.dart';
 import '../../../reports/binary_file_saver.dart';
 import '../../providers.dart';
 import '../../widgets/pdf_signature_dialog.dart';
@@ -194,13 +195,29 @@ class _CongregationAccountsTabState
       _snack('Arquivo indisponível para leitura.', error: true);
       return;
     }
+    String? preText;
+    if (kIsWeb && WebPdfRasterizer.isSupported) {
+      try {
+        final t = await WebPdfRasterizer.extractText(bytes)
+            .timeout(const Duration(seconds: 12), onTimeout: () => '');
+        if (t.trim().isNotEmpty) preText = t;
+      } catch (e, st) {
+        AppLogger.debug(
+          'Fallback p/ extrator Dart puro (${doc.fileName}): $e',
+          st,
+        );
+      }
+    }
     final extracted = PdfTextExtractor.parseAccountPdf(
       bytes,
       fileName: doc.fileName,
+      preExtractedText: preText,
     );
-    final monthKey = doc.normalizedMonthKey.length == 7
-        ? doc.normalizedMonthKey
-        : CongregationAccountsState.defaultCurrentMonths().first;
+    final monthKey =
+        extracted.detectedMonthKey ??
+        (doc.normalizedMonthKey.length == 7
+            ? doc.normalizedMonthKey
+            : CongregationAccountsState.defaultCurrentMonths().first);
     final state = await _repo.loadState();
     final current =
         state.monthlyLedgers[monthKey] ??
@@ -219,8 +236,10 @@ class _CongregationAccountsTabState
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Formulário detectado: ${extracted.detectedForm} · '
-                  'Valores encontrados: ${extracted.allAmountsCents.length}',
+                  'Formulário detectado: ${extracted.detectedForm}'
+                  '${extracted.detectedMonthKey != null ? ' (${CongregationAccountsState.monthLabel(extracted.detectedMonthKey!)})' : ''} · '
+                  '${extracted.parsedTransactionsCount > 0 ? '${extracted.parsedTransactionsCount} lançamento(s) · ' : ''}'
+                  'Valores: ${extracted.allAmountsCents.length}',
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 8),
@@ -247,9 +266,25 @@ class _CongregationAccountsTabState
                     Text(
                       'Eletrônicos [CE]: ${CongregationAccountsState.formatBrl(extracted.donativosEletronicosCents!)}',
                     ),
+                  if (extracted.depositosEspecieCents != null)
+                    Text(
+                      'Depósitos em espécie [D]: ${CongregationAccountsState.formatBrl(extracted.depositosEspecieCents!)}',
+                    ),
+                  if (extracted.fundosBetelCents != null)
+                    Text(
+                      'Fundos em Betel [F]: ${CongregationAccountsState.formatBrl(extracted.fundosBetelCents!)}',
+                    ),
+                  if (extracted.jurosRendimentosCents != null)
+                    Text(
+                      'Rendimentos/Juros [J]: ${CongregationAccountsState.formatBrl(extracted.jurosRendimentosCents!)}',
+                    ),
                   if (extracted.despesasGeraisCents != null)
                     Text(
-                      'Despesas Gerais [D]: ${CongregationAccountsState.formatBrl(extracted.despesasGeraisCents!)}',
+                      'Despesas Gerais [G/D]: ${CongregationAccountsState.formatBrl(extracted.despesasGeraisCents!)}',
+                    ),
+                  if (extracted.diferencaDonativosS26Cents != null)
+                    Text(
+                      'Total Seção Donativos S-26: ${CongregationAccountsState.formatBrl(extracted.diferencaDonativosS26Cents!)}',
                     ),
                   if (extracted.assembleiaEventosCents != null)
                     Text(

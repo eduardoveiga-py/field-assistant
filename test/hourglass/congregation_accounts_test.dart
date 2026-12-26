@@ -265,6 +265,47 @@ void main() {
     },
   );
 
+  test('PdfTextExtractor parses S-26 line-by-line symbols, TO-62, Resumo and detects month', () {
+    const s26Text = '''
+FOLHA DE CONTAS (S-26)
+Congregacao Teste (99999) novembro de 2026
+03 Rendimentos J 1,50
+04 Rendimentos J 2,25
+05 Compra material G 50,00
+10 Obra mundial O 20,00
+12 Congregacao C 80,00
+12 Donativos depositados (caixas de donativos) D 100,00 100,00
+15 Donativo eletronico CE 180,00
+30 Para Betel - #123456 200,00
+ENTRADAS
+Saldo do mes anterior 0,00
+ENTRADA 100,00 +
+SAIDA 100,00 -
+Total 0,00
+CONTA
+Saldo do mes anterior 500,00
+Total 613,75
+SALDO DISPONIVEL NO FINAL DO MES
+613,75
+''';
+    final parsed = PdfTextExtractor.parseAccountPdf(
+      Uint8List(0),
+      fileName: 'S-26.pdf',
+      preExtractedText: s26Text,
+    );
+    expect(parsed.detectedForm, 'S-26');
+    expect(parsed.detectedMonthKey, '2026-11');
+    expect(parsed.donativosObraMundialCents, 2000);
+    expect(parsed.donativosCongregacaoCents, 8000);
+    expect(parsed.donativosEletronicosCents, 18000);
+    expect(parsed.depositosEspecieCents, 10000);
+    expect(parsed.despesasGeraisCents, 5000);
+    expect(parsed.jurosRendimentosCents, 375);
+    expect(parsed.transferenciaBetelTo62Cents, 20000);
+    expect(parsed.diferencaDonativosS26Cents, 0);
+    expect(parsed.saldoFinalCents, 61375);
+  });
+
   test('CongregationAccountsReminders builds valid recurring .ics and schedules local reminders', () async {
     final ics = CongregationAccountsReminders.buildIcsCalendar(
       congregationName: 'Betânia',
