@@ -747,4 +747,136 @@ FUNDOS DA CONGREGACAO DISPONIVEIS NO FINAL DO MES 1.100,00
     );
     expect(ascii.decode(pdfBytes.sublist(0, 5), allowInvalid: true), '%PDF-');
   });
+
+  test('TO-62 parser extracts date, confirmation ref, amount and evaluates day-6 deadline', () {
+    const sample = '''
+REGISTRO DE TRANSFERENCIA DE FUNDOS (TO-62)
+Confirmacao #9876543
+Data: 04/12/2026
+Valor transferido R\$ 420,50
+''';
+    final parsed = PdfTextExtractor.parseAccountPdf(
+      Uint8List(0),
+      fileName: 'TO-62.pdf',
+      preExtractedText: sample,
+    );
+    expect(parsed.detectedForm, 'TO-62');
+    expect(parsed.detectedMonthKey, '2026-11');
+    expect(parsed.to62DateBr, '04/12/2026');
+    expect(parsed.to62ConfirmationRef, '#9876543');
+    expect(parsed.transferenciaBetelTo62Cents, 42050);
+
+    final merged = parsed.mergeInto(
+      const CongregationMonthlyLedger(monthKey: '2026-11'),
+    );
+    expect(merged.to62EnviadoNoPrazo, isTrue);
+    expect(merged.to62SubmittedDate, '04/12/2026');
+
+    expect(
+      CongregationAccountsState.isTo62DateOnTime('2026-11', '06/12/2026'),
+      isTrue,
+    );
+    expect(
+      CongregationAccountsState.isTo62DateOnTime('2026-11', '07/12/2026'),
+      isFalse,
+    );
+  });
+
+  test(
+    'S-26 parser flags individual cash donation > R\$ 30.000 automatically',
+    () {
+      const s26Sample = '''
+FOLHA DE CONTAS (S-26)
+Congregacao Teste (99999) dezembro de 2026
+10 Obra mundial O 35.000,00
+10 Donativos depositados D 35.000,00 35.000,00
+''';
+      final parsed = PdfTextExtractor.parseAccountPdf(
+        Uint8List(0),
+        fileName: 'S-26.pdf',
+        preExtractedText: s26Sample,
+      );
+      expect(parsed.maxCashDonationCents, 3500000);
+      final merged = parsed.mergeInto(
+        const CongregationMonthlyLedger(monthKey: '2026-12'),
+      );
+      expect(merged.maiorDonativoEspecieCents, 3500000);
+      expect(merged.alerts().any((a) => a.contains('R\$ 30.000,00')), isTrue);
+    },
+  );
+
+  test('audit readiness, Betel/ATV sub-badges, unsigned rubric badge, S-24 alert and 7y retention age', () {
+    final now = DateTime.now().toUtc();
+    final state = CongregationAccountsState(
+      documents: [
+        CongregationAccountDoc(
+          id: 'd1',
+          scope: AccountFolderScope.currentMonth,
+          periodKey: '2026-11',
+          slotKey: 'correspondencia_betel',
+          fileName: 'Extrato Betel - Novembro 2026.pdf',
+          originalFileName: 'Extrato da Conta em Betel.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1000,
+          uploadedAt: now,
+        ),
+        CongregationAccountDoc(
+          id: 'd2',
+          scope: AccountFolderScope.currentMonth,
+          periodKey: '2026-11',
+          slotKey: 'extratos_bancarios',
+          fileName: 'Extrato Bancário.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1000,
+          uploadedAt: now,
+          signed: false,
+        ),
+        CongregationAccountDoc(
+          id: 'd3',
+          scope: AccountFolderScope.currentMonth,
+          periodKey: '2026-11',
+          slotKey: 's25b',
+          fileName: 'S-25b 01.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1000,
+          uploadedAt: now,
+        ),
+      ],
+      monthlyLedgers: const {
+        '2026-11': CongregationMonthlyLedger(
+          monthKey: '2026-11',
+          s24ZeroConfirmed: true,
+        ),
+      },
+    );
+
+    expect(state.hasBetelStatementForMonth('2026-11'), isTrue);
+    expect(state.hasThankYouLetterForMonth('2026-11'), isFalse);
+    expect(state.hasUnsignedBankStatementForMonth('2026-11'), isTrue);
+
+    final q = CongregationAccountsState.quarterForMonth('2026-11');
+    expect(state.isS24DestructionPendingForQuarter(q), isTrue);
+
+    final readiness = state.evaluateQuarterAuditReadiness(q);
+    expect(readiness.any((r) => r.label.contains('Nov/2026') && !r.ok), isTrue);
+    expect(
+      readiness.any((r) => r.label.contains('S-24 destruídas') && !r.ok),
+      isTrue,
+    );
+
+    expect(
+      CongregationAccountsState.isServiceYearPast7Years(
+        'AS_2018',
+        DateTime(2026, 12, 26),
+      ),
+      isTrue,
+    );
+    expect(
+      CongregationAccountsState.isServiceYearPast7Years(
+        'AS_2025',
+        DateTime(2026, 12, 26),
+      ),
+      isFalse,
+    );
+  });
 }

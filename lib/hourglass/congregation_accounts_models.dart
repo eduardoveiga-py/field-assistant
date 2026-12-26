@@ -223,7 +223,10 @@ class CongregationMonthlyLedger {
   final int saldoS30Cents;
   final int diferencaDonativosS26Cents; // ideal = 0 (§ 37)
   final bool to62EnviadoNoPrazo;
+  final String to62SubmittedDate; // DD/MM/AAAA
   final bool extratoRubricadoSecretario;
+  final bool
+  s24ZeroConfirmed; // Confirma S-24 zerado quando sem donativos (§ 12)
   final String to62ConfirmationRef;
   final CongregationBankReconciliation? reconciliation;
   final String notas;
@@ -247,7 +250,9 @@ class CongregationMonthlyLedger {
     this.saldoS30Cents = 0,
     this.diferencaDonativosS26Cents = 0,
     this.to62EnviadoNoPrazo = false,
+    this.to62SubmittedDate = '',
     this.extratoRubricadoSecretario = false,
+    this.s24ZeroConfirmed = false,
     this.to62ConfirmationRef = '',
     this.reconciliation,
     this.notas = '',
@@ -348,7 +353,9 @@ class CongregationMonthlyLedger {
     int? saldoS30Cents,
     int? diferencaDonativosS26Cents,
     bool? to62EnviadoNoPrazo,
+    String? to62SubmittedDate,
     bool? extratoRubricadoSecretario,
+    bool? s24ZeroConfirmed,
     String? to62ConfirmationRef,
     CongregationBankReconciliation? reconciliation,
     String? notas,
@@ -383,8 +390,10 @@ class CongregationMonthlyLedger {
       diferencaDonativosS26Cents:
           diferencaDonativosS26Cents ?? this.diferencaDonativosS26Cents,
       to62EnviadoNoPrazo: to62EnviadoNoPrazo ?? this.to62EnviadoNoPrazo,
+      to62SubmittedDate: to62SubmittedDate ?? this.to62SubmittedDate,
       extratoRubricadoSecretario:
           extratoRubricadoSecretario ?? this.extratoRubricadoSecretario,
+      s24ZeroConfirmed: s24ZeroConfirmed ?? this.s24ZeroConfirmed,
       to62ConfirmationRef: to62ConfirmationRef ?? this.to62ConfirmationRef,
       reconciliation: reconciliation ?? this.reconciliation,
       notas: notas ?? this.notas,
@@ -410,7 +419,9 @@ class CongregationMonthlyLedger {
     'saldoS30Cents': saldoS30Cents,
     'diferencaDonativosS26Cents': diferencaDonativosS26Cents,
     'to62EnviadoNoPrazo': to62EnviadoNoPrazo,
+    if (to62SubmittedDate.isNotEmpty) 'to62SubmittedDate': to62SubmittedDate,
     'extratoRubricadoSecretario': extratoRubricadoSecretario,
+    if (s24ZeroConfirmed) 's24ZeroConfirmed': s24ZeroConfirmed,
     'to62ConfirmationRef': to62ConfirmationRef,
     if (reconciliation != null) 'reconciliation': reconciliation!.toJson(),
     'notas': notas,
@@ -449,7 +460,9 @@ class CongregationMonthlyLedger {
       diferencaDonativosS26Cents:
           (json['diferencaDonativosS26Cents'] as num?)?.toInt() ?? 0,
       to62EnviadoNoPrazo: json['to62EnviadoNoPrazo'] == true,
+      to62SubmittedDate: json['to62SubmittedDate']?.toString() ?? '',
       extratoRubricadoSecretario: json['extratoRubricadoSecretario'] == true,
+      s24ZeroConfirmed: json['s24ZeroConfirmed'] == true,
       to62ConfirmationRef: json['to62ConfirmationRef']?.toString() ?? '',
       reconciliation: recRaw is Map
           ? CongregationBankReconciliation.fromJson(
@@ -1726,6 +1739,171 @@ class CongregationAccountsState {
                 archivedMonthKeys.contains(d.normalizedMonthKey)),
       )
       .toList();
+
+  /// Verifica se a data de envio do TO-62 (`DD/MM/AAAA`) foi até o **dia 6 do mês seguinte** (§ 26).
+  static bool isTo62DateOnTime(String monthKey, String submittedDateBr) {
+    final mParts = monthKey.split('-');
+    final dParts = submittedDateBr.trim().split('/');
+    if (mParts.length != 2 || dParts.length != 3) return false;
+    final y = int.tryParse(mParts[0]);
+    final m = int.tryParse(mParts[1]);
+    final day = int.tryParse(dParts[0]);
+    final sm = int.tryParse(dParts[1]);
+    final sy = int.tryParse(dParts[2]);
+    if (y == null || m == null || day == null || sm == null || sy == null) {
+      return false;
+    }
+    final submitted = DateTime(sy, sm, day);
+    final deadline = DateTime(y, m + 1, 6);
+    return !submitted.isAfter(deadline);
+  }
+
+  /// Idade aproximada em anos de um Ano de Serviço (`AS_2027` -> encerrado em Ago/2027).
+  static int serviceYearAgeYears(String serviceYearKey, [DateTime? now]) {
+    final m = RegExp(r'(20\d{2})').firstMatch(serviceYearKey);
+    if (m == null) return 0;
+    final endYear = int.tryParse(m.group(1)!) ?? 0;
+    final base = now ?? DateTime.now();
+    final endDate = DateTime(endYear, 8, 31);
+    if (base.isBefore(endDate)) return 0;
+    return base.difference(endDate).inDays ~/ 365;
+  }
+
+  static bool isServiceYearPast7Years(String serviceYearKey, [DateTime? now]) =>
+      serviceYearAgeYears(serviceYearKey, now) >= 7;
+
+  bool hasBankStatementForMonth(String monthKey) =>
+      docsForMonth(monthKey).any((d) => d.slotKey == 'extratos_bancarios');
+
+  bool hasSignedBankStatementForMonth(String monthKey) =>
+      docsForMonth(monthKey)
+          .any((d) => d.slotKey == 'extratos_bancarios' && d.signed) ||
+      (monthlyLedgers[monthKey]?.extratoRubricadoSecretario ?? false);
+
+  bool hasUnsignedBankStatementForMonth(String monthKey) =>
+      hasBankStatementForMonth(monthKey) &&
+      !hasSignedBankStatementForMonth(monthKey);
+
+  bool hasBetelStatementForMonth(String monthKey) => docsForMonth(monthKey).any(
+    (d) =>
+        d.slotKey == 'correspondencia_betel' &&
+        isBetelStatementFileName(
+          d.originalFileName.isNotEmpty ? d.originalFileName : d.fileName,
+        ),
+  );
+
+  bool hasThankYouLetterForMonth(String monthKey) => docsForMonth(monthKey).any(
+    (d) =>
+        d.slotKey == 'correspondencia_betel' &&
+        !isBetelStatementFileName(
+          d.originalFileName.isNotEmpty ? d.originalFileName : d.fileName,
+        ),
+  );
+
+  /// Alerta pós-auditoria (§ 55): S-25b anexado ou auditoria registrada, mas cópias S-24
+  /// ainda não foram marcadas como destruídas.
+  bool isS24DestructionPendingForQuarter(
+    ({String key, String label, List<String> months}) quarter,
+  ) {
+    final matchingAudits = audits.where(
+      (a) => a.quarterKey.startsWith(quarter.key) || a.label == quarter.label,
+    );
+    if (matchingAudits.any((a) => a.s24CopiesDestroyed)) return false;
+    final hasS25bDoc = quarter.months.any(
+      (mk) => docsForMonth(mk).any((d) => d.slotKey == 's25b'),
+    );
+    return hasS25bDoc || matchingAudits.any((a) => a.isCompleted);
+  }
+
+  /// Checklist consolidado **"Pronto para Auditoria" (S-25b)** para um trimestre.
+  List<({String label, bool ok, String detail})> evaluateQuarterAuditReadiness(
+    ({String key, String label, List<String> months}) quarter,
+  ) {
+    final items = <({String label, bool ok, String detail})>[];
+    for (final mk in quarter.months) {
+      final lbl = monthLabel(mk);
+      final docs = docsForMonth(mk);
+      final ledger = monthlyLedgers[mk];
+      final hasS26 = docs.any((d) => d.slotKey == 's26');
+      final hasConfronto =
+          (ledger?.reconciliation?.confirmed ?? false) ||
+          docs.any(
+            (d) =>
+                d.slotKey == 's26' &&
+                d.fileName.toLowerCase().contains('confronto'),
+          );
+      final hasS30 = docs.any((d) => d.slotKey == 's30');
+      final hasTo62 =
+          docs.any((d) => d.slotKey == 'to62') ||
+          (ledger?.to62EnviadoNoPrazo ?? false);
+      final hasS24 =
+          docs.any((d) => d.slotKey == 's24_donativos') ||
+          (ledger?.s24ZeroConfirmed ?? false);
+      final hasElec = docs.any((d) => d.slotKey == 'donativos_eletronicos');
+      final hasDesp = docs.any((d) => d.slotKey == 'despesas');
+      final hasBetel = hasBetelStatementForMonth(mk);
+      final hasAtv = hasThankYouLetterForMonth(mk);
+      final hasStmtSigned = hasSignedBankStatementForMonth(mk);
+
+      final monthOk =
+          hasS26 &&
+          hasConfronto &&
+          hasS30 &&
+          hasTo62 &&
+          hasS24 &&
+          hasElec &&
+          hasDesp &&
+          hasBetel &&
+          hasAtv &&
+          hasStmtSigned;
+
+      final missing = <String>[
+        if (!hasS26) 'S-26',
+        if (!hasConfronto) 'Confronto',
+        if (!hasS30) 'S-30',
+        if (!hasStmtSigned) 'Extrato rubricado (§ 5)',
+        if (!hasTo62) 'TO-62 (§ 26)',
+        if (!hasS24) 'S-24 ou S-24 zerado (§ 12)',
+        if (!hasElec) 'Donativos Eletrônicos',
+        if (!hasDesp) 'Despesas',
+        if (!hasBetel) 'Extrato Betel (§ 50.7)',
+        if (!hasAtv) 'Carta ATV (§ 50.7)',
+      ];
+      items.add((
+        label: '$lbl — Documentos do mês',
+        ok: monthOk,
+        detail: monthOk
+            ? 'Completo e conferido'
+            : 'Falta: ${missing.join(', ')}',
+      ));
+    }
+
+    final perm = evaluatePermanentCompleteness();
+    items.add((
+      label: 'Aprovações Permanentes (§ 51)',
+      ok: perm.isComplete,
+      detail: perm.isComplete
+          ? '${perm.filledRequired}/${perm.totalRequired} obrigatórios OK'
+          : 'Falta: ${perm.missingRequiredSlots.map((s) => s.shortCode).join(', ')}',
+    ));
+
+    final gov = governanceWarnings;
+    items.add((
+      label: 'Governança & Conciliação',
+      ok: gov.isEmpty,
+      detail: gov.isEmpty ? 'Sem alertas pendentes' : gov.join(' | '),
+    ));
+
+    final s24Pending = isS24DestructionPendingForQuarter(quarter);
+    items.add((
+      label: 'Pós-auditoria: cópias S-24 destruídas (§ 55)',
+      ok: !s24Pending,
+      detail: s24Pending
+          ? 'Pendente confirmar destruição das cópias S-24 após auditoria.'
+          : 'OK / Ainda não encerrada',
+    ));
+    return items;
+  }
 
   List<String> get archivedServiceYears {
     final years = <String>{};

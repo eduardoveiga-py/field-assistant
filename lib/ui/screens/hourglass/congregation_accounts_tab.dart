@@ -1138,7 +1138,21 @@ class _CongregationAccountsTabState
                     ),
                   if (extracted.transferenciaBetelTo62Cents != null)
                     Text(
-                      'TO-62: ${CongregationAccountsState.formatBrl(extracted.transferenciaBetelTo62Cents!)}',
+                      'TO-62: ${CongregationAccountsState.formatBrl(extracted.transferenciaBetelTo62Cents!)}'
+                      '${extracted.to62ConfirmationRef != null ? ' (${extracted.to62ConfirmationRef})' : ''}',
+                    ),
+                  if (extracted.to62DateBr != null)
+                    Text(
+                      'Data TO-62: ${extracted.to62DateBr}'
+                      ' (${CongregationAccountsState.isTo62DateOnTime(monthKey, extracted.to62DateBr!) ? 'no prazo até dia 6 ✓' : 'após dia 6 ⚠'})',
+                    ),
+                  if (extracted.maxCashDonationCents != null &&
+                      extracted.maxCashDonationCents! >
+                          CongregationAccountsState
+                              .cashDonationAlertThresholdCents)
+                    Text(
+                      '⚠ Donativo individual > R\$ 30.000,00: ${CongregationAccountsState.formatBrl(extracted.maxCashDonationCents!)} (Ap. C § 5)',
+                      style: const TextStyle(color: Colors.amber),
                     ),
                   if (extracted.saldoFinalCents != null)
                     Text(
@@ -1684,6 +1698,7 @@ class _CongregationAccountsTabState
     final notesCtrl = TextEditingController(text: existing.notas);
     bool to62Sent = existing.to62EnviadoNoPrazo;
     bool secInitialed = existing.extratoRubricadoSecretario;
+    bool s24Zero = existing.s24ZeroConfirmed;
 
     final ok = await showDialog<bool>(
       context: context,
@@ -1762,6 +1777,15 @@ class _CongregationAccountsTabState
                       'Extrato rubricado pelo Secretário (§ 5)',
                     ),
                   ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: s24Zero,
+                    onChanged: (v) => setD(() => s24Zero = v ?? false),
+                    title: const Text(
+                      'S-24 zerado confirmado (semana sem donativos — § 12)',
+                    ),
+                  ),
                   TextField(
                     controller: notesCtrl,
                     maxLines: 2,
@@ -1806,6 +1830,7 @@ class _CongregationAccountsTabState
         diferencaDonativosS26Cents: _parseCentsInput(diffCtrl.text),
         to62EnviadoNoPrazo: to62Sent,
         extratoRubricadoSecretario: secInitialed,
+        s24ZeroConfirmed: s24Zero,
         notas: notesCtrl.text.trim(),
       ),
     );
@@ -2059,7 +2084,20 @@ class _CongregationAccountsTabState
                     final mc = state.evaluateMonthCompleteness(mk);
                     final arch = state.isMonthArchived(mk);
                     final q3 = CongregationAccountsState.isQuarterEndMonth(mk);
+                    final unsignedStmt = state.hasUnsignedBankStatementForMonth(
+                      mk,
+                    );
                     return ChoiceChip(
+                      avatar: unsignedStmt
+                          ? const Tooltip(
+                              message: 'Extrato Bancário sem rubrica do Secretário (§ 5)',
+                              child: Icon(
+                                Icons.draw_outlined,
+                                size: 14,
+                                color: Colors.amber,
+                              ),
+                            )
+                          : null,
                       label: Text(
                         '${mc.label} (${mc.filledRequired}/${mc.totalRequired})'
                         '${q3 ? ' ★' : ''}'
@@ -2130,6 +2168,12 @@ class _CongregationAccountsTabState
                         ),
                         visualDensity: VisualDensity.compact,
                       ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.fact_check_outlined, size: 16),
+                      label: const Text('Pronto p/ Auditoria'),
+                      onPressed: () =>
+                          _openAuditReadinessDialog(state, quarter),
+                    ),
                     if (!isArchived)
                       TextButton.icon(
                         icon: const Icon(Icons.archive_outlined, size: 16),
@@ -2312,6 +2356,34 @@ class _CongregationAccountsTabState
         ),
         const SizedBox(height: 8),
 
+        // Alerta pós-auditoria de destruição das cópias S-24 (§ 55)
+        if (state.isS24DestructionPendingForQuarter(quarter))
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.amber.withValues(alpha: 0.6)),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.warning_amber_rounded,
+                  color: Colors.amber,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Auditoria de ${quarter.label} concluída/S-25b anexado — lembre-se de destruir com segurança as cópias S-24 e confirmar no registro de auditoria (§ 55).',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
         // Slots oficiais (destaca S-25b no 3º mês do trimestre!)
         for (final spec in CongregationAccountsState.monthlySlots)
           if (!spec.onlyLastMonthOfQuarter || isQEnd)
@@ -2321,6 +2393,7 @@ class _CongregationAccountsTabState
               spec: spec,
               docs: docs.where((d) => d.slotKey == spec.key).toList(),
               highlight: spec.onlyLastMonthOfQuarter && isQEnd,
+              state: state,
             ),
       ],
     );
@@ -2451,15 +2524,46 @@ class _CongregationAccountsTabState
           )
         else
           for (final year in years) ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Text(
-                year.replaceAll('_', ' '),
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 15,
-                ),
-              ),
+            Builder(
+              builder: (_) {
+                final age = CongregationAccountsState.serviceYearAgeYears(year);
+                final past7 = CongregationAccountsState.isServiceYearPast7Years(
+                  year,
+                );
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        year.replaceAll('_', ' '),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                        ),
+                      ),
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          past7
+                              ? Icons.history_toggle_off
+                              : Icons.shield_outlined,
+                          size: 14,
+                          color: past7 ? Colors.amber : Colors.green,
+                        ),
+                        label: Text(
+                          past7
+                              ? '$age anos — elegível p/ revisão manual (§ 52)'
+                              : 'Retenção: ${7 - age} ano(s) restante(s) (§ 52)',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
             ..._buildArchivedYearGroups(
               archived
@@ -2513,8 +2617,14 @@ class _CongregationAccountsTabState
     required AccountSlotSpec spec,
     required List<CongregationAccountDoc> docs,
     bool highlight = false,
+    CongregationAccountsState? state,
   }) {
     final hasAny = docs.isNotEmpty;
+    final showBetelSubBadges =
+        state != null &&
+        spec.key == 'correspondencia_betel' &&
+        scope == AccountFolderScope.currentMonth &&
+        periodKey.length == 7;
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       shape: highlight
@@ -2602,6 +2712,23 @@ class _CongregationAccountsTabState
                 ),
               ],
             ),
+            if (showBetelSubBadges) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  _miniStatusChip(
+                    label: 'Extrato de Betel',
+                    ok: state.hasBetelStatementForMonth(periodKey),
+                  ),
+                  _miniStatusChip(
+                    label: 'Carta ATV',
+                    ok: state.hasThankYouLetterForMonth(periodKey),
+                  ),
+                ],
+              ),
+            ],
             if (docs.isNotEmpty) ...[
               const SizedBox(height: 8),
               const Divider(height: 1),
@@ -2609,6 +2736,423 @@ class _CongregationAccountsTabState
             ],
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _miniStatusChip({required String label, required bool ok}) => Chip(
+    visualDensity: VisualDensity.compact,
+    avatar: Icon(
+      ok ? Icons.check_circle : Icons.radio_button_unchecked,
+      size: 14,
+      color: ok ? Colors.green : Colors.amber,
+    ),
+    label: Text(label, style: const TextStyle(fontSize: 11)),
+  );
+
+  /// Diálogo com **prévia visual por página** para aplicar a rubrica moderna de Secretário
+  /// em TODAS as páginas de um Extrato Bancário (auto-posicionamento na área mais limpa).
+  Future<void> _rubricateBankStatementAllPages(
+    CongregationAccountDoc doc,
+  ) async {
+    final savedSigs = await SavedSignaturesStore.loadAll(
+      ref.read(databaseProvider),
+    );
+    final state = await _repo.loadState();
+    if (!mounted) return;
+
+    setState(() => _busy = true);
+    List<RasterizedPdfPage> pages;
+    Uint8List cleanBytes;
+    try {
+      final currentBytes = await _repo.loadDocumentBytes(
+        doc.id,
+        fetchRemoteIfMissing: true,
+      );
+      if (currentBytes == null || currentBytes.isEmpty) {
+        _snack(
+          'Arquivo "${doc.fileName}" indisponível localmente nem no E2EE.',
+          error: true,
+        );
+        return;
+      }
+      await _repo.preserveOriginalBytesIfMissing(doc.id, currentBytes);
+      cleanBytes = await _repo.loadOriginalBytes(doc.id) ?? currentBytes;
+      pages = await PdfAnnotationService.rasterizePdf(cleanBytes, dpi: 150);
+    } catch (e, st) {
+      AppLogger.warning('Falha ao preparar extrato p/ rubrica', e, st);
+      _snack('Erro ao abrir extrato: $e', error: true);
+      return;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (!mounted || pages.isEmpty) return;
+
+    final autoSpots = <RubricaPlacement>[];
+    for (final p in pages) {
+      autoSpots.add(await PdfAnnotationService.chooseBestPlacementForPage(p));
+    }
+    if (!mounted) return;
+
+    SavedSignature? selectedSig =
+        savedSigs.where((s) => s.isInitials).firstOrNull ??
+        (savedSigs.isNotEmpty ? savedSigs.first : null);
+    RubricaPlacement placementMode = RubricaPlacement.auto;
+    final dateCtrl = TextEditingController(
+      text: doc.normalizedMonthKey.length == 7
+          ? CongregationBankReconciliation.lastDayOfMonthBr(
+              doc.normalizedMonthKey,
+            )
+          : CongregationBankReconciliation.lastDayOfMonthBr(
+              CongregationAccountsState.defaultCurrentMonths().first,
+            ),
+    );
+    final roleCtrl = TextEditingController(text: 'Secretário');
+    final statusCtrl = TextEditingController(text: 'Rubricado');
+    int previewIdx = 0;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) {
+          final effPlacement = placementMode == RubricaPlacement.auto
+              ? autoSpots[previewIdx]
+              : placementMode;
+          final rect = PdfAnnotationService.normalizedRectForPlacement(
+            effPlacement,
+          );
+          final previewPage = pages[previewIdx];
+          final signerLabel = state.autoSecretaryName.isNotEmpty
+              ? state.autoSecretaryName
+              : 'Secretário';
+
+          return AlertDialog(
+            title: Text('Rubricar Extrato (${pages.length} pág.)'),
+            content: SizedBox(
+              width: 520,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (savedSigs.isNotEmpty)
+                      DropdownButtonFormField<SavedSignature?>(
+                        initialValue: selectedSig,
+                        decoration: const InputDecoration(
+                          labelText: 'Assinatura / Rubrica salva',
+                          isDense: true,
+                        ),
+                        items: [
+                          for (final s in savedSigs)
+                            DropdownMenuItem(
+                              value: s,
+                              child: Text(
+                                '${s.name}${s.isInitials ? ' (rubrica)' : ''}',
+                              ),
+                            ),
+                          const DropdownMenuItem(
+                            value: null,
+                            child: Text('Usar nome em fonte cursiva'),
+                          ),
+                        ],
+                        onChanged: (v) => setD(() => selectedSig = v),
+                      )
+                    else
+                      Text(
+                        'Nenhuma assinatura desenhada salva — será usado "$signerLabel" em cursiva (cadastre sua rubrica em "Assinaturas").',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey,
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: roleCtrl,
+                            onChanged: (_) => setD(() {}),
+                            decoration: const InputDecoration(
+                              labelText: 'Cargo na barra',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: statusCtrl,
+                            onChanged: (_) => setD(() {}),
+                            decoration: const InputDecoration(
+                              labelText: 'Selo / Status',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: dateCtrl,
+                            onChanged: (_) => setD(() {}),
+                            decoration: const InputDecoration(
+                              labelText: 'Data',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<RubricaPlacement>(
+                      initialValue: placementMode,
+                      decoration: const InputDecoration(
+                        labelText: 'Posição em cada página',
+                        isDense: true,
+                      ),
+                      items: [
+                        for (final p in RubricaPlacement.values)
+                          DropdownMenuItem(value: p, child: Text(p.label)),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setD(() => placementMode = v);
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Prévia página ${previewIdx + 1}/${pages.length} · ${effPlacement.label}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (pages.length > 1)
+                          Row(
+                            children: [
+                              IconButton(
+                                icon: const Icon(Icons.chevron_left, size: 18),
+                                onPressed: previewIdx > 0
+                                    ? () => setD(() => previewIdx--)
+                                    : null,
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.chevron_right, size: 18),
+                                onPressed: previewIdx < pages.length - 1
+                                    ? () => setD(() => previewIdx++)
+                                    : null,
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                    Center(
+                      child: AspectRatio(
+                        aspectRatio: previewPage.aspectRatio
+                            .clamp(0.5, 2.0)
+                            .toDouble(),
+                        child: Container(
+                          constraints: const BoxConstraints(maxHeight: 280),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            border: Border.all(color: Colors.grey.shade400),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: LayoutBuilder(
+                            builder: (_, box) {
+                              final sigBytes = selectedSig?.decodeBytes();
+                              return Stack(
+                                children: [
+                                  Positioned.fill(
+                                    child: Image.memory(
+                                      previewPage.pngBytes,
+                                      fit: BoxFit.fill,
+                                    ),
+                                  ),
+                                  Positioned(
+                                    left: rect.x * box.maxWidth,
+                                    top: rect.y * box.maxHeight,
+                                    width: rect.w * box.maxWidth,
+                                    height: rect.h * box.maxHeight,
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        color: Colors.white.withValues(
+                                          alpha: 0.94,
+                                        ),
+                                        borderRadius: BorderRadius.circular(3),
+                                        border: Border.all(
+                                          color: const Color(0xFF2563EB),
+                                          width: 1.2,
+                                        ),
+                                      ),
+                                      padding: const EdgeInsets.all(2),
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          if (sigBytes != null &&
+                                              sigBytes.isNotEmpty)
+                                            Expanded(
+                                              child: Image.memory(
+                                                sigBytes,
+                                                fit: BoxFit.contain,
+                                              ),
+                                            )
+                                          else
+                                            Expanded(
+                                              child: FittedBox(
+                                                child: Text(
+                                                  signerLabel,
+                                                  style: const TextStyle(
+                                                    color: Color(0xFF1E3A5F),
+                                                    fontStyle: FontStyle.italic,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          Container(
+                                            height: 0.8,
+                                            color: const Color(0xFF1E3A5F),
+                                          ),
+                                          FittedBox(
+                                            child: Text(
+                                              '${roleCtrl.text.toUpperCase()} • ${statusCtrl.text.toUpperCase()}',
+                                              style: const TextStyle(
+                                                fontSize: 6.5,
+                                                fontWeight: FontWeight.bold,
+                                                color: Color(0xFF1E3A5F),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.verified_outlined, size: 17),
+                label: Text('Rubricar ${pages.length} pág.'),
+                onPressed: () => Navigator.pop(ctx, true),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (confirmed != true) return;
+    setState(() => _busy = true);
+    try {
+      final result = await PdfAnnotationService.stampSecretaryRubricaWithReport(
+        pages: pages,
+        signaturePngBytes: selectedSig?.decodeBytes(),
+        signerName: state.autoSecretaryName,
+        roleLabel: roleCtrl.text.trim(),
+        statusLabel: statusCtrl.text.trim(),
+        dateBr: dateCtrl.text.trim(),
+        placement: placementMode,
+      );
+      await _repo.replaceDocumentBytes(
+        docId: doc.id,
+        newBytes: result.pdfBytes,
+        newFileName: doc.fileName,
+        signed: true,
+      );
+      _snack(
+        'Extrato rubricado em todas as ${pages.length} página(s) (marcado como rubricado pelo Secretário e enfileirado p/ E2EE)!',
+        action: SnackBarAction(
+          label: 'Visualizar',
+          onPressed: () => showUniversalAttachmentViewer(
+            context,
+            filePath: doc.fileName,
+            title: doc.fileName,
+            fileType: 'pdf',
+            bytes: result.pdfBytes,
+          ),
+        ),
+      );
+    } catch (e, st) {
+      AppLogger.warning('Falha ao rubricar extrato bancário', e, st);
+      _snack('Erro ao rubricar extrato: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openAuditReadinessDialog(
+    CongregationAccountsState state,
+    ({String key, String label, List<String> months}) quarter,
+  ) async {
+    final checks = state.evaluateQuarterAuditReadiness(quarter);
+    final allOk = checks.every((c) => c.ok);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              allOk ? Icons.verified : Icons.fact_check_outlined,
+              color: allOk ? Colors.green : AppTheme.primaryBlue,
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Pronto para Auditoria — ${quarter.label}')),
+          ],
+        ),
+        content: SizedBox(
+          width: 520,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final item in checks)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      item.ok
+                          ? Icons.check_circle
+                          : Icons.warning_amber_rounded,
+                      color: item.ok ? Colors.green : Colors.amber,
+                      size: 20,
+                    ),
+                    title: Text(
+                      item.label,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      item.detail,
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Fechar'),
+          ),
+        ],
       ),
     );
   }
@@ -2680,6 +3224,32 @@ class _CongregationAccountsTabState
               tooltip: 'Ler valores do PDF',
               icon: const Icon(Icons.auto_fix_high_outlined, size: 18),
               onPressed: () => _extractPdfIntoMonth(doc),
+            ),
+          if (doc.slotKey == 'extratos_bancarios' && doc.isPdf)
+            IconButton(
+              tooltip: 'Rubricar todas as páginas (Secretário)',
+              icon: const Icon(
+                Icons.verified_outlined,
+                size: 18,
+                color: AppTheme.primaryBlue,
+              ),
+              onPressed: () => _rubricateBankStatementAllPages(doc),
+            ),
+          if (doc.slotKey == 'extratos_bancarios' && doc.isPdf && doc.signed)
+            IconButton(
+              tooltip: 'Restaurar extrato original (sem rubrica)',
+              icon: const Icon(Icons.restore_page_outlined, size: 18),
+              onPressed: () async {
+                final ok = await _repo.restoreOriginalDocumentBytes(doc.id);
+                if (ok) {
+                  _snack('Extrato restaurado para a versão original limpa!');
+                } else {
+                  _snack(
+                    'Cópia original não encontrada (este PDF já foi importado rubricado).',
+                    error: true,
+                  );
+                }
+              },
             ),
           if (doc.isPdf || doc.isImage)
             IconButton(
@@ -2994,13 +3564,20 @@ class _CongregationAccountsTabState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    const Expanded(
-                      child: Text(
-                        'Auditorias Trimestrais (S-25b / §§ 53–55)',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
+                    const Text(
+                      'Auditorias Trimestrais (S-25b / §§ 53–55)',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.fact_check_outlined, size: 16),
+                      label: const Text('Pronto p/ Auditoria'),
+                      onPressed: () =>
+                          _openAuditReadinessDialog(state, currentQuarter),
                     ),
                     FilledButton.tonalIcon(
                       icon: const Icon(Icons.add_task_outlined, size: 16),

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -26,6 +27,9 @@ class ExtractedAccountPdfData {
   final int? grandesDespesasPrevistasCents; // GP
   final int? transferenciaBetelTo62Cents; // Para Betel / TO-62
   final String? to62ConfirmationRef; // Ex.: #3341522
+  final String? to62DateBr; // Data do envio TO-62 (DD/MM/AAAA)
+  final int?
+  maxCashDonationCents; // Maior donativo individual em espécie (Ap. C § 5)
   final int?
   diferencaDonativosS26Cents; // Resumo -> Entradas -> Total (ideal 0,00)
   final int? saldoFinalCents;
@@ -49,6 +53,8 @@ class ExtractedAccountPdfData {
     this.grandesDespesasPrevistasCents,
     this.transferenciaBetelTo62Cents,
     this.to62ConfirmationRef,
+    this.to62DateBr,
+    this.maxCashDonationCents,
     this.diferencaDonativosS26Cents,
     this.saldoFinalCents,
   });
@@ -65,6 +71,8 @@ class ExtractedAccountPdfData {
       assembleiaEventosCents != null ||
       grandesDespesasPrevistasCents != null ||
       transferenciaBetelTo62Cents != null ||
+      to62DateBr != null ||
+      maxCashDonationCents != null ||
       diferencaDonativosS26Cents != null ||
       saldoFinalCents != null;
 
@@ -73,6 +81,12 @@ class ExtractedAccountPdfData {
     final isS26 = detectedForm == 'S-26';
     final isS30 = detectedForm == 'S-30';
     final isExtrato = detectedForm == 'Extrato';
+    final mergedMaxCash = maxCashDonationCents != null
+        ? math.max(base.maiorDonativoEspecieCents, maxCashDonationCents!)
+        : null;
+    final onTimeFromTo62 = to62DateBr != null
+        ? CongregationAccountsState.isTo62DateOnTime(base.monthKey, to62DateBr!)
+        : null;
     return base.copyWith(
       donativosObraMundialCents: donativosObraMundialCents,
       resolucaoMensalCents: resolucaoMensalCents,
@@ -86,6 +100,9 @@ class ExtractedAccountPdfData {
       grandesDespesasPrevistasCents: grandesDespesasPrevistasCents,
       transferenciaBetelTo62Cents: transferenciaBetelTo62Cents,
       to62ConfirmationRef: to62ConfirmationRef,
+      to62SubmittedDate: to62DateBr,
+      to62EnviadoNoPrazo: onTimeFromTo62 == true ? true : null,
+      maiorDonativoEspecieCents: mergedMaxCash,
       diferencaDonativosS26Cents: diferencaDonativosS26Cents,
       saldoExtratoBancarioCents: isExtrato ? saldoFinalCents : null,
       saldoS26Cents: isS26 ? saldoFinalCents : null,
@@ -436,6 +453,9 @@ class PdfTextExtractor {
     if (form == 'S-30') {
       return _parseS30(text, monthKey, allAmounts, hint);
     }
+    if (form == 'TO-62') {
+      return _parseTo62(text, monthKey, allAmounts, hint);
+    }
 
     final obraMundialSum = _sumAmountsNear(text, const [
       'obra mundial',
@@ -511,6 +531,7 @@ class PdfTextExtractor {
     int sumGP = 0;
     int sumF = 0;
     int to62 = 0;
+    int maxCash = 0;
     int txCount = 0;
     bool hasO = false,
         hasC = false,
@@ -585,15 +606,18 @@ class PdfTextExtractor {
             switch (sym) {
               case 'O':
                 sumO += firstVal;
+                if (firstVal > maxCash) maxCash = firstVal;
                 hasO = true;
               case 'C':
                 sumC += firstVal;
+                if (firstVal > maxCash) maxCash = firstVal;
                 hasC = true;
               case 'CE':
                 sumCE += firstVal;
                 hasCE = true;
               case 'D':
                 sumD += firstVal;
+                if (firstVal > maxCash) maxCash = firstVal;
                 hasD = true;
               case 'J':
                 sumJ += firstVal;
@@ -698,8 +722,60 @@ class PdfTextExtractor {
       grandesDespesasPrevistasCents: hasGP ? sumGP : null,
       transferenciaBetelTo62Cents: hasTo62 ? to62 : null,
       to62ConfirmationRef: to62Ref,
+      maxCashDonationCents: maxCash > 0 ? maxCash : null,
       diferencaDonativosS26Cents: diferencaDonativos,
       saldoFinalCents: saldoFinal,
+    );
+  }
+
+  /// Parser dedicado ao **Registro de Transferência de Fundos (TO-62)**.
+  /// Extrai data de envio (`DD/MM/AAAA`), confirmação `#` e valor transferido.
+  static ExtractedAccountPdfData _parseTo62(
+    String text,
+    String? monthKey,
+    List<int> allAmounts,
+    String? hint,
+  ) {
+    final dateRe = RegExp(r'\b(\d{2}/\d{2}/20\d{2})\b');
+    final confRe = RegExp(
+      r'(?:#|confirma[cç][aã]o\s*(?:n[º°o.]*)?\s*[:\-]?\s*)(\d{4,16})',
+      caseSensitive: false,
+    );
+    final dateMatch = dateRe.firstMatch(text);
+    final confMatch = confRe.firstMatch(text);
+    final amount =
+        _findAmountNear(text, const [
+          'valor transferido',
+          'total transferido',
+          'total da transfer',
+          'total',
+          'obra mundial',
+        ]) ??
+        (allAmounts.isNotEmpty
+            ? allAmounts.reduce((a, b) => a > b ? a : b)
+            : null);
+
+    String? detectedMonth = monthKey;
+    if (detectedMonth == null && dateMatch != null) {
+      final p = dateMatch.group(1)!.split('/');
+      final day = int.tryParse(p[0]) ?? 15;
+      final m = int.tryParse(p[1]) ?? 1;
+      final y = int.tryParse(p[2]) ?? DateTime.now().year;
+      // TO-62 enviado até o dia 15 geralmente refere-se ao mês anterior (§ 26)!
+      final refDate = day <= 15 ? DateTime(y, m - 1, 1) : DateTime(y, m, 1);
+      detectedMonth =
+          '${refDate.year}-${refDate.month.toString().padLeft(2, '0')}';
+    }
+
+    return ExtractedAccountPdfData(
+      rawText: text,
+      detectedForm: 'TO-62',
+      detectedMonthKey: detectedMonth,
+      extractionHint: hint,
+      allAmountsCents: allAmounts,
+      transferenciaBetelTo62Cents: amount,
+      to62ConfirmationRef: confMatch != null ? '#${confMatch.group(1)}' : null,
+      to62DateBr: dateMatch?.group(1),
     );
   }
 

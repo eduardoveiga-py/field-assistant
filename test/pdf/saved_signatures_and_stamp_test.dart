@@ -209,4 +209,36 @@ void main() {
       throwsRangeError,
     );
   });
+
+  test('stampSecretaryRubricaWithReport stamps sleek badge on every page using auto whitespace placement', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final pages = [
+      RasterizedPdfPage(
+        pageIndex: 0,
+        pngBytes: _tinyPng,
+        widthPx: 1240,
+        heightPx: 1754,
+      ),
+      RasterizedPdfPage(
+        pageIndex: 1,
+        pngBytes: _tinyPng,
+        widthPx: 1240,
+        heightPx: 1754,
+      ),
+    ];
+    final res = await PdfAnnotationService.stampSecretaryRubricaWithReport(
+      pages: pages,
+      signaturePngBytes: _tinyPng,
+      signerName: 'Eduardo Veiga',
+      roleLabel: 'Secretário',
+      statusLabel: 'Rubricado',
+      dateBr: '30/11/2026',
+      placement: RubricaPlacement.auto,
+    );
+    expect(res.placements.length, 2);
+    expect(
+      ascii.decode(res.pdfBytes.sublist(0, 5), allowInvalid: true),
+      '%PDF-',
+    );
+  });
 }

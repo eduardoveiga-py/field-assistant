@@ -1,9 +1,25 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
+import '../official_docs/official_doc_fonts.dart';
 import 'web_pdf_rasterizer.dart';
+
+/// Posição da rubrica moderna de Secretário em cada página do extrato bancário.
+enum RubricaPlacement {
+  auto('Automático (área mais limpa)'),
+  topRight('Canto superior direito'),
+  bottomRight('Canto inferior direito'),
+  bottomCenter('Rodapé central'),
+  topCenter('Topo central'),
+  bottomLeft('Canto inferior esquerdo');
+
+  final String label;
+  const RubricaPlacement(this.label);
+}
 
 enum PdfOverlayKind { signature, text }
 
@@ -361,6 +377,287 @@ class PdfAnnotationService {
     final clean = s.trim();
     if (clean.length <= maxLen) return clean;
     return '${clean.substring(0, maxLen - 1)}...';
+  }
+
+  /// Retorna a caixa normalizada `(x, y, width, height)` de 0..1 para cada canto candidato.
+  static ({double x, double y, double w, double h}) normalizedRectForPlacement(
+    RubricaPlacement placement,
+  ) => switch (placement) {
+    RubricaPlacement.topRight => (x: 0.725, y: 0.022, w: 0.245, h: 0.068),
+    RubricaPlacement.bottomRight => (x: 0.725, y: 0.905, w: 0.245, h: 0.068),
+    RubricaPlacement.bottomCenter => (x: 0.378, y: 0.905, w: 0.245, h: 0.068),
+    RubricaPlacement.topCenter => (x: 0.378, y: 0.018, w: 0.245, h: 0.068),
+    RubricaPlacement.bottomLeft => (x: 0.030, y: 0.905, w: 0.245, h: 0.068),
+    RubricaPlacement.auto => (x: 0.725, y: 0.022, w: 0.245, h: 0.068),
+  };
+
+  /// Analisa os pixels da página rasterizada (via `dart:ui`, sem dependência externa)
+  /// e escolhe o canto de margem com **maior área limpa** (menor densidade de texto/linhas escuras)
+  /// para posicionar a rubrica sem cobrir lançamentos.
+  static Future<RubricaPlacement> chooseBestPlacementForPage(
+    RasterizedPdfPage page,
+  ) async {
+    const candidates = [
+      RubricaPlacement.topRight,
+      RubricaPlacement.bottomRight,
+      RubricaPlacement.bottomCenter,
+      RubricaPlacement.topCenter,
+      RubricaPlacement.bottomLeft,
+    ];
+    try {
+      final codec = await ui.instantiateImageCodec(page.pngBytes);
+      final frame = await codec.getNextFrame();
+      final image = frame.image;
+      try {
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (data == null || image.width <= 0 || image.height <= 0) {
+          return RubricaPlacement.topRight;
+        }
+        final w = image.width;
+        final h = image.height;
+        final bytes = data.buffer.asUint8List();
+        RubricaPlacement best = RubricaPlacement.topRight;
+        double bestPenalty = double.infinity;
+
+        for (int idx = 0; idx < candidates.length; idx++) {
+          final cand = candidates[idx];
+          final r = normalizedRectForPlacement(cand);
+          final x0 = (r.x * w).floor().clamp(0, w - 1);
+          final y0 = (r.y * h).floor().clamp(0, h - 1);
+          final x1 = ((r.x + r.w) * w).ceil().clamp(x0 + 1, w);
+          final y1 = ((r.y + r.h) * h).ceil().clamp(y0 + 1, h);
+
+          int samples = 0;
+          int dark = 0;
+          final stepX = ((x1 - x0) / 48).ceil().clamp(1, 8);
+          final stepY = ((y1 - y0) / 24).ceil().clamp(1, 8);
+          for (int y = y0; y < y1; y += stepY) {
+            final rowOffset = y * w * 4;
+            for (int x = x0; x < x1; x += stepX) {
+              final o = rowOffset + x * 4;
+              if (o + 3 >= bytes.length) continue;
+              final alpha = bytes[o + 3];
+              final lum = alpha < 30
+                  ? 255.0
+                  : (0.299 * bytes[o] +
+                        0.587 * bytes[o + 1] +
+                        0.114 * bytes[o + 2]);
+              samples++;
+              if (lum < 225) dark++;
+            }
+          }
+          final density = samples > 0 ? dark / samples : 1.0;
+          // Pequena preferência natural por topo direito e rodapé direito em empate técnico.
+          final penalty = density + (idx * 0.008);
+          if (penalty < bestPenalty) {
+            bestPenalty = penalty;
+            best = cand;
+          }
+        }
+        return best;
+      } finally {
+        image.dispose();
+        codec.dispose();
+      }
+    } catch (_) {
+      return RubricaPlacement.topRight;
+    }
+  }
+
+  /// Estampa um selo moderno de **Rubrica do Secretário** em **todas as páginas** do extrato bancário,
+  /// usando a assinatura PNG salva (ou nome em cursiva) + barra fina + **`SECRETÁRIO`** + **`RUBRICADO • DATA`**.
+  /// Retorna os bytes do PDF e a posição efetivamente aplicada em cada página.
+  static Future<({Uint8List pdfBytes, List<RubricaPlacement> placements})>
+  stampSecretaryRubricaWithReport({
+    required List<RasterizedPdfPage> pages,
+    Uint8List? signaturePngBytes,
+    String signerName = '',
+    String roleLabel = 'Secretário',
+    String statusLabel = 'Rubricado',
+    String dateBr = '',
+    RubricaPlacement placement = RubricaPlacement.auto,
+    int primaryColorArgb = 0xFF1E3A5F,
+    int accentColorArgb = 0xFF2563EB,
+  }) async {
+    if (pages.isEmpty) {
+      throw ArgumentError('Nenhuma página disponível para rubricar.');
+    }
+    final noto = await OfficialDocFonts.loadPdfBundle('noto_sans');
+    final cursive = await OfficialDocFonts.loadPdfBundle('sacramento');
+
+    final primary = PdfColor.fromInt(primaryColorArgb);
+    final accent = PdfColor.fromInt(accentColorArgb);
+    final hasPng = signaturePngBytes != null && signaturePngBytes.isNotEmpty;
+    final sigImg = hasPng ? pw.MemoryImage(signaturePngBytes) : null;
+    final displayRole = roleLabel.trim().isEmpty
+        ? 'SECRETÁRIO'
+        : roleLabel.trim().toUpperCase();
+    final metaLine = [
+      statusLabel.trim().isEmpty
+          ? 'RUBRICADO'
+          : statusLabel.trim().toUpperCase(),
+      if (dateBr.trim().isNotEmpty) dateBr.trim(),
+    ].join(' • ');
+
+    final doc = pw.Document(
+      theme: pw.ThemeData.withFont(
+        base: noto.base,
+        bold: noto.bold,
+        italic: noto.italic,
+        boldItalic: noto.boldItalic,
+      ),
+    );
+    final appliedPlacements = <RubricaPlacement>[];
+
+    for (final page in pages) {
+      const a4Short = 595.28;
+      final ratio = page.aspectRatio.clamp(0.35, 3.0).toDouble();
+      final double pageWidthPt;
+      final double pageHeightPt;
+      if (ratio >= 1.0) {
+        pageHeightPt = a4Short;
+        pageWidthPt = a4Short * ratio;
+      } else {
+        pageWidthPt = a4Short;
+        pageHeightPt = a4Short / ratio;
+      }
+
+      final chosen = placement == RubricaPlacement.auto
+          ? await chooseBestPlacementForPage(page)
+          : placement;
+      appliedPlacements.add(chosen);
+      final rect = normalizedRectForPlacement(chosen);
+
+      final boxW = (rect.w * pageWidthPt).clamp(112.0, 165.0).toDouble();
+      final boxH = (rect.h * pageHeightPt).clamp(44.0, 58.0).toDouble();
+      final left = (rect.x * pageWidthPt)
+          .clamp(6.0, pageWidthPt - boxW - 6.0)
+          .toDouble();
+      final top = (rect.y * pageHeightPt)
+          .clamp(6.0, pageHeightPt - boxH - 6.0)
+          .toDouble();
+
+      final bgImage = pw.MemoryImage(page.pngBytes);
+
+      doc.addPage(
+        pw.Page(
+          pageFormat: PdfPageFormat(pageWidthPt, pageHeightPt, marginAll: 0),
+          build: (_) => pw.Stack(
+            children: [
+              pw.Positioned.fill(child: pw.Image(bgImage, fit: pw.BoxFit.fill)),
+              pw.Positioned(
+                left: left,
+                top: top,
+                child: pw.Container(
+                  width: boxW,
+                  height: boxH,
+                  decoration: pw.BoxDecoration(
+                    color: const PdfColor(1, 1, 1, 0.92),
+                    borderRadius: pw.BorderRadius.circular(5),
+                    border: pw.Border.all(
+                      color: PdfColor.fromInt(0xFFCBD5E1),
+                      width: 0.7,
+                    ),
+                  ),
+                  child: pw.Row(
+                    crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                    children: [
+                      pw.Container(
+                        width: 2.8,
+                        decoration: pw.BoxDecoration(
+                          color: accent,
+                          borderRadius: const pw.BorderRadius.only(
+                            topLeft: pw.Radius.circular(4),
+                            bottomLeft: pw.Radius.circular(4),
+                          ),
+                        ),
+                      ),
+                      pw.Expanded(
+                        child: pw.Padding(
+                          padding: const pw.EdgeInsets.fromLTRB(6, 3, 6, 3),
+                          child: pw.Column(
+                            mainAxisAlignment: pw.MainAxisAlignment.center,
+                            crossAxisAlignment: pw.CrossAxisAlignment.center,
+                            children: [
+                              pw.Expanded(
+                                child: pw.Center(
+                                  child: sigImg != null
+                                      ? pw.Image(sigImg, fit: pw.BoxFit.contain)
+                                      : pw.FittedBox(
+                                          fit: pw.BoxFit.scaleDown,
+                                          child: pw.Text(
+                                            signerName.trim().isEmpty
+                                                ? 'Secretário'
+                                                : signerName.trim(),
+                                            style: pw.TextStyle(
+                                              font: cursive.base,
+                                              fontSize: 16,
+                                              color: primary,
+                                            ),
+                                          ),
+                                        ),
+                                ),
+                              ),
+                              pw.Container(height: 0.85, color: primary),
+                              pw.SizedBox(height: 1.8),
+                              pw.Text(
+                                displayRole,
+                                maxLines: 1,
+                                style: pw.TextStyle(
+                                  font: noto.bold,
+                                  fontSize: 6.4,
+                                  letterSpacing: 0.9,
+                                  color: primary,
+                                ),
+                              ),
+                              pw.Text(
+                                metaLine,
+                                maxLines: 1,
+                                style: pw.TextStyle(
+                                  font: noto.base,
+                                  fontSize: 5.5,
+                                  letterSpacing: 0.35,
+                                  color: accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final saved = await doc.save();
+    return (pdfBytes: saved, placements: appliedPlacements);
+  }
+
+  /// Atalho para gerar PDF de rubrica em todas as páginas retornando apenas os bytes.
+  static Future<Uint8List> stampSecretaryRubricaOnAllPages({
+    required List<RasterizedPdfPage> pages,
+    Uint8List? signaturePngBytes,
+    String signerName = '',
+    String roleLabel = 'Secretário',
+    String statusLabel = 'Rubricado',
+    String dateBr = '',
+    RubricaPlacement placement = RubricaPlacement.auto,
+  }) async {
+    final res = await stampSecretaryRubricaWithReport(
+      pages: pages,
+      signaturePngBytes: signaturePngBytes,
+      signerName: signerName,
+      roleLabel: roleLabel,
+      statusLabel: statusLabel,
+      dateBr: dateBr,
+      placement: placement,
+    );
+    return res.pdfBytes;
   }
 
   /// Constrói um PDF de página única a partir de uma imagem (ex.: recibo fotografado)
