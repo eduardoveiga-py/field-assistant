@@ -18,6 +18,7 @@ import '../../../hourglass/hourglass_models.dart';
 import '../../../hourglass/pdf_text_extractor.dart';
 import '../../../hourglass/reliable_file_picker.dart';
 import '../../../notifications/local_reminder_service.dart';
+import '../../../official_docs/official_doc_models.dart';
 import '../../../pdf/pdf_annotation_service.dart';
 import '../../../pdf/saved_signatures_store.dart';
 import '../../../pdf/web_pdf_rasterizer.dart';
@@ -1594,6 +1595,7 @@ class _CongregationAccountsTabState
         donorAmountCents: result.donorAmountCents,
         auditorName: result.auditorName,
         customNotes: result.customNotes,
+        customDateBr: result.customDateBr,
       );
 
       final isPerm = tpl.targetScope == AccountFolderScope.permanent;
@@ -1607,11 +1609,52 @@ class _CongregationAccountsTabState
       );
 
       if (result.openSignatureEditorAfter && mounted) {
+        final allTemplates = CongregationOfficialTemplates.resolveAllTemplates(
+          updatedState,
+        );
+        // Respeita o modo individual de cada signatário configurado no estúdio:
+        // - Cursiva do app (demais irmãos)
+        // - Assinatura oficial salva (PNG) quando necessário
+        // - Em branco ('BLANK') apenas para quem você quiser assinar/redimensionar/excluir no editor!
+        if (!mounted) return;
         final edited = await showPdfSignatureDialog(
           context,
           db: ref.read(databaseProvider),
           sourceBytes: pdfBytes,
           fileName: '${tpl.targetSlotKey}.pdf',
+          templateOptions: [
+            for (final t in allTemplates) (id: t.id, label: t.title),
+          ],
+          initialTemplateId: tpl.id,
+          layoutOptions: [
+            for (final l in OfficialDocLayoutStyle.values)
+              (id: l.id, label: l.name),
+          ],
+          initialLayoutId: result.letterhead.layoutStyleId,
+          initialDateBr: result.customDateBr,
+          initialIncludeSignatureVisuals: true,
+          onRegeneratePdf:
+              ({templateId, layoutId, dateBr, includeSignatureVisuals}) async {
+                final chosenTpl =
+                    allTemplates.where((t) => t.id == templateId).firstOrNull ??
+                    tpl;
+                final chosenLh = result.letterhead.copyWith(
+                  layoutStyleId: layoutId ?? result.letterhead.layoutStyleId,
+                );
+                return CongregationOfficialTemplates.generateFromSpec(
+                  template: chosenTpl,
+                  letterhead: chosenLh,
+                  accountsState: updatedState,
+                  congregation: widget.workspace.congregation,
+                  targetMonthKey: targetMonthKey,
+                  donorName: result.donorName,
+                  donorAmountCents: result.donorAmountCents,
+                  auditorName: result.auditorName,
+                  customNotes: result.customNotes,
+                  customDateBr: dateBr ?? result.customDateBr,
+                  includeSignatureVisuals: includeSignatureVisuals ?? true,
+                );
+              },
         );
         if (edited == null) return;
         finalBytes = edited;

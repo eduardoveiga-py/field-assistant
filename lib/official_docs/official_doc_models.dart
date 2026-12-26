@@ -427,6 +427,8 @@ class SignerSlot {
   final String role;
   final String? signatureFontIdOverride;
   final String? signaturePngBase64Override;
+  final double signatureScale;
+  final double signatureOffsetY;
 
   const SignerSlot({
     this.elderId,
@@ -434,7 +436,29 @@ class SignerSlot {
     required this.role,
     this.signatureFontIdOverride,
     this.signaturePngBase64Override,
+    this.signatureScale = 1.0,
+    this.signatureOffsetY = 0.0,
   });
+
+  SignerSlot copyWith({
+    String? elderId,
+    String? name,
+    String? role,
+    String? signatureFontIdOverride,
+    String? signaturePngBase64Override,
+    double? signatureScale,
+    double? signatureOffsetY,
+  }) => SignerSlot(
+    elderId: elderId ?? this.elderId,
+    name: name ?? this.name,
+    role: role ?? this.role,
+    signatureFontIdOverride:
+        signatureFontIdOverride ?? this.signatureFontIdOverride,
+    signaturePngBase64Override:
+        signaturePngBase64Override ?? this.signaturePngBase64Override,
+    signatureScale: signatureScale ?? this.signatureScale,
+    signatureOffsetY: signatureOffsetY ?? this.signatureOffsetY,
+  );
 
   Map<String, dynamic> toJson() => {
     if (elderId != null) 'elderId': elderId,
@@ -444,6 +468,8 @@ class SignerSlot {
       'signatureFontIdOverride': signatureFontIdOverride,
     if (signaturePngBase64Override != null)
       'signaturePngBase64Override': signaturePngBase64Override,
+    if (signatureScale != 1.0) 'signatureScale': signatureScale,
+    if (signatureOffsetY != 0.0) 'signatureOffsetY': signatureOffsetY,
   };
 
   factory SignerSlot.fromJson(Map<String, dynamic> json) {
@@ -454,6 +480,10 @@ class SignerSlot {
       signatureFontIdOverride: json['signatureFontIdOverride']?.toString(),
       signaturePngBase64Override: json['signaturePngBase64Override']
           ?.toString(),
+      signatureScale: ((json['signatureScale'] as num?)?.toDouble() ?? 1.0)
+          .clamp(0.4, 3.5),
+      signatureOffsetY: ((json['signatureOffsetY'] as num?)?.toDouble() ?? 0.0)
+          .clamp(-24.0, 24.0),
     );
   }
 }

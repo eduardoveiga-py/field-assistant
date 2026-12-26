@@ -26,12 +26,27 @@ Future<void> showSavedSignaturesManagerDialog(
 
 /// Abre o editor visual para assinar / rubricar / anotar qualquer PDF (ou imagem).
 /// Retorna os bytes do PDF assinado se o usuário confirmar "Salvar PDF assinado".
+/// Quando [onRegeneratePdf] é informado, habilita troca ao vivo de **modelo**, **estilo/timbre**
+/// e **data da carta** direto dentro da tela!
 Future<Uint8List?> showPdfSignatureDialog(
   BuildContext context, {
   required AppDatabase db,
   required Uint8List sourceBytes,
   required String fileName,
   bool isImage = false,
+  List<({String id, String label})>? templateOptions,
+  String? initialTemplateId,
+  List<({String id, String label})>? layoutOptions,
+  String? initialLayoutId,
+  String? initialDateBr,
+  bool initialIncludeSignatureVisuals = false,
+  Future<Uint8List> Function({
+    String? templateId,
+    String? layoutId,
+    String? dateBr,
+    bool? includeSignatureVisuals,
+  })?
+  onRegeneratePdf,
 }) {
   return showDialog<Uint8List>(
     context: context,
@@ -41,6 +56,13 @@ Future<Uint8List?> showPdfSignatureDialog(
       sourceBytes: sourceBytes,
       fileName: fileName,
       isImage: isImage,
+      templateOptions: templateOptions,
+      initialTemplateId: initialTemplateId,
+      layoutOptions: layoutOptions,
+      initialLayoutId: initialLayoutId,
+      initialDateBr: initialDateBr,
+      initialIncludeSignatureVisuals: initialIncludeSignatureVisuals,
+      onRegeneratePdf: onRegeneratePdf,
     ),
   );
 }
@@ -129,21 +151,60 @@ class _ImportSignatureDialogState extends State<_ImportSignatureDialog> {
     }
     final rgba = Uint8List.fromList(byteData.buffer.asUint8List());
     final t = threshold.round().clamp(140, 252);
-    if (stripWhite) {
-      for (int i = 0; i < rgba.length; i += 4) {
-        final r = rgba[i];
-        final g = rgba[i + 1];
-        final b = rgba[i + 2];
-        if (r >= t && g >= t && b >= t) {
-          rgba[i + 3] = 0; // Fundo transparente
+    final w = src.width;
+    final h = src.height;
+    int minX = w, minY = h, maxX = -1, maxY = -1;
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        final i = (y * w + x) * 4;
+        if (stripWhite) {
+          final r = rgba[i];
+          final g = rgba[i + 1];
+          final b = rgba[i + 2];
+          if (r >= t && g >= t && b >= t) {
+            rgba[i + 3] = 0; // Fundo transparente
+          }
+        }
+        if (rgba[i + 3] > 24) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
         }
       }
     }
+
+    // Recorta automaticamente margens transparentes extras para que a assinatura
+    // importada apareça sempre grande, nítida e proporcional!
+    Uint8List outPixels = rgba;
+    int outW = w;
+    int outH = h;
+    if (maxX >= minX && maxY >= minY) {
+      const pad = 6;
+      final cx0 = (minX - pad).clamp(0, w - 1);
+      final cy0 = (minY - pad).clamp(0, h - 1);
+      final cx1 = (maxX + pad).clamp(cx0, w - 1);
+      final cy1 = (maxY + pad).clamp(cy0, h - 1);
+      outW = cx1 - cx0 + 1;
+      outH = cy1 - cy0 + 1;
+      if (outW > 8 && outH > 8 && (outW < w - 12 || outH < h - 12)) {
+        outPixels = Uint8List(outW * outH * 4);
+        for (int dy = 0; dy < outH; dy++) {
+          final srcOff = ((cy0 + dy) * w + cx0) * 4;
+          final dstOff = dy * outW * 4;
+          outPixels.setRange(dstOff, dstOff + outW * 4, rgba, srcOff);
+        }
+      } else {
+        outW = w;
+        outH = h;
+      }
+    }
+
     final completer = Completer<ui.Image>();
     ui.decodeImageFromPixels(
-      rgba,
-      src.width,
-      src.height,
+      outPixels,
+      outW,
+      outH,
       ui.PixelFormat.rgba8888,
       completer.complete,
     );
@@ -819,12 +880,32 @@ class _PdfSignatureEditorDialog extends StatefulWidget {
   final Uint8List sourceBytes;
   final String fileName;
   final bool isImage;
+  final List<({String id, String label})>? templateOptions;
+  final String? initialTemplateId;
+  final List<({String id, String label})>? layoutOptions;
+  final String? initialLayoutId;
+  final String? initialDateBr;
+  final bool initialIncludeSignatureVisuals;
+  final Future<Uint8List> Function({
+    String? templateId,
+    String? layoutId,
+    String? dateBr,
+    bool? includeSignatureVisuals,
+  })?
+  onRegeneratePdf;
 
   const _PdfSignatureEditorDialog({
     required this.db,
     required this.sourceBytes,
     required this.fileName,
     required this.isImage,
+    this.templateOptions,
+    this.initialTemplateId,
+    this.layoutOptions,
+    this.initialLayoutId,
+    this.initialDateBr,
+    this.initialIncludeSignatureVisuals = false,
+    this.onRegeneratePdf,
   });
 
   @override
@@ -834,11 +915,19 @@ class _PdfSignatureEditorDialog extends StatefulWidget {
 
 class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
   final Uuid _uuid = const Uuid();
+  final TransformationController _zoomCtrl = TransformationController();
+  late final TextEditingController _letterDateCtrl;
+  late Uint8List _activeSourceBytes;
+  String? _selectedTemplateId;
+  String? _selectedLayoutId;
+  late bool _includeSignatureVisuals;
   List<RasterizedPdfPage> _pages = const [];
   List<SavedSignature> _savedSignatures = const [];
   final List<PdfOverlayAnnotation> _annotations = [];
   int _currentPage = 0;
   String? _selectedId;
+  bool _isDraggingOverlay = false;
+  double _currentZoom = 1.0;
   bool _loading = true;
   bool _saving = false;
   String? _error;
@@ -846,7 +935,72 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
   @override
   void initState() {
     super.initState();
+    _activeSourceBytes = widget.sourceBytes;
+    _selectedTemplateId = widget.initialTemplateId;
+    _selectedLayoutId = widget.initialLayoutId;
+    _includeSignatureVisuals = widget.initialIncludeSignatureVisuals;
+    _letterDateCtrl = TextEditingController(
+      text: (widget.initialDateBr != null && widget.initialDateBr!.isNotEmpty)
+          ? widget.initialDateBr!
+          : _todayBr(),
+    );
+    _zoomCtrl.addListener(_onZoomChanged);
     _init();
+  }
+
+  @override
+  void dispose() {
+    _zoomCtrl.removeListener(_onZoomChanged);
+    _zoomCtrl.dispose();
+    _letterDateCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onZoomChanged() {
+    final s = _zoomCtrl.value.getMaxScaleOnAxis();
+    if ((s - _currentZoom).abs() > 0.01 && mounted) {
+      setState(() => _currentZoom = s);
+    }
+  }
+
+  void _setZoom(double scale) {
+    final clamped = scale.clamp(0.5, 4.0).toDouble();
+    _zoomCtrl.value = Matrix4.identity()..scaleByDouble(clamped, clamped, 1, 1);
+    setState(() => _currentZoom = clamped);
+  }
+
+  Future<void> _regenerateFromOptions() async {
+    if (widget.onRegeneratePdf == null) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final regenerated = await widget.onRegeneratePdf!(
+        templateId: _selectedTemplateId,
+        layoutId: _selectedLayoutId,
+        dateBr: _letterDateCtrl.text.trim(),
+        includeSignatureVisuals: _includeSignatureVisuals,
+      );
+      _activeSourceBytes = regenerated;
+      final pages = await PdfAnnotationService.rasterizePdf(
+        regenerated,
+        dpi: 150,
+      );
+      if (!mounted) return;
+      setState(() {
+        _pages = pages;
+        if (_currentPage >= pages.length) _currentPage = 0;
+        _loading = false;
+      });
+    } catch (e, st) {
+      AppLogger.warning('Falha ao regenerar PDF no assinador', e, st);
+      if (!mounted) return;
+      setState(() {
+        _error = 'Erro ao atualizar visualização: $e';
+        _loading = false;
+      });
+    }
   }
 
   Future<void> _init() async {
@@ -875,7 +1029,7 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
       } else {
         pages =
             await PdfAnnotationService.rasterizePdf(
-              widget.sourceBytes,
+              _activeSourceBytes,
               dpi: 150,
             ).timeout(
               const Duration(seconds: 20),
@@ -908,22 +1062,48 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
     return null;
   }
 
-  void _addSignatureOverlay(SavedSignature sig) {
+  Future<void> _addSignatureOverlay(SavedSignature sig) async {
     final bytes = sig.decodeBytes();
     if (bytes == null || bytes.isEmpty) return;
+    double ar = 460 / 180;
+    try {
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      if (frame.image.height > 0) {
+        ar = (frame.image.width / frame.image.height)
+            .clamp(0.5, 8.0)
+            .toDouble();
+      }
+      frame.image.dispose();
+      codec.dispose();
+    } catch (_) {}
+    if (!mounted) return;
     final ann = PdfOverlayAnnotation(
       id: _uuid.v4(),
       pageIndex: _currentPage,
       kind: PdfOverlayKind.signature,
       posX: 0.56,
       posY: 0.78,
-      widthScale: sig.isInitials ? 0.14 : 0.28,
-      aspectRatio: 460 / 180,
+      widthScale: sig.isInitials ? 0.14 : 0.24,
+      aspectRatio: ar,
       imageBytes: bytes,
     );
     setState(() {
       _annotations.add(ann);
       _selectedId = ann.id;
+    });
+  }
+
+  void _nudgeSelected(double dx, double dy) {
+    final sel = _selected;
+    if (sel == null) return;
+    setState(() {
+      final idx = _annotations.indexWhere((e) => e.id == sel.id);
+      if (idx == -1) return;
+      _annotations[idx] = sel.copyWith(
+        posX: (sel.posX + dx).clamp(0.0, 0.96).toDouble(),
+        posY: (sel.posY + dy).clamp(0.0, 0.96).toDouble(),
+      );
     });
   }
 
@@ -1083,6 +1263,38 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
                       ],
                     ),
                   ),
+                  IconButton(
+                    tooltip: 'Diminuir zoom',
+                    icon: const Icon(Icons.zoom_out_rounded, size: 20),
+                    onPressed: _currentZoom > 0.55
+                        ? () => _setZoom(_currentZoom - 0.25)
+                        : null,
+                  ),
+                  InkWell(
+                    onTap: () => _setZoom(1.0),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        '${(_currentZoom * 100).round()}%',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Aumentar zoom',
+                    icon: const Icon(Icons.zoom_in_rounded, size: 20),
+                    onPressed: _currentZoom < 3.9
+                        ? () => _setZoom(_currentZoom + 0.25)
+                        : null,
+                  ),
+                  const SizedBox(width: 4),
                   if (_pages.length > 1) ...[
                     IconButton(
                       icon: const Icon(Icons.chevron_left),
@@ -1197,14 +1409,160 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
             ),
             const Divider(height: 1),
 
-            // Área central: visualização interativa da página
+            // Barra de modelo, estilo/timbre e data da carta (quando aberto a partir de modelos!)
+            if (widget.onRegeneratePdf != null) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                color: isDark
+                    ? const Color(0xFF172033)
+                    : const Color(0xFFF8FAFC),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (widget.templateOptions != null &&
+                        widget.templateOptions!.isNotEmpty)
+                      SizedBox(
+                        width: 240,
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _selectedTemplateId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Modelo',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 6,
+                            ),
+                          ),
+                          items: [
+                            for (final o in widget.templateOptions!)
+                              DropdownMenuItem(
+                                value: o.id,
+                                child: Text(
+                                  o.label,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                          ],
+                          onChanged: (v) {
+                            if (v == null) return;
+                            setState(() => _selectedTemplateId = v);
+                            _regenerateFromOptions();
+                          },
+                        ),
+                      ),
+                    if (widget.layoutOptions != null &&
+                        widget.layoutOptions!.isNotEmpty)
+                      SizedBox(
+                        width: 230,
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _selectedLayoutId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Estilo do timbre',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 6,
+                            ),
+                          ),
+                          items: [
+                            for (final o in widget.layoutOptions!)
+                              DropdownMenuItem(
+                                value: o.id,
+                                child: Text(
+                                  o.label,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                          ],
+                          onChanged: (v) {
+                            if (v == null) return;
+                            setState(() => _selectedLayoutId = v);
+                            _regenerateFromOptions();
+                          },
+                        ),
+                      ),
+                    SizedBox(
+                      width: 145,
+                      child: TextField(
+                        controller: _letterDateCtrl,
+                        style: const TextStyle(fontSize: 12),
+                        decoration: const InputDecoration(
+                          labelText: 'Data da carta',
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 8,
+                          ),
+                        ),
+                        onSubmitted: (_) => _regenerateFromOptions(),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Escolher data no calendário',
+                      icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                      onPressed: () async {
+                        final parts = _letterDateCtrl.text.trim().split('/');
+                        DateTime init = DateTime.now();
+                        if (parts.length == 3) {
+                          final d = int.tryParse(parts[0]);
+                          final m = int.tryParse(parts[1]);
+                          final y = int.tryParse(parts[2]);
+                          if (d != null && m != null && y != null) {
+                            init = DateTime(y, m, d);
+                          }
+                        }
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: init,
+                          firstDate: DateTime(2015),
+                          lastDate: DateTime(2035),
+                        );
+                        if (picked != null && mounted) {
+                          _letterDateCtrl.text =
+                              '${picked.day.toString().padLeft(2, '0')}/${picked.month.toString().padLeft(2, '0')}/${picked.year}';
+                          await _regenerateFromOptions();
+                        }
+                      },
+                    ),
+                    FilterChip(
+                      label: const Text(
+                        'Manter assinaturas do estúdio',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      tooltip: 'Marcado: respeita cada irmão (cursiva, oficial PNG ou em branco). Desmarcado: deixa todas as linhas em branco.',
+                      selected: _includeSignatureVisuals,
+                      onSelected: (v) {
+                        setState(() => _includeSignatureVisuals = v);
+                        _regenerateFromOptions();
+                      },
+                    ),
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('Aplicar'),
+                      onPressed: _loading ? null : _regenerateFromOptions,
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+            ],
+
+            // Área central: visualização interativa da página com zoom
             Expanded(
               child: Container(
                 color: isDark
                     ? const Color(0xFF020617)
                     : const Color(0xFFE2E8F0),
                 alignment: Alignment.center,
-                padding: const EdgeInsets.all(14),
                 child: _loading
                     ? const CircularProgressIndicator()
                     : _error != null
@@ -1242,7 +1600,7 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
                                   label: const Text('Baixar PDF original'),
                                   onPressed: () => BinaryFileSaver.saveBytes(
                                     fileName: widget.fileName,
-                                    bytes: widget.sourceBytes,
+                                    bytes: _activeSourceBytes,
                                     mimeType: 'application/pdf',
                                   ),
                                 ),
@@ -1253,40 +1611,57 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
                       )
                     : currentPageObj == null
                     ? const Text('Nenhuma página encontrada.')
-                    : AspectRatio(
-                        aspectRatio: currentPageObj.aspectRatio,
-                        child: LayoutBuilder(
-                          builder: (ctx, constraints) {
-                            final pageW = constraints.maxWidth;
-                            final pageH = constraints.maxHeight;
-                            return Container(
-                              decoration: const BoxDecoration(
-                                color: Colors.white,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black26,
-                                    blurRadius: 12,
-                                  ),
-                                ],
-                              ),
-                              child: Stack(
-                                children: [
-                                  Positioned.fill(
-                                    child: GestureDetector(
-                                      onTap: () =>
-                                          setState(() => _selectedId = null),
-                                      child: Image.memory(
-                                        currentPageObj.pngBytes,
-                                        fit: BoxFit.fill,
-                                      ),
+                    : InteractiveViewer(
+                        transformationController: _zoomCtrl,
+                        minScale: 0.5,
+                        maxScale: 4.0,
+                        panEnabled: !_isDraggingOverlay,
+                        boundaryMargin: const EdgeInsets.all(200),
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: AspectRatio(
+                              aspectRatio: currentPageObj.aspectRatio,
+                              child: LayoutBuilder(
+                                builder: (ctx, constraints) {
+                                  final pageW = constraints.maxWidth;
+                                  final pageH = constraints.maxHeight;
+                                  return Container(
+                                    decoration: const BoxDecoration(
+                                      color: Colors.white,
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black26,
+                                          blurRadius: 12,
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                  for (final ann in pageAnns)
-                                    _buildDraggableOverlay(ann, pageW, pageH),
-                                ],
+                                    child: Stack(
+                                      children: [
+                                        Positioned.fill(
+                                          child: GestureDetector(
+                                            onTap: () => setState(
+                                              () => _selectedId = null,
+                                            ),
+                                            child: Image.memory(
+                                              currentPageObj.pngBytes,
+                                              fit: BoxFit.fill,
+                                            ),
+                                          ),
+                                        ),
+                                        for (final ann in pageAnns)
+                                          _buildDraggableOverlay(
+                                            ann,
+                                            pageW,
+                                            pageH,
+                                          ),
+                                      ],
+                                    ),
+                                  );
+                                },
                               ),
-                            );
-                          },
+                            ),
+                          ),
                         ),
                       ),
               ),
@@ -1317,14 +1692,14 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
                       width: 180,
                       child: Slider(
                         value: selected.kind == PdfOverlayKind.signature
-                            ? selected.widthScale
-                            : selected.fontSizePt,
+                            ? selected.widthScale.clamp(0.04, 0.85)
+                            : selected.fontSizePt.clamp(7.0, 36.0),
                         min: selected.kind == PdfOverlayKind.signature
-                            ? 0.08
+                            ? 0.04
                             : 7.0,
                         max: selected.kind == PdfOverlayKind.signature
-                            ? 0.65
-                            : 32.0,
+                            ? 0.85
+                            : 36.0,
                         onChanged: (v) {
                           setState(() {
                             final idx = _annotations.indexWhere(
@@ -1339,6 +1714,35 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
                           });
                         },
                       ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Mover esquerda',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.arrow_left, size: 20),
+                          onPressed: () => _nudgeSelected(-0.008, 0),
+                        ),
+                        IconButton(
+                          tooltip: 'Mover cima',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.arrow_drop_up, size: 20),
+                          onPressed: () => _nudgeSelected(0, -0.008),
+                        ),
+                        IconButton(
+                          tooltip: 'Mover baixo',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.arrow_drop_down, size: 20),
+                          onPressed: () => _nudgeSelected(0, 0.008),
+                        ),
+                        IconButton(
+                          tooltip: 'Mover direita',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.arrow_right, size: 20),
+                          onPressed: () => _nudgeSelected(0.008, 0),
+                        ),
+                      ],
                     ),
                     if (_pages.length > 1)
                       TextButton.icon(
@@ -1447,6 +1851,12 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
       top: top,
       child: GestureDetector(
         onTap: () => setState(() => _selectedId = ann.id),
+        onPanStart: (_) => setState(() {
+          _isDraggingOverlay = true;
+          _selectedId = ann.id;
+        }),
+        onPanEnd: (_) => setState(() => _isDraggingOverlay = false),
+        onPanCancel: () => setState(() => _isDraggingOverlay = false),
         onPanUpdate: (details) {
           setState(() {
             _selectedId = ann.id;

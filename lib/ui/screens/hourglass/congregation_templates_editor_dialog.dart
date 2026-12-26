@@ -22,6 +22,7 @@ class CongregationTemplateStudioResult {
   final int donorAmountCents;
   final String auditorName;
   final String customNotes;
+  final String customDateBr;
 
   const CongregationTemplateStudioResult({
     required this.letterhead,
@@ -33,6 +34,7 @@ class CongregationTemplateStudioResult {
     this.donorAmountCents = 0,
     this.auditorName = '',
     this.customNotes = '',
+    this.customDateBr = '',
   });
 }
 
@@ -109,6 +111,7 @@ class _CongregationTemplatesStudioDialogState
   final TextEditingController _donorValCtrl = TextEditingController();
   final TextEditingController _auditorCtrl = TextEditingController();
   final TextEditingController _notesCtrl = TextEditingController();
+  late final TextEditingController _dateCtrl;
 
   static const _colorSwatches = [
     '#1E3A5F',
@@ -195,6 +198,11 @@ class _CongregationTemplatesStudioDialogState
     _sigGroupCtrl = TextEditingController(
       text: _letterhead.signatureGroupTitle,
     );
+    final now = DateTime.now();
+    _dateCtrl = TextEditingController(
+      text:
+          '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}',
+    );
   }
 
   @override
@@ -218,6 +226,7 @@ class _CongregationTemplatesStudioDialogState
     _donorValCtrl.dispose();
     _auditorCtrl.dispose();
     _notesCtrl.dispose();
+    _dateCtrl.dispose();
     super.dispose();
   }
 
@@ -383,6 +392,7 @@ class _CongregationTemplatesStudioDialogState
         donorAmountCents: FinanceFormatters.parseCents(_donorValCtrl.text),
         auditorName: _auditorCtrl.text.trim(),
         customNotes: _notesCtrl.text.trim(),
+        customDateBr: _dateCtrl.text.trim(),
       ),
     );
   }
@@ -726,6 +736,50 @@ class _CongregationTemplatesStudioDialogState
           ),
           const SizedBox(height: 8),
         ],
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _dateCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Data da carta / aprovação ({DATA})',
+                  helperText:
+                      'Mantém a data original ao apenas atualizar o texto.',
+                  isDense: true,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Escolher data no calendário',
+              icon: const Icon(Icons.calendar_today_outlined, size: 19),
+              onPressed: () async {
+                final parts = _dateCtrl.text.trim().split('/');
+                DateTime init = DateTime.now();
+                if (parts.length == 3) {
+                  final d = int.tryParse(parts[0]);
+                  final m = int.tryParse(parts[1]);
+                  final y = int.tryParse(parts[2]);
+                  if (d != null && m != null && y != null) {
+                    init = DateTime(y, m, d);
+                  }
+                }
+                final picked = await showDatePicker(
+                  context: context,
+                  initialDate: init,
+                  firstDate: DateTime(2015),
+                  lastDate: DateTime(2035),
+                );
+                if (picked != null && mounted) {
+                  setState(() {
+                    _dateCtrl.text =
+                        '${picked.day.toString().padLeft(2, '0')}/${picked.month.toString().padLeft(2, '0')}/${picked.year}';
+                  });
+                }
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
         TextField(
           controller: _notesCtrl,
           maxLines: 2,
@@ -1095,11 +1149,19 @@ class _SignerEditorCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final matchingSaved = savedSignatures.where((s) {
-      final png = slot.signaturePngBase64Override;
-      if (png == null || png.isEmpty) return false;
-      return s.pngBase64 == png;
-    }).firstOrNull;
+    final isBlankMode = slot.signaturePngBase64Override == 'BLANK';
+    final hasOfficialPng =
+        !isBlankMode &&
+        slot.signaturePngBase64Override != null &&
+        slot.signaturePngBase64Override!.trim().isNotEmpty;
+    final matchingSaved = hasOfficialPng
+        ? savedSignatures
+              .where((s) => s.pngBase64 == slot.signaturePngBase64Override)
+              .firstOrNull
+        : null;
+    final currentMode = isBlankMode
+        ? 'blank'
+        : (hasOfficialPng ? 'png' : 'cursive');
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
@@ -1135,16 +1197,7 @@ class _SignerEditorCard extends StatelessWidget {
                       labelText: 'Nome',
                       isDense: true,
                     ),
-                    onChanged: (v) => onChanged(
-                      SignerSlot(
-                        elderId: slot.elderId,
-                        name: v,
-                        role: slot.role,
-                        signatureFontIdOverride: slot.signatureFontIdOverride,
-                        signaturePngBase64Override:
-                            slot.signaturePngBase64Override,
-                      ),
-                    ),
+                    onChanged: (v) => onChanged(slot.copyWith(name: v)),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -1156,67 +1209,104 @@ class _SignerEditorCard extends StatelessWidget {
                       labelText: 'Função',
                       isDense: true,
                     ),
-                    onChanged: (v) => onChanged(
-                      SignerSlot(
-                        elderId: slot.elderId,
-                        name: slot.name,
-                        role: v,
-                        signatureFontIdOverride: slot.signatureFontIdOverride,
-                        signaturePngBase64Override:
-                            slot.signaturePngBase64Override,
-                      ),
-                    ),
+                    onChanged: (v) => onChanged(slot.copyWith(role: v)),
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              key: ValueKey('sig_mode_${index}_$currentMode'),
+              initialValue: currentMode,
+              decoration: const InputDecoration(
+                labelText: 'Modo desta assinatura',
+                isDense: true,
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: 'cursive',
+                  child: Text('Cursiva do app (Cartas & Atas)'),
+                ),
+                DropdownMenuItem(
+                  value: 'blank',
+                  child: Text('Em branco (vou assinar/posicionar no editor)'),
+                ),
+                DropdownMenuItem(
+                  value: 'png',
+                  child: Text('Assinatura oficial salva (PNG)'),
+                ),
+              ],
+              onChanged: (mode) {
+                if (mode == null) return;
+                if (mode == 'blank') {
+                  onChanged(slot.copyWith(signaturePngBase64Override: 'BLANK'));
+                } else if (mode == 'cursive') {
+                  onChanged(
+                    SignerSlot(
+                      elderId: slot.elderId,
+                      name: slot.name,
+                      role: slot.role,
+                      signatureFontIdOverride: slot.signatureFontIdOverride,
+                      signatureScale: slot.signatureScale,
+                      signatureOffsetY: slot.signatureOffsetY,
+                    ),
+                  );
+                } else if (mode == 'png') {
+                  final firstPng = savedSignatures.isNotEmpty
+                      ? savedSignatures.first.pngBase64
+                      : slot.signaturePngBase64Override;
+                  onChanged(
+                    SignerSlot(
+                      elderId: slot.elderId,
+                      name: slot.name,
+                      role: slot.role,
+                      signatureFontIdOverride: slot.signatureFontIdOverride,
+                      signaturePngBase64Override:
+                          (firstPng != null && firstPng != 'BLANK')
+                          ? firstPng
+                          : null,
+                      signatureScale: slot.signatureScale,
+                      signatureOffsetY: slot.signatureOffsetY,
+                    ),
+                  );
+                }
+              },
+            ),
+            const SizedBox(height: 8),
             Row(
               children: [
-                Expanded(
-                  child: DropdownButtonFormField<String?>(
-                    initialValue: slot.signatureFontIdOverride,
-                    decoration: const InputDecoration(
-                      labelText: 'Fonte cursiva',
-                      isDense: true,
-                    ),
-                    items: [
-                      const DropdownMenuItem(
-                        value: null,
-                        child: Text('(Padrão do timbre)'),
-                      ),
-                      for (final f in OfficialDocFonts.signatureFonts)
-                        DropdownMenuItem(
-                          value: f.id,
-                          child: Text(f.displayName),
-                        ),
-                    ],
-                    onChanged: (v) => onChanged(
-                      SignerSlot(
-                        elderId: slot.elderId,
-                        name: slot.name,
-                        role: slot.role,
-                        signatureFontIdOverride: v,
-                        signaturePngBase64Override:
-                            slot.signaturePngBase64Override,
-                      ),
-                    ),
-                  ),
-                ),
-                if (savedSignatures.isNotEmpty) ...[
-                  const SizedBox(width: 8),
+                if (currentMode == 'cursive')
                   Expanded(
                     child: DropdownButtonFormField<String?>(
-                      initialValue: matchingSaved?.id,
+                      initialValue: slot.signatureFontIdOverride,
                       decoration: const InputDecoration(
-                        labelText: 'Assinatura desenhada',
+                        labelText: 'Fonte cursiva',
                         isDense: true,
                       ),
                       items: [
                         const DropdownMenuItem(
                           value: null,
-                          child: Text('(Usar cursiva)'),
+                          child: Text('(Padrão do timbre)'),
                         ),
+                        for (final f in OfficialDocFonts.signatureFonts)
+                          DropdownMenuItem(
+                            value: f.id,
+                            child: Text(f.displayName),
+                          ),
+                      ],
+                      onChanged: (v) =>
+                          onChanged(slot.copyWith(signatureFontIdOverride: v)),
+                    ),
+                  ),
+                if (currentMode == 'png' && savedSignatures.isNotEmpty)
+                  Expanded(
+                    child: DropdownButtonFormField<String?>(
+                      initialValue: matchingSaved?.id,
+                      decoration: const InputDecoration(
+                        labelText: 'Assinatura oficial (PNG)',
+                        isDense: true,
+                      ),
+                      items: [
                         for (final sig in savedSignatures)
                           DropdownMenuItem(
                             value: sig.id,
@@ -1228,19 +1318,54 @@ class _SignerEditorCard extends StatelessWidget {
                             .where((s) => s.id == sigId)
                             .firstOrNull;
                         onChanged(
-                          SignerSlot(
-                            elderId: slot.elderId,
-                            name: slot.name,
-                            role: slot.role,
-                            signatureFontIdOverride:
-                                slot.signatureFontIdOverride,
+                          slot.copyWith(
                             signaturePngBase64Override: chosen?.pngBase64,
                           ),
                         );
                       },
                     ),
                   ),
-                ],
+                if (currentMode == 'blank')
+                  const Expanded(
+                    child: Text(
+                      'Esta linha sairá em branco no PDF para você inserir, mover, redimensionar ou excluir sua assinatura no editor.',
+                      style: TextStyle(fontSize: 11.5, color: Colors.grey),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Text(
+                  'Tamanho: ${slot.signatureScale.toStringAsFixed(1)}×',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                Expanded(
+                  child: Slider(
+                    min: 0.5,
+                    max: 3.0,
+                    divisions: 25,
+                    value: slot.signatureScale.clamp(0.5, 3.0),
+                    onChanged: (v) =>
+                        onChanged(slot.copyWith(signatureScale: v)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Altura: ${slot.signatureOffsetY.round()} pt',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                Expanded(
+                  child: Slider(
+                    min: -14.0,
+                    max: 14.0,
+                    divisions: 28,
+                    value: slot.signatureOffsetY.clamp(-14.0, 14.0),
+                    onChanged: (v) =>
+                        onChanged(slot.copyWith(signatureOffsetY: v)),
+                  ),
+                ),
               ],
             ),
           ],

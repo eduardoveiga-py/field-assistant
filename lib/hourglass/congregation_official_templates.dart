@@ -657,8 +657,13 @@ class CongregationOfficialTemplates {
     String auditorName = '',
     String quarterLabel = '',
     String customNotes = '',
+    String? customDateBr,
   }) {
     final now = DateTime.now();
+    final effectiveDate =
+        (customDateBr != null && customDateBr.trim().isNotEmpty)
+        ? customDateBr.trim()
+        : _todayBr();
     final serviceYear = now.month >= 9 ? now.year + 1 : now.year;
     final congName = state.congregationName.trim().isNotEmpty
         ? state.congregationName.trim()
@@ -681,7 +686,7 @@ class CongregationOfficialTemplates {
       '{NUMERO}': congNumber.isEmpty ? '—' : congNumber,
       '{ENDERECO}': congregation.address.trim(),
       '{TELEFONE}': congregation.phone.trim(),
-      '{DATA}': _todayBr(),
+      '{DATA}': effectiveDate,
       '{MES}': CongregationAccountsState.monthFullLabel(targetMonthKey),
       '{TRIMESTRE}': effQ,
       '{ANO_SERVICO}': '$serviceYear',
@@ -745,9 +750,15 @@ class CongregationOfficialTemplates {
     String auditorName = '',
     String quarterLabel = '',
     String customNotes = '',
+    String? customDateBr,
+    bool includeSignatureVisuals = true,
     List<SignerSlot>? signersOverride,
     String? signatureGroupTitleOverride,
   }) async {
+    final effectiveDate =
+        (customDateBr != null && customDateBr.trim().isNotEmpty)
+        ? customDateBr.trim()
+        : _todayBr();
     final vars = _buildPlaceholderMap(
       state: accountsState,
       congregation: congregation,
@@ -757,6 +768,7 @@ class CongregationOfficialTemplates {
       auditorName: auditorName,
       quarterLabel: quarterLabel,
       customNotes: customNotes,
+      customDateBr: effectiveDate,
     );
 
     final header = OfficialHeaderProfile(
@@ -778,22 +790,29 @@ class CongregationOfficialTemplates {
             .where((s) => s.name.trim().isNotEmpty || s.role.trim().isNotEmpty)
             .toList();
 
-    final effectiveSigners = resolvedSigners.isNotEmpty
-        ? resolvedSigners
-        : [
-            SignerSlot(
-              name: accountsState.coordinatorName.trim().isNotEmpty
-                  ? accountsState.coordinatorName.trim()
-                  : 'Coordenador',
-              role: 'Coordenador do Corpo de Anciãos',
-            ),
-            SignerSlot(
-              name: accountsState.autoSecretaryName.isNotEmpty
-                  ? accountsState.autoSecretaryName
-                  : 'Secretário',
-              role: 'Secretário',
-            ),
-          ];
+    final effectiveSigners =
+        (resolvedSigners.isNotEmpty
+                ? resolvedSigners
+                : [
+                    SignerSlot(
+                      name: accountsState.coordinatorName.trim().isNotEmpty
+                          ? accountsState.coordinatorName.trim()
+                          : 'Coordenador',
+                      role: 'Coordenador do Corpo de Anciãos',
+                    ),
+                    SignerSlot(
+                      name: accountsState.autoSecretaryName.isNotEmpty
+                          ? accountsState.autoSecretaryName
+                          : 'Secretário',
+                      role: 'Secretário',
+                    ),
+                  ])
+            .map(
+              (s) => includeSignatureVisuals
+                  ? s
+                  : s.copyWith(signaturePngBase64Override: 'BLANK'),
+            )
+            .toList();
 
     final groupTitle =
         signatureGroupTitleOverride ??
@@ -809,7 +828,7 @@ class CongregationOfficialTemplates {
       fontSpec: letterhead.fontSpec,
       includeHeader: true,
       includeSignature: true,
-      locationDate: _todayBr(),
+      locationDate: effectiveDate,
       referenceSubject: _applyPlaceholders(
         template.referenceSubject.isNotEmpty
             ? template.referenceSubject

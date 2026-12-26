@@ -200,36 +200,39 @@ class OfficialDocPdfGenerator {
   ) {
     switch (style) {
       case OfficialDocLayoutStyle.original:
-        return pw.Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: pw.Container(height: 3.5, color: primaryColor),
+        return pw.FullPage(
+          ignoreMargins: true,
+          child: pw.Align(
+            alignment: pw.Alignment.topCenter,
+            child: pw.Container(height: 3.5, color: primaryColor),
+          ),
         );
       case OfficialDocLayoutStyle.classicRefined:
-        return pw.Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: pw.Row(
-            children: [
-              pw.Expanded(
-                flex: 7,
-                child: pw.Container(height: 9, color: primaryColor),
-              ),
-              pw.Expanded(
-                flex: 3,
-                child: pw.Container(height: 9, color: accentColor),
-              ),
-            ],
+        return pw.FullPage(
+          ignoreMargins: true,
+          child: pw.Align(
+            alignment: pw.Alignment.topCenter,
+            child: pw.Row(
+              children: [
+                pw.Expanded(
+                  flex: 7,
+                  child: pw.Container(height: 9, color: primaryColor),
+                ),
+                pw.Expanded(
+                  flex: 3,
+                  child: pw.Container(height: 9, color: accentColor),
+                ),
+              ],
+            ),
           ),
         );
       case OfficialDocLayoutStyle.editorialModern:
-        return pw.Positioned(
-          top: 0,
-          bottom: 0,
-          left: 0,
-          child: pw.Container(width: 8, color: primaryColor),
+        return pw.FullPage(
+          ignoreMargins: true,
+          child: pw.Align(
+            alignment: pw.Alignment.centerLeft,
+            child: pw.Container(width: 8, color: primaryColor),
+          ),
         );
       case OfficialDocLayoutStyle.stationeryWatermark:
         final mark = header?.topSubtitle.trim().isNotEmpty == true
@@ -1413,13 +1416,18 @@ class OfficialDocPdfGenerator {
     required PdfColor roleColor,
     required bool boxed,
   }) {
+    final scale = slot.signatureScale.clamp(0.4, 3.5).toDouble();
+    final offsetY = slot.signatureOffsetY.clamp(-24.0, 24.0).toDouble();
     pw.Widget signatureVisual;
     final b64 = slot.signaturePngBase64Override;
-    if (b64 != null && b64.trim().isNotEmpty) {
+    if (b64 == 'BLANK') {
+      // Linha em branco limpa para assinatura manual/arrastável no editor PDF.
+      signatureVisual = pw.SizedBox(height: 32 * scale);
+    } else if (b64 != null && b64.trim().isNotEmpty) {
       try {
         final imgBytes = base64Decode(b64.trim());
         signatureVisual = pw.SizedBox(
-          height: 30,
+          height: 32 * scale,
           child: pw.Image(pw.MemoryImage(imgBytes), fit: pw.BoxFit.contain),
         );
       } catch (_) {
@@ -1427,7 +1435,7 @@ class OfficialDocPdfGenerator {
           slot.name,
           style: pw.TextStyle(
             font: sigFonts.base,
-            fontSize: 20,
+            fontSize: 20 * scale,
             color: sigColor,
           ),
         );
@@ -1436,16 +1444,27 @@ class OfficialDocPdfGenerator {
       signatureVisual = pw.Text(
         slot.name,
         textAlign: pw.TextAlign.center,
-        style: pw.TextStyle(font: sigFonts.base, fontSize: 20, color: sigColor),
+        style: pw.TextStyle(
+          font: sigFonts.base,
+          fontSize: 20 * scale,
+          color: sigColor,
+        ),
       );
     }
 
+    final slotBoxHeight = (42.0 * (scale > 1.0 ? scale : 1.0))
+        .clamp(40.0, 88.0)
+        .toDouble();
     final inner = pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.center,
       children: [
         pw.Container(
-          height: 40,
+          height: slotBoxHeight,
           alignment: pw.Alignment.bottomCenter,
+          padding: pw.EdgeInsets.only(
+            bottom: (offsetY < 0 ? 0.0 : offsetY),
+            top: (offsetY > 0 ? 0.0 : -offsetY),
+          ),
           child: pw.FittedBox(fit: pw.BoxFit.scaleDown, child: signatureVisual),
         ),
         pw.SizedBox(height: 2),

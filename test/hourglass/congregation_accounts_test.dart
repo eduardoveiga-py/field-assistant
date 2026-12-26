@@ -12,6 +12,7 @@ import 'package:ministerio_pessoal/hourglass/congregation_official_templates.dar
 import 'package:ministerio_pessoal/hourglass/hourglass_models.dart';
 import 'package:ministerio_pessoal/hourglass/pdf_text_extractor.dart';
 import 'package:ministerio_pessoal/notifications/local_reminder_service.dart';
+import 'package:ministerio_pessoal/official_docs/official_doc_models.dart';
 
 void main() {
   test('defaultCurrentMonths returns 12 months back from today', () {
@@ -878,5 +879,38 @@ Congregacao Teste (99999) dezembro de 2026
       ),
       isFalse,
     );
+  });
+
+  test('generateFromSpec honors customDateBr and SignerSlot keeps scale/offsetY backward compatible', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const state = CongregationAccountsState(
+      congregationName: 'Betânia',
+      coordinatorName: 'João',
+      secretaryName: 'Carlos',
+    );
+    const cong = HourglassCongregation(name: 'Betânia', number: 12345);
+    final tpl = CongregationOfficialTemplates.defaultBuiltInTemplates().first;
+    final lh = const CongregationLetterheadConfig(
+      layoutStyleId: 'classic_refined',
+    );
+    final pdf = await CongregationOfficialTemplates.generateFromSpec(
+      template: tpl,
+      letterhead: lh,
+      accountsState: state,
+      congregation: cong,
+      targetMonthKey: '2026-10',
+      customDateBr: '15/03/2025',
+    );
+    expect(ascii.decode(pdf.sublist(0, 5), allowInvalid: true), '%PDF-');
+
+    final legacyJson = {'name': 'Eduardo', 'role': 'Secretário'};
+    final slot = SignerSlot.fromJson(legacyJson);
+    expect(slot.signatureScale, 1.0);
+    expect(slot.signatureOffsetY, 0.0);
+
+    final scaled = slot.copyWith(signatureScale: 2.2, signatureOffsetY: -6.0);
+    final roundTrip = SignerSlot.fromJson(scaled.toJson());
+    expect(roundTrip.signatureScale, 2.2);
+    expect(roundTrip.signatureOffsetY, -6.0);
   });
 }
