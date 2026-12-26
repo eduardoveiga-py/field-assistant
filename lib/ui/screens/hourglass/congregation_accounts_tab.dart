@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,15 +9,19 @@ import 'package:uuid/uuid.dart';
 import '../../../core/app_logger.dart';
 import '../../../core/app_theme.dart';
 import '../../../hourglass/congregation_accounts_models.dart';
+import '../../../hourglass/congregation_accounts_reminders.dart';
 import '../../../hourglass/congregation_accounts_repository.dart';
 import '../../../hourglass/congregation_official_templates.dart';
 import '../../../hourglass/hourglass_models.dart';
+import '../../../hourglass/pdf_text_extractor.dart';
 import '../../../hourglass/reliable_file_picker.dart';
+import '../../../notifications/local_reminder_service.dart';
 import '../../../pdf/saved_signatures_store.dart';
 import '../../../reports/binary_file_saver.dart';
 import '../../providers.dart';
 import '../../widgets/pdf_signature_dialog.dart';
 import '../../widgets/universal_attachment_viewer.dart';
+import 'congregation_accounts_chart.dart';
 
 /// Provider Riverpod do repositório de Contas da Congregação (S-27b-T Ba 2/26).
 final congregationAccountsRepoProvider =
@@ -172,6 +178,121 @@ class _CongregationAccountsTabState
       _snack('Download iniciado: ${doc.fileName}');
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _extractPdfIntoMonth(CongregationAccountDoc doc) async {
+    setState(() => _busy = true);
+    Uint8List? bytes;
+    try {
+      bytes = await _repo.loadDocumentBytes(doc.id, fetchRemoteIfMissing: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      _snack('Arquivo indisponível para leitura.', error: true);
+      return;
+    }
+    final extracted = PdfTextExtractor.parseAccountPdf(
+      bytes,
+      fileName: doc.fileName,
+    );
+    final monthKey = doc.normalizedMonthKey.length == 7
+        ? doc.normalizedMonthKey
+        : CongregationAccountsState.defaultCurrentMonths().first;
+    final state = await _repo.loadState();
+    final current =
+        state.monthlyLedgers[monthKey] ??
+        CongregationMonthlyLedger(monthKey: monthKey);
+    if (!mounted) return;
+
+    final apply = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Leitura automática — ${doc.fileName}'),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Formulário detectado: ${extracted.detectedForm} · '
+                  'Valores encontrados: ${extracted.allAmountsCents.length}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                if (extracted.extractionHint != null) ...[
+                  Text(
+                    extracted.extractionHint!,
+                    style: const TextStyle(fontSize: 12.5, color: Colors.amber),
+                  ),
+                ] else if (!extracted.hasSuggestedValues)
+                  const Text(
+                    'Nenhum valor rotulado foi reconhecido automaticamente (pode ser um PDF digitalizado como imagem). Use "Informar valores" manualmente se necessário.',
+                    style: TextStyle(fontSize: 12.5, color: Colors.grey),
+                  )
+                else ...[
+                  if (extracted.donativosObraMundialCents != null)
+                    Text(
+                      'Obra Mundial [O]: ${CongregationAccountsState.formatBrl(extracted.donativosObraMundialCents!)}',
+                    ),
+                  if (extracted.donativosCongregacaoCents != null)
+                    Text(
+                      'Congregação [C]: ${CongregationAccountsState.formatBrl(extracted.donativosCongregacaoCents!)}',
+                    ),
+                  if (extracted.donativosEletronicosCents != null)
+                    Text(
+                      'Eletrônicos [CE]: ${CongregationAccountsState.formatBrl(extracted.donativosEletronicosCents!)}',
+                    ),
+                  if (extracted.despesasGeraisCents != null)
+                    Text(
+                      'Despesas Gerais [D]: ${CongregationAccountsState.formatBrl(extracted.despesasGeraisCents!)}',
+                    ),
+                  if (extracted.assembleiaEventosCents != null)
+                    Text(
+                      'Assembleias [G]: ${CongregationAccountsState.formatBrl(extracted.assembleiaEventosCents!)}',
+                    ),
+                  if (extracted.grandesDespesasPrevistasCents != null)
+                    Text(
+                      'Grandes Despesas [GP]: ${CongregationAccountsState.formatBrl(extracted.grandesDespesasPrevistasCents!)}',
+                    ),
+                  if (extracted.transferenciaBetelTo62Cents != null)
+                    Text(
+                      'TO-62: ${CongregationAccountsState.formatBrl(extracted.transferenciaBetelTo62Cents!)}',
+                    ),
+                  if (extracted.saldoFinalCents != null)
+                    Text(
+                      'Saldo Final: ${CongregationAccountsState.formatBrl(extracted.saldoFinalCents!)}',
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Fechar'),
+          ),
+          if (extracted.hasSuggestedValues)
+            FilledButton.icon(
+              icon: const Icon(Icons.auto_fix_high, size: 17),
+              label: Text(
+                'Aplicar em ${CongregationAccountsState.monthLabel(monthKey)}',
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+            ),
+        ],
+      ),
+    );
+    if (apply == true) {
+      await _repo.saveMonthlyLedger(extracted.mergeInto(current));
+      _snack(
+        'Valores extraídos aplicados em ${CongregationAccountsState.monthLabel(monthKey)}!',
+      );
     }
   }
 
@@ -1171,7 +1292,6 @@ class _CongregationAccountsTabState
                         ),
                         visualDensity: VisualDensity.compact,
                       ),
-                    const Spacer(),
                     if (!isArchived)
                       TextButton.icon(
                         icon: const Icon(Icons.archive_outlined, size: 16),
@@ -1642,6 +1762,12 @@ class _CongregationAccountsTabState
             icon: const Icon(Icons.download_outlined, size: 18),
             onPressed: () => _downloadDoc(doc),
           ),
+          if (doc.isPdf)
+            IconButton(
+              tooltip: 'Ler valores do PDF',
+              icon: const Icon(Icons.auto_fix_high_outlined, size: 18),
+              onPressed: () => _extractPdfIntoMonth(doc),
+            ),
           if (doc.isPdf || doc.isImage)
             IconButton(
               tooltip: 'Assinar / Rubricar PDF',
@@ -1685,6 +1811,8 @@ class _CongregationAccountsTabState
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
       children: [
+        CongregationAccounts12mChart(state: state),
+        const SizedBox(height: 8),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(14),
@@ -1878,6 +2006,50 @@ class _CongregationAccountsTabState
                 const Text(
                   'Alerta especial: donativo em espécie acima de R\$ 30.000,00 deve ser comunicado imediatamente a Betel (Ap. C § 5).',
                   style: TextStyle(fontSize: 11.5, color: Colors.grey),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    FilledButton.tonalIcon(
+                      icon: const Icon(
+                        Icons.notifications_active_outlined,
+                        size: 16,
+                      ),
+                      label: const Text('Agendar lembretes no app'),
+                      onPressed: () async {
+                        final count =
+                            await CongregationAccountsReminders.scheduleUpcomingLocalReminders(
+                              LocalReminderService(
+                                db: ref.read(databaseProvider),
+                              ),
+                            );
+                        _snack(
+                          '$count lembrete(s) oficial(is) agendado(s) (TO-62 dia 6, depósito dia 25 e S-25b).',
+                        );
+                      },
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.event_outlined, size: 16),
+                      label: const Text('Exportar calendário (.ics)'),
+                      onPressed: () async {
+                        final ics =
+                            CongregationAccountsReminders.buildIcsCalendar(
+                              congregationName:
+                                  state.congregationName.isNotEmpty
+                                  ? state.congregationName
+                                  : widget.workspace.congregation.name,
+                            );
+                        await BinaryFileSaver.saveBytes(
+                          fileName: 'contas_congregacao_lembretes.ics',
+                          bytes: Uint8List.fromList(utf8.encode(ics)),
+                          mimeType: 'text/calendar',
+                        );
+                        _snack('Arquivo .ics exportado para sua Agenda!');
+                      },
+                    ),
+                  ],
                 ),
                 for (final r in state.reminders)
                   CheckboxListTile(

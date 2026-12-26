@@ -6,9 +6,12 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
 import 'package:ministerio_pessoal/hourglass/congregation_accounts_models.dart';
+import 'package:ministerio_pessoal/hourglass/congregation_accounts_reminders.dart';
 import 'package:ministerio_pessoal/hourglass/congregation_accounts_repository.dart';
 import 'package:ministerio_pessoal/hourglass/congregation_official_templates.dart';
 import 'package:ministerio_pessoal/hourglass/hourglass_models.dart';
+import 'package:ministerio_pessoal/hourglass/pdf_text_extractor.dart';
+import 'package:ministerio_pessoal/notifications/local_reminder_service.dart';
 
 void main() {
   test('defaultCurrentMonths returns 12 months back from today', () {
@@ -216,6 +219,10 @@ void main() {
     final decoded = ZipDecoder().decodeBytes(zipResult.zipBytes);
     final paths = decoded.files.map((f) => f.name).toList();
     expect(paths, contains('00_RELATORIO_COMPLETUDE.txt'));
+    expect(paths, contains('00_SHA256SUMS.txt'));
+    final shaText = utf8.decode(decoded.findFile('00_SHA256SUMS.txt')!.content);
+    expect(shaText, contains('HASH CONSOLIDADO DO PACOTE:'));
+    expect(shaText, contains('2026-11_S-26_Folha_de_Contas_01_assinado.pdf'));
     expect(
       paths,
       contains(
@@ -233,5 +240,52 @@ void main() {
     expect(restored, 1);
     final restoredState = await repo.loadState();
     expect(restoredState.isMonthArchived('2026-11'), isFalse);
+  });
+
+  test(
+    'PdfTextExtractor detects form type and extracts BRL amounts offline',
+    () {
+      final pdfSample = Uint8List.fromList(
+        latin1.encode(
+          '%PDF-1.4\n'
+          'BT (Folha de Contas S-26) Tj '
+          '(Obra mundial R\$ 350,00) Tj '
+          '(Despesas gerais R\$ 1.245,80) Tj '
+          '(Saldo final R\$ 2.500,00) Tj ET\n',
+        ),
+      );
+      final parsed = PdfTextExtractor.parseAccountPdf(
+        pdfSample,
+        fileName: 'S-26_Nov.pdf',
+      );
+      expect(parsed.detectedForm, 'S-26');
+      expect(parsed.donativosObraMundialCents, 35000);
+      expect(parsed.despesasGeraisCents, 124580);
+      expect(parsed.saldoFinalCents, 250000);
+    },
+  );
+
+  test('CongregationAccountsReminders builds valid recurring .ics and schedules local reminders', () async {
+    final ics = CongregationAccountsReminders.buildIcsCalendar(
+      congregationName: 'Betânia',
+      referenceNow: DateTime(2026, 12, 10),
+    );
+    expect(ics, contains('BEGIN:VCALENDAR'));
+    expect(ics, contains('RRULE:FREQ=MONTHLY;BYMONTHDAY=6'));
+    expect(ics, contains('RRULE:FREQ=MONTHLY;BYMONTHDAY=25'));
+    expect(ics, contains('RRULE:FREQ=YEARLY;BYMONTH=2,5,8,11;BYMONTHDAY=28'));
+    expect(ics, contains('END:VCALENDAR'));
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final svc = LocalReminderService(db: db);
+    final count =
+        await CongregationAccountsReminders.scheduleUpcomingLocalReminders(
+          svc,
+          now: DateTime(2026, 12, 10),
+        );
+    expect(count, 3);
+    final stored = await svc.getAllReminders();
+    expect(stored.length, 3);
   });
 }

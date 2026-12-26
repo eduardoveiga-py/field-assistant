@@ -13,6 +13,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
+import '../../pdf/web_pdf_rasterizer.dart';
 import '../../reports/binary_file_saver.dart';
 import '../providers.dart';
 import 'pdf_signature_dialog.dart';
@@ -650,6 +651,59 @@ class _UniversalAttachmentViewerDialogState
     }
 
     if (_isPdf) {
+      if (kIsWeb && WebPdfRasterizer.isSupported) {
+        return _WebPdfPagesViewer(
+          resolveBytes: _resolvePdfBytes,
+          title: widget.title ?? 'documento.pdf',
+          onDownload: () async {
+            try {
+              final bytes = await _resolvePdfBytes();
+              final safeName = (widget.title ?? 'documento').trim().replaceAll(
+                RegExp(r'[^A-Za-z0-9._-]'),
+                '_',
+              );
+              await BinaryFileSaver.saveBytes(
+                fileName: safeName.toLowerCase().endsWith('.pdf')
+                    ? safeName
+                    : '$safeName.pdf',
+                bytes: bytes,
+                mimeType: 'application/pdf',
+              );
+            } catch (e) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Erro ao baixar PDF: $e')),
+                );
+              }
+            }
+          },
+          onSign: (bytes) async {
+            final db = ProviderScope.containerOf(
+              context,
+              listen: false,
+            ).read(databaseProvider);
+            final baseTitle = (widget.title ?? 'documento').trim();
+            final signed = await showPdfSignatureDialog(
+              context,
+              db: db,
+              sourceBytes: bytes,
+              fileName: baseTitle.toLowerCase().endsWith('.pdf')
+                  ? baseTitle
+                  : '$baseTitle.pdf',
+            );
+            if (signed == null) return;
+            final safeName = baseTitle
+                .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')
+                .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+            await BinaryFileSaver.saveBytes(
+              fileName: '${safeName}_assinado.pdf',
+              bytes: signed,
+              mimeType: 'application/pdf',
+            );
+          },
+        );
+      }
+
       return PdfPreview(
         build: (format) => _resolvePdfBytes(),
         canChangeOrientation: false,
@@ -1045,5 +1099,157 @@ class _UniversalAttachmentViewerDialogState
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
     return '$m:$s';
+  }
+}
+
+class _WebPdfPagesViewer extends StatefulWidget {
+  final Future<Uint8List> Function() resolveBytes;
+  final String title;
+  final Future<void> Function() onDownload;
+  final Future<void> Function(Uint8List bytes) onSign;
+
+  const _WebPdfPagesViewer({
+    required this.resolveBytes,
+    required this.title,
+    required this.onDownload,
+    required this.onSign,
+  });
+
+  @override
+  State<_WebPdfPagesViewer> createState() => _WebPdfPagesViewerState();
+}
+
+class _WebPdfPagesViewerState extends State<_WebPdfPagesViewer> {
+  List<WebRasterPage> _pages = const [];
+  Uint8List? _pdfBytes;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final bytes = await widget.resolveBytes();
+      final pages = await WebPdfRasterizer.rasterize(bytes, dpi: 140).timeout(
+        const Duration(seconds: 20),
+        onTimeout: () => throw Exception(
+          'Tempo limite ao renderizar o PDF com pdf.js local.',
+        ),
+      );
+      if (!mounted) return;
+      setState(() {
+        _pdfBytes = bytes;
+        _pages = pages;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
+          child: Row(
+            children: [
+              Text(
+                _loading
+                    ? 'Renderizando PDF offline...'
+                    : '${_pages.length} página(s)',
+                style: const TextStyle(fontSize: 12),
+              ),
+              const Spacer(),
+              if (_pdfBytes != null)
+                TextButton.icon(
+                  icon: const Icon(Icons.draw_outlined, size: 17),
+                  label: const Text('Assinar PDF'),
+                  onPressed: () => widget.onSign(_pdfBytes!),
+                ),
+              TextButton.icon(
+                icon: const Icon(Icons.download_rounded, size: 17),
+                label: const Text('Baixar'),
+                onPressed: widget.onDownload,
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : _error != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Não foi possível exibir a prévia:\n$_error',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.refresh, size: 16),
+                              label: const Text('Tentar novamente'),
+                              onPressed: _load,
+                            ),
+                            FilledButton.icon(
+                              icon: const Icon(
+                                Icons.download_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('Baixar PDF'),
+                              onPressed: widget.onDownload,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.all(14),
+                  itemCount: _pages.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 12),
+                  itemBuilder: (ctx, i) => Container(
+                    decoration: const BoxDecoration(
+                      color: Colors.white,
+                      boxShadow: [
+                        BoxShadow(color: Colors.black26, blurRadius: 8),
+                      ],
+                    ),
+                    child: InteractiveViewer(
+                      minScale: 1.0,
+                      maxScale: 4.0,
+                      child: Image.memory(
+                        _pages[i].pngBytes,
+                        fit: BoxFit.fitWidth,
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+      ],
+    );
   }
 }

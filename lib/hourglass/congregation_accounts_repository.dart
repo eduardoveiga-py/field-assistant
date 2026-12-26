@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
@@ -611,6 +612,7 @@ class CongregationAccountsRepository {
     };
 
     final addedPaths = <String>{};
+    final shaEntries = <String>[];
     void addUniqueFile(String rawPath, Uint8List bytes) {
       var candidate = rawPath;
       int n = 2;
@@ -622,6 +624,8 @@ class CongregationAccountsRepository {
         n++;
       }
       addedPaths.add(candidate);
+      final digest = sha256.convert(bytes).toString();
+      shaEntries.add('$digest  $candidate');
       archive.addFile(ArchiveFile(candidate, bytes.length, bytes));
       includedFiles++;
     }
@@ -688,6 +692,21 @@ class CongregationAccountsRepository {
         addUniqueFile(path, bytes);
       }
     }
+
+    // 4. Manifesto SHA-256 de integridade (prova de autenticidade p/ verificação/viajante)
+    final shaBuf = StringBuffer()
+      ..writeln('# Manifesto SHA-256 — Contas da Congregação (S-27b)')
+      ..writeln('# Gerado em: ${DateTime.now().toUtc().toIso8601String()}');
+    for (final line in shaEntries) {
+      shaBuf.writeln(line);
+    }
+    final manifestBody = shaBuf.toString();
+    final packageHash = sha256.convert(utf8.encode(manifestBody)).toString();
+    shaBuf.writeln('# HASH CONSOLIDADO DO PACOTE: $packageHash');
+    final shaBytes = Uint8List.fromList(utf8.encode(shaBuf.toString()));
+    archive.addFile(
+      ArchiveFile('00_SHA256SUMS.txt', shaBytes.length, shaBytes),
+    );
 
     final encoded = ZipEncoder().encode(archive);
     return CongregationAuditZipResult(

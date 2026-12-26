@@ -1,8 +1,9 @@
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+
+import 'web_pdf_rasterizer.dart';
 
 enum PdfOverlayKind { signature, text }
 
@@ -90,12 +91,31 @@ class RasterizedPdfPage {
 class PdfAnnotationService {
   PdfAnnotationService._();
 
-  /// Converte cada página do PDF em PNG usando `Printing.raster` (compatível com Web/iOS/Desktop).
+  /// Converte cada página do PDF em PNG.
+  /// - Na **Web/PWA**: usa `WebPdfRasterizer` (pdf.js self-hosted em `./pdfjs/`, ZERO `eval()` e 100% offline!).
+  /// - Nas plataformas nativas (iOS/Windows/Android/Linux/macOS): usa `Printing.raster`.
   static Future<List<RasterizedPdfPage>> rasterizePdf(
     Uint8List pdfBytes, {
     double dpi = 150,
     int maxPages = 40,
   }) async {
+    if (kIsWeb && WebPdfRasterizer.isSupported) {
+      final webPages = await WebPdfRasterizer.rasterize(
+        pdfBytes,
+        dpi: dpi,
+        maxPages: maxPages,
+      );
+      return [
+        for (final wp in webPages)
+          RasterizedPdfPage(
+            pageIndex: wp.pageIndex,
+            pngBytes: wp.pngBytes,
+            widthPx: wp.widthPx,
+            heightPx: wp.heightPx,
+          ),
+      ];
+    }
+
     final pages = <RasterizedPdfPage>[];
     int idx = 0;
     await for (final raster in Printing.raster(pdfBytes, dpi: dpi)) {
