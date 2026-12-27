@@ -48,6 +48,72 @@ void main() {
       expect(withOverride.extractedCode, '998877');
     });
 
+    test('formatBrPhone masks mobile, landline, +55, prefixed text and preserves emails', () {
+      expect(
+        OfficialHeaderProfile.formatBrPhone('16993434431'),
+        '(16) 99343-4431',
+      );
+      expect(
+        OfficialHeaderProfile.formatBrPhone('Telefone: 16993434431'),
+        'Telefone: (16) 99343-4431',
+      );
+      expect(
+        OfficialHeaderProfile.formatBrPhone('1633434431'),
+        '(16) 3343-4431',
+      );
+      expect(
+        OfficialHeaderProfile.formatBrPhone('5516993434431'),
+        '+55 (16) 99343-4431',
+      );
+      expect(
+        OfficialHeaderProfile.formatBrPhone('ticuna@jwpub.org'),
+        'ticuna@jwpub.org',
+      );
+    });
+
+    test(
+      'long wrapping footer quote + phone + email renders cleanly in PDF',
+      () async {
+        final now = DateTime(2026, 12, 26);
+        final pdfBytes = await OfficialDocPdfGenerator.generatePdfBytes(
+          doc: OfficialDocumentRecord(
+            id: 'd_footer',
+            title: 'Resolução Teste Rodapé',
+            docType: OfficialDocType.generalLetter,
+            layoutStyleId: OfficialDocLayoutStyle.executiveMinimal.id,
+            fontSpec: const OfficialFontSpec(),
+            includeHeader: true,
+            includeSignature: true,
+            locationDate: '01/09/2026',
+            referenceSubject: 'Resolução Mensal',
+            recipientLine: 'Pasta de Aprovações Permanentes',
+            bodyMarkup: 'Teste de rodapé longo com quebra de linha.',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          header: const OfficialHeaderProfile(
+            id: 'hdr_footer',
+            label: 'Padrão',
+            topSubtitle: 'CONTAS DA CONGREGAÇÃO',
+            mainTitle: 'Ticuna - Santo Antônio do Içá AM',
+            addressLine1: 'Av. Presidente Médici, 467\nCampinas I\nSanto Antônio do Içá, AM\n69680-000',
+            contactPhone: 'Telefone: 16993434431',
+            contactEmail: 'ticuna@jwpub.org',
+            footerNote: 'Estamos assim evitando que alguém nos critique com relação a essa contribuição generosa da qual estamos cuidando. Pois ‘cuidamos de tudo honestamente, não somente à vista de Jeová, mas também à vista dos homens’ - 2 Cor. 8:20–21',
+            showPageNumbers: true,
+            badgeTitle: 'CONG.',
+            badgeValue: '154484',
+          ),
+          signatureGroupTitle: 'Pelo Corpo de Anciãos,',
+          signers: const [
+            SignerSlot(name: 'Danilo Sousa Rick', role: 'Coordenador'),
+          ],
+        );
+        expect(pdfBytes.length, greaterThan(800));
+        expect(String.fromCharCodes(pdfBytes.take(4)), '%PDF');
+      },
+    );
+
     test('diplomaticGold, executiveMinimal and both example logos generate valid PDFs', () async {
       final now = DateTime(2026, 12, 26);
       for (final style in [

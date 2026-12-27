@@ -180,16 +180,16 @@ class OfficialDocPdfGenerator {
   static pw.EdgeInsets _marginsForStyle(OfficialDocLayoutStyle style) {
     switch (style) {
       case OfficialDocLayoutStyle.editorialModern:
-        return const pw.EdgeInsets.fromLTRB(56, 40, 48, 36);
+        return const pw.EdgeInsets.fromLTRB(56, 40, 48, 48);
       case OfficialDocLayoutStyle.diplomaticGold:
-        return const pw.EdgeInsets.fromLTRB(52, 54, 52, 48);
+        return const pw.EdgeInsets.fromLTRB(52, 54, 52, 58);
       case OfficialDocLayoutStyle.stationeryWatermark:
-        return const pw.EdgeInsets.fromLTRB(52, 42, 52, 40);
+        return const pw.EdgeInsets.fromLTRB(52, 42, 52, 50);
       case OfficialDocLayoutStyle.original:
       case OfficialDocLayoutStyle.classicRefined:
       case OfficialDocLayoutStyle.executiveMinimal:
       case OfficialDocLayoutStyle.contemporaryPanel:
-        return const pw.EdgeInsets.fromLTRB(48, 38, 48, 34);
+        return const pw.EdgeInsets.fromLTRB(48, 38, 48, 46);
     }
   }
 
@@ -416,9 +416,16 @@ class OfficialDocPdfGenerator {
     if (style == OfficialDocLayoutStyle.diplomaticGold) {
       final gold = PdfColor.fromInt(0xFFB4832E);
       final navy = PdfColor.fromInt(0xFF0F294A);
+      final phoneFormatted = OfficialHeaderProfile.formatBrPhone(
+        header.contactPhone,
+      );
+      final emailFormatted = header.legacyContactIsPhone
+          ? OfficialHeaderProfile.formatBrPhone(header.contactEmail)
+          : header.contactEmail.trim();
       final contactParts = [
         if (header.addressLine1.trim().isNotEmpty) header.addressLine1.trim(),
-        if (header.contactEmail.trim().isNotEmpty) header.contactEmail.trim(),
+        if (phoneFormatted.isNotEmpty) phoneFormatted,
+        if (emailFormatted.isNotEmpty) emailFormatted,
       ].join('  •  ');
       return pw.Container(
         padding: const pw.EdgeInsets.only(bottom: 10),
@@ -551,9 +558,23 @@ class OfficialDocPdfGenerator {
                         color: PdfColor.fromInt(0xFFE2E8F0),
                       ),
                     ),
+                  if (header.contactPhone.trim().isNotEmpty)
+                    pw.Text(
+                      OfficialHeaderProfile.formatBrPhone(header.contactPhone),
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(
+                        font: headerFonts.bold,
+                        fontSize: 8,
+                        color: panelAccent,
+                      ),
+                    ),
                   if (header.contactEmail.trim().isNotEmpty)
                     pw.Text(
-                      header.contactEmail,
+                      header.legacyContactIsPhone
+                          ? OfficialHeaderProfile.formatBrPhone(
+                              header.contactEmail,
+                            )
+                          : header.contactEmail.trim(),
                       textAlign: pw.TextAlign.right,
                       style: pw.TextStyle(
                         font: headerFonts.bold,
@@ -869,12 +890,20 @@ class OfficialDocPdfGenerator {
     required PdfColor rightColor,
     required PdfColor emailColor,
   }) {
+    final phoneFormatted = OfficialHeaderProfile.formatBrPhone(
+      header.contactPhone,
+    );
+    final rawEmail = header.contactEmail.trim();
+    final emailFormatted = header.legacyContactIsPhone
+        ? OfficialHeaderProfile.formatBrPhone(rawEmail)
+        : rawEmail;
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.end,
       children: [
         if (header.addressLine1.trim().isNotEmpty)
           pw.Text(
             header.addressLine1,
+            textAlign: pw.TextAlign.right,
             style: pw.TextStyle(
               font: headerFonts.base,
               fontSize: 8.5,
@@ -884,15 +913,27 @@ class OfficialDocPdfGenerator {
         if (header.addressLine2.trim().isNotEmpty)
           pw.Text(
             header.addressLine2,
+            textAlign: pw.TextAlign.right,
             style: pw.TextStyle(
               font: headerFonts.base,
               fontSize: 8.5,
               color: rightColor,
             ),
           ),
-        if (header.contactEmail.trim().isNotEmpty)
+        if (phoneFormatted.isNotEmpty)
           pw.Text(
-            header.contactEmail,
+            phoneFormatted,
+            textAlign: pw.TextAlign.right,
+            style: pw.TextStyle(
+              font: headerFonts.bold,
+              fontSize: 8.5,
+              color: emailColor,
+            ),
+          ),
+        if (emailFormatted.isNotEmpty)
+          pw.Text(
+            emailFormatted,
+            textAlign: pw.TextAlign.right,
             style: pw.TextStyle(
               font: headerFonts.bold,
               fontSize: 8.5,
@@ -1662,33 +1703,40 @@ class OfficialDocPdfGenerator {
     if (!showPages && note.isEmpty) return pw.SizedBox();
 
     return pw.Container(
-      margin: const pw.EdgeInsets.only(top: 6),
-      padding: const pw.EdgeInsets.only(top: 5),
+      margin: const pw.EdgeInsets.only(top: 10),
+      padding: const pw.EdgeInsets.only(top: 6),
       decoration: const pw.BoxDecoration(
         border: pw.Border(
           top: pw.BorderSide(color: PdfColor.fromInt(0xFFE2E8F0), width: 0.5),
         ),
       ),
       child: pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
-          pw.Text(
-            note.isNotEmpty ? note : (header?.topSubtitle ?? ''),
-            style: pw.TextStyle(
-              font: metaFonts.base,
-              fontSize: 7.2,
-              color: PdfColor.fromInt(0xFF94A3B8),
+          pw.Expanded(
+            child: pw.Text(
+              note.isNotEmpty ? note : (header?.topSubtitle ?? ''),
+              softWrap: true,
+              textAlign: pw.TextAlign.left,
+              style: pw.TextStyle(
+                font: metaFonts.base,
+                fontSize: 7.4,
+                lineSpacing: 1.5,
+                color: PdfColor.fromInt(0xFF64748B),
+              ),
             ),
           ),
-          if (showPages)
+          if (showPages) ...[
+            pw.SizedBox(width: 14),
             pw.Text(
               'Página ${context.pageNumber} de ${context.pagesCount}',
               style: pw.TextStyle(
                 font: metaFonts.base,
-                fontSize: 7.2,
-                color: PdfColor.fromInt(0xFF94A3B8),
+                fontSize: 7.4,
+                color: PdfColor.fromInt(0xFF64748B),
               ),
             ),
+          ],
         ],
       ),
     );

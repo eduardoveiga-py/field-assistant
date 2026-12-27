@@ -140,6 +140,7 @@ class _CongregationTemplatesStudioDialogState
   late final TextEditingController _mainTitleCtrl;
   late final TextEditingController _addr1Ctrl;
   late final TextEditingController _addr2Ctrl;
+  late final TextEditingController _phoneCtrl;
   late final TextEditingController _emailCtrl;
   late final TextEditingController _footerCtrl;
   late final TextEditingController _badgeTitleCtrl;
@@ -190,6 +191,7 @@ class _CongregationTemplatesStudioDialogState
     _mainTitleCtrl.text = lh.mainTitle;
     _addr1Ctrl.text = lh.addressLine1;
     _addr2Ctrl.text = lh.addressLine2;
+    _phoneCtrl.text = lh.contactPhone;
     _emailCtrl.text = lh.contactEmail;
     _footerCtrl.text = lh.footerNote;
     _badgeTitleCtrl.text = lh.badgeTitle;
@@ -312,6 +314,7 @@ class _CongregationTemplatesStudioDialogState
     _mainTitleCtrl = TextEditingController(text: _letterhead.mainTitle);
     _addr1Ctrl = TextEditingController(text: _letterhead.addressLine1);
     _addr2Ctrl = TextEditingController(text: _letterhead.addressLine2);
+    _phoneCtrl = TextEditingController(text: _letterhead.contactPhone);
     _emailCtrl = TextEditingController(text: _letterhead.contactEmail);
     _footerCtrl = TextEditingController(text: _letterhead.footerNote);
     _badgeTitleCtrl = TextEditingController(text: _letterhead.badgeTitle);
@@ -352,6 +355,7 @@ class _CongregationTemplatesStudioDialogState
     _mainTitleCtrl.dispose();
     _addr1Ctrl.dispose();
     _addr2Ctrl.dispose();
+    _phoneCtrl.dispose();
     _emailCtrl.dispose();
     _footerCtrl.dispose();
     _badgeTitleCtrl.dispose();
@@ -406,7 +410,8 @@ class _CongregationTemplatesStudioDialogState
       mainTitle: _mainTitleCtrl.text,
       addressLine1: _addr1Ctrl.text,
       addressLine2: _addr2Ctrl.text,
-      contactEmail: _emailCtrl.text,
+      contactPhone: _phoneCtrl.text.trim(),
+      contactEmail: _emailCtrl.text.trim(),
       footerNote: _footerCtrl.text,
       badgeTitle: _badgeTitleCtrl.text.trim().isEmpty
           ? 'CONG.'
@@ -1123,9 +1128,10 @@ class _CongregationTemplatesStudioDialogState
           children: [
             Expanded(
               child: TextField(
-                controller: _emailCtrl,
+                controller: _phoneCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'Contato / E-mail / Tel ({TELEFONE})',
+                  labelText: 'Telefone ({TELEFONE} — máscara automática)',
+                  hintText: 'Ex.: (16) 99343-4431',
                   isDense: true,
                 ),
               ),
@@ -1133,15 +1139,29 @@ class _CongregationTemplatesStudioDialogState
             const SizedBox(width: 8),
             Expanded(
               child: TextField(
-                controller: _footerCtrl,
+                controller: _emailCtrl,
+                keyboardType: TextInputType.emailAddress,
                 decoration: const InputDecoration(
-                  labelText: 'Rodapé',
+                  labelText: 'E-mail da congregação',
+                  hintText: 'Ex.: congregacao@jwpub.org',
                   isDense: true,
                 ),
               ),
             ),
           ],
         ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _footerCtrl,
+          minLines: 2,
+          maxLines: 4,
+          decoration: const InputDecoration(
+            labelText: 'Rodapé (quebra de linha automática no PDF)',
+            isDense: true,
+            alignLabelWithHint: true,
+          ),
+        ),
+        const SizedBox(height: 8),
         Row(
           children: [
             Expanded(

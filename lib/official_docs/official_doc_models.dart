@@ -242,6 +242,7 @@ class OfficialHeaderProfile {
   final String mainTitle;
   final String addressLine1;
   final String addressLine2;
+  final String contactPhone;
   final String contactEmail;
   final String primaryColorHex;
   final String accentColorHex;
@@ -261,6 +262,7 @@ class OfficialHeaderProfile {
     this.mainTitle = '',
     this.addressLine1 = '',
     this.addressLine2 = '',
+    this.contactPhone = '',
     this.contactEmail = '',
     this.primaryColorHex = '#1D4ED8',
     this.accentColorHex = '#0F766E',
@@ -274,6 +276,43 @@ class OfficialHeaderProfile {
     this.logoExampleId = '',
   });
 
+  /// Aplica máscara brasileira de telefone (`(XX) XXXXX-XXXX` / `(XX) XXXX-XXXX` / `+55 ...`),
+  /// preservando rótulos como `"Telefone: 16993434431"` → `"Telefone: (16) 99343-4431"`.
+  /// Strings que contêm `@` (e-mail) ou já formatadas permanecem intactas.
+  static String formatBrPhone(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty || s.contains('@')) return s;
+    final match = RegExp(r'^(.*?)(\+?\d[\d\s\-()]{8,17}\d)\s*$').firstMatch(s);
+    if (match == null) return s;
+    final prefix = match.group(1) ?? '';
+    final digits = (match.group(2) ?? '').replaceAll(RegExp(r'\D'), '');
+    String formatted;
+    if (digits.length == 11) {
+      formatted =
+          '(${digits.substring(0, 2)}) ${digits.substring(2, 7)}-${digits.substring(7)}';
+    } else if (digits.length == 10) {
+      formatted =
+          '(${digits.substring(0, 2)}) ${digits.substring(2, 6)}-${digits.substring(6)}';
+    } else if (digits.length == 13 && digits.startsWith('55')) {
+      formatted =
+          '+55 (${digits.substring(2, 4)}) ${digits.substring(4, 9)}-${digits.substring(9)}';
+    } else if (digits.length == 12 && digits.startsWith('55')) {
+      formatted =
+          '+55 (${digits.substring(2, 4)}) ${digits.substring(4, 8)}-${digits.substring(8)}';
+    } else {
+      return s;
+    }
+    return '$prefix$formatted';
+  }
+
+  /// Indica se `contactEmail` contém na verdade um telefone legado (sem `@`).
+  bool get legacyContactIsPhone {
+    final e = contactEmail.trim();
+    if (e.isEmpty || e.contains('@')) return false;
+    final digits = e.replaceAll(RegExp(r'\D'), '');
+    return digits.length >= 10 && digits.length <= 13;
+  }
+
   bool get hasLogo =>
       logoPngBase64.trim().isNotEmpty || logoExampleId.trim().isNotEmpty;
 
@@ -284,6 +323,7 @@ class OfficialHeaderProfile {
     String? mainTitle,
     String? addressLine1,
     String? addressLine2,
+    String? contactPhone,
     String? contactEmail,
     String? primaryColorHex,
     String? accentColorHex,
@@ -303,6 +343,7 @@ class OfficialHeaderProfile {
       mainTitle: mainTitle ?? this.mainTitle,
       addressLine1: addressLine1 ?? this.addressLine1,
       addressLine2: addressLine2 ?? this.addressLine2,
+      contactPhone: contactPhone ?? this.contactPhone,
       contactEmail: contactEmail ?? this.contactEmail,
       primaryColorHex: primaryColorHex ?? this.primaryColorHex,
       accentColorHex: accentColorHex ?? this.accentColorHex,
@@ -337,6 +378,7 @@ class OfficialHeaderProfile {
     'mainTitle': mainTitle,
     'addressLine1': addressLine1,
     'addressLine2': addressLine2,
+    if (contactPhone.isNotEmpty) 'contactPhone': contactPhone,
     'contactEmail': contactEmail,
     'primaryColorHex': primaryColorHex,
     'accentColorHex': accentColorHex,
@@ -363,6 +405,7 @@ class OfficialHeaderProfile {
       mainTitle: mainT,
       addressLine1: (json['addressLine1'] ?? '').toString(),
       addressLine2: (json['addressLine2'] ?? '').toString(),
+      contactPhone: (json['contactPhone'] ?? '').toString(),
       contactEmail: (json['contactEmail'] ?? '').toString(),
       primaryColorHex: (json['primaryColorHex'] ?? '#1D4ED8').toString(),
       accentColorHex: (json['accentColorHex'] ?? '#0F766E').toString(),

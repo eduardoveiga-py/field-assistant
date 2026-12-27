@@ -130,6 +130,7 @@ class CongregationLetterheadConfig {
   final String mainTitle;
   final String addressLine1;
   final String addressLine2;
+  final String contactPhone;
   final String contactEmail;
   final String primaryColorHex;
   final String accentColorHex;
@@ -156,7 +157,8 @@ class CongregationLetterheadConfig {
     this.mainTitle = 'CONGREGAÇÃO {CONGREGACAO}',
     this.addressLine1 = '{ENDERECO}',
     this.addressLine2 = '',
-    this.contactEmail = '{TELEFONE}',
+    this.contactPhone = '{TELEFONE}',
+    this.contactEmail = '',
     this.primaryColorHex = '#1E3A5F',
     this.accentColorHex = '#2563EB',
     this.footerNote = 'Instruções para as Contas da Congregação (S-27b)',
@@ -195,6 +197,7 @@ class CongregationLetterheadConfig {
     String? mainTitle,
     String? addressLine1,
     String? addressLine2,
+    String? contactPhone,
     String? contactEmail,
     String? primaryColorHex,
     String? accentColorHex,
@@ -221,6 +224,7 @@ class CongregationLetterheadConfig {
       mainTitle: mainTitle ?? this.mainTitle,
       addressLine1: addressLine1 ?? this.addressLine1,
       addressLine2: addressLine2 ?? this.addressLine2,
+      contactPhone: contactPhone ?? this.contactPhone,
       contactEmail: contactEmail ?? this.contactEmail,
       primaryColorHex: primaryColorHex ?? this.primaryColorHex,
       accentColorHex: accentColorHex ?? this.accentColorHex,
@@ -249,6 +253,7 @@ class CongregationLetterheadConfig {
     'mainTitle': mainTitle,
     'addressLine1': addressLine1,
     'addressLine2': addressLine2,
+    'contactPhone': contactPhone,
     'contactEmail': contactEmail,
     'primaryColorHex': primaryColorHex,
     'accentColorHex': accentColorHex,
@@ -271,6 +276,12 @@ class CongregationLetterheadConfig {
   factory CongregationLetterheadConfig.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const CongregationLetterheadConfig();
     final rawSigners = json['signers'];
+    final rawPhone = json['contactPhone']?.toString();
+    final rawEmail = json['contactEmail']?.toString() ?? '';
+    final legacyEmailIsPhone =
+        rawPhone == null &&
+        rawEmail.trim().isNotEmpty &&
+        !rawEmail.contains('@');
     return CongregationLetterheadConfig(
       id: (json['id']?.toString().trim().isNotEmpty == true)
           ? json['id'].toString().trim()
@@ -285,7 +296,8 @@ class CongregationLetterheadConfig {
       mainTitle: json['mainTitle']?.toString() ?? 'CONGREGAÇÃO {CONGREGACAO}',
       addressLine1: json['addressLine1']?.toString() ?? '{ENDERECO}',
       addressLine2: json['addressLine2']?.toString() ?? '',
-      contactEmail: json['contactEmail']?.toString() ?? '{TELEFONE}',
+      contactPhone: legacyEmailIsPhone ? rawEmail : (rawPhone ?? '{TELEFONE}'),
+      contactEmail: legacyEmailIsPhone ? '' : rawEmail,
       primaryColorHex: json['primaryColorHex']?.toString() ?? '#1E3A5F',
       accentColorHex: json['accentColorHex']?.toString() ?? '#2563EB',
       footerNote:
@@ -756,7 +768,10 @@ class CongregationOfficialTemplates {
       '{CONGREGACAO}': congName,
       '{NUMERO}': congNumber.isEmpty ? '—' : congNumber,
       '{ENDERECO}': congregation.address.trim(),
-      '{TELEFONE}': congregation.phone.trim(),
+      '{TELEFONE}': OfficialHeaderProfile.formatBrPhone(
+        congregation.phone.trim(),
+      ),
+      '{EMAIL}': '',
       '{DATA}': effectiveDate,
       '{MES}': CongregationAccountsState.monthFullLabel(targetMonthKey),
       '{TRIMESTRE}': effQ,
@@ -852,6 +867,9 @@ class CongregationOfficialTemplates {
       mainTitle: _applyPlaceholders(letterhead.mainTitle, vars),
       addressLine1: _applyPlaceholders(letterhead.addressLine1, vars),
       addressLine2: _applyPlaceholders(letterhead.addressLine2, vars),
+      contactPhone: OfficialHeaderProfile.formatBrPhone(
+        _applyPlaceholders(letterhead.contactPhone, vars),
+      ),
       contactEmail: _applyPlaceholders(letterhead.contactEmail, vars),
       primaryColorHex: letterhead.primaryColorHex,
       accentColorHex: letterhead.accentColorHex,

@@ -1059,6 +1059,7 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
   late final TextEditingController _mainCtrl;
   late final TextEditingController _addr1Ctrl;
   late final TextEditingController _addr2Ctrl;
+  late final TextEditingController _phoneCtrl;
   late final TextEditingController _emailCtrl;
   late final TextEditingController _footerCtrl;
   late final TextEditingController _badgeTitleCtrl;
@@ -1079,6 +1080,7 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
     _mainCtrl = TextEditingController(text: e?.mainTitle ?? '');
     _addr1Ctrl = TextEditingController(text: e?.addressLine1 ?? '');
     _addr2Ctrl = TextEditingController(text: e?.addressLine2 ?? '');
+    _phoneCtrl = TextEditingController(text: e?.contactPhone ?? '');
     _emailCtrl = TextEditingController(text: e?.contactEmail ?? '');
     _footerCtrl = TextEditingController(text: e?.footerNote ?? '');
     _badgeTitleCtrl = TextEditingController(text: e?.badgeTitle ?? 'CONG.');
@@ -1098,6 +1100,7 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
     _mainCtrl.dispose();
     _addr1Ctrl.dispose();
     _addr2Ctrl.dispose();
+    _phoneCtrl.dispose();
     _emailCtrl.dispose();
     _footerCtrl.dispose();
     _badgeTitleCtrl.dispose();
@@ -1155,16 +1158,28 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
               ),
               const SizedBox(height: 8),
               TextField(
-                controller: _emailCtrl,
+                controller: _phoneCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'E-mail de Contato no Timbre',
+                  labelText: 'Telefone no Timbre (máscara automática)',
+                  hintText: 'Ex.: (16) 99343-4431',
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _emailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(
+                  labelText: 'E-mail da Congregação no Timbre',
                 ),
               ),
               const SizedBox(height: 8),
               TextField(
                 controller: _footerCtrl,
+                minLines: 2,
+                maxLines: 4,
                 decoration: const InputDecoration(
                   labelText: 'Nota Discreta de Rodapé (Opcional)',
+                  alignLabelWithHint: true,
                 ),
               ),
               const SizedBox(height: 10),
@@ -1366,6 +1381,7 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
                 mainTitle: _mainCtrl.text.trim(),
                 addressLine1: _addr1Ctrl.text.trim(),
                 addressLine2: _addr2Ctrl.text.trim(),
+                contactPhone: _phoneCtrl.text.trim(),
                 contactEmail: _emailCtrl.text.trim(),
                 primaryColorHex: _primaryHex,
                 accentColorHex: _accentHex,
