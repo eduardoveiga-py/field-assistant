@@ -249,6 +249,10 @@ class OfficialHeaderProfile {
   final bool showPageNumbers;
   final bool isDefault;
   final bool isEmptyHeader;
+  final String badgeTitle;
+  final String badgeValue;
+  final String logoPngBase64;
+  final String logoExampleId;
 
   const OfficialHeaderProfile({
     required this.id,
@@ -264,7 +268,14 @@ class OfficialHeaderProfile {
     this.showPageNumbers = false,
     this.isDefault = false,
     this.isEmptyHeader = false,
+    this.badgeTitle = 'CONG.',
+    this.badgeValue = '',
+    this.logoPngBase64 = '',
+    this.logoExampleId = '',
   });
+
+  bool get hasLogo =>
+      logoPngBase64.trim().isNotEmpty || logoExampleId.trim().isNotEmpty;
 
   OfficialHeaderProfile copyWith({
     String? id,
@@ -280,6 +291,10 @@ class OfficialHeaderProfile {
     bool? showPageNumbers,
     bool? isDefault,
     bool? isEmptyHeader,
+    String? badgeTitle,
+    String? badgeValue,
+    String? logoPngBase64,
+    String? logoExampleId,
   }) {
     return OfficialHeaderProfile(
       id: id ?? this.id,
@@ -295,14 +310,24 @@ class OfficialHeaderProfile {
       showPageNumbers: showPageNumbers ?? this.showPageNumbers,
       isDefault: isDefault ?? this.isDefault,
       isEmptyHeader: isEmptyHeader ?? this.isEmptyHeader,
+      badgeTitle: badgeTitle ?? this.badgeTitle,
+      badgeValue: badgeValue ?? this.badgeValue,
+      logoPngBase64: logoPngBase64 ?? this.logoPngBase64,
+      logoExampleId: logoExampleId ?? this.logoExampleId,
     );
   }
 
+  /// Valor exibido abaixo de `badgeTitle` no selo do estilo Executivo Minimalista.
+  /// Nunca duplica `'CONG.'`!
   String get extractedCode {
-    final m = RegExp(r'\((\d{4,})\)').firstMatch(topSubtitle);
-    if (m != null) return m.group(1)!;
-    final digits = RegExp(r'(\d{4,})').firstMatch(topSubtitle);
-    return digits?.group(1) ?? 'CONG.';
+    if (badgeValue.trim().isNotEmpty) return badgeValue.trim();
+    for (final src in [topSubtitle, mainTitle]) {
+      final m = RegExp(r'\((\d{4,})\)').firstMatch(src);
+      if (m != null) return m.group(1)!;
+      final digits = RegExp(r'(\d{4,})').firstMatch(src);
+      if (digits != null) return digits.group(1)!;
+    }
+    return '';
   }
 
   Map<String, dynamic> toJson() => {
@@ -319,6 +344,10 @@ class OfficialHeaderProfile {
     'showPageNumbers': showPageNumbers,
     'isDefault': isDefault,
     'isEmptyHeader': isEmptyHeader,
+    if (badgeTitle != 'CONG.') 'badgeTitle': badgeTitle,
+    if (badgeValue.isNotEmpty) 'badgeValue': badgeValue,
+    if (logoPngBase64.isNotEmpty) 'logoPngBase64': logoPngBase64,
+    if (logoExampleId.isNotEmpty) 'logoExampleId': logoExampleId,
   };
 
   factory OfficialHeaderProfile.fromJson(Map<String, dynamic> json) {
@@ -341,6 +370,10 @@ class OfficialHeaderProfile {
       showPageNumbers: json['showPageNumbers'] as bool? ?? false,
       isDefault: json['isDefault'] as bool? ?? false,
       isEmptyHeader: emptyFlag,
+      badgeTitle: (json['badgeTitle'] ?? 'CONG.').toString(),
+      badgeValue: (json['badgeValue'] ?? '').toString(),
+      logoPngBase64: (json['logoPngBase64'] ?? '').toString(),
+      logoExampleId: (json['logoExampleId'] ?? '').toString(),
     );
   }
 }

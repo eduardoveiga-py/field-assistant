@@ -376,6 +376,22 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                               ),
                             ),
                             IconButton(
+                              key: ValueKey('btn_save_att_accounts_$idx'),
+                              tooltip: 'Salvar em Contas (S-27b — padrão mês anterior)',
+                              icon: const Icon(
+                                Icons.account_balance_outlined,
+                                size: 18,
+                                color: AppTheme.primaryBlue,
+                              ),
+                              onPressed: () =>
+                                  _saveAttachmentToCongregationAccounts(
+                                    context,
+                                    msg,
+                                    att,
+                                    index: idx,
+                                  ),
+                            ),
+                            IconButton(
                               key: ValueKey('btn_archive_attachment_$idx'),
                               tooltip: 'Salvar nos Documentos / Google Drive Cifrado',
                               icon: const Icon(
@@ -832,6 +848,20 @@ extension _InboxEmailDetailPane on _InboxScreenState {
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  IconButton(
+                                    tooltip: 'Salvar em Contas (S-27b — padrão mês anterior)',
+                                    icon: const Icon(
+                                      Icons.account_balance_outlined,
+                                      color: AppTheme.primaryBlue,
+                                    ),
+                                    onPressed: () =>
+                                        _saveAttachmentToCongregationAccounts(
+                                          ctx,
+                                          msg,
+                                          att,
+                                          index: idx,
+                                        ),
+                                  ),
                                   IconButton(
                                     tooltip: 'Salvar nos Documentos / Google Drive Cifrado',
                                     icon: const Icon(

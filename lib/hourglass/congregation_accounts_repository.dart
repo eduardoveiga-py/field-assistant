@@ -234,6 +234,7 @@ class CongregationAccountsRepository {
     String notes = '',
     bool signed = false,
     bool autoRename = true,
+    Map<String, dynamic>? sourceMeta,
   }) async {
     final state = await loadState();
     final isNewBetelStmt =
@@ -296,6 +297,7 @@ class CongregationAccountsRepository {
       notes: notes,
       signed: signed,
       hasBinary: true,
+      sourceMeta: sourceMeta,
     );
     await saveState(state.copyWith(documents: [doc, ...state.documents]));
     return doc;
@@ -307,6 +309,7 @@ class CongregationAccountsRepository {
     required Uint8List newBytes,
     String? newFileName,
     bool? signed,
+    Map<String, dynamic>? sourceMeta,
   }) async {
     await _saveBinaryBytes(docId, newBytes);
     final state = await loadState();
@@ -327,6 +330,7 @@ class CongregationAccountsRepository {
         signed: isSigned,
         hasBinary: true,
         uploadedAt: DateTime.now().toUtc(),
+        sourceMeta: sourceMeta ?? d.sourceMeta,
       );
       return target!;
     }).toList();
@@ -774,11 +778,9 @@ class CongregationAccountsRepository {
       addUniqueFile(path, bytes);
     }
 
-    // 2. Aprovações Permanentes
+    // 2. Aprovações Permanentes — todos os arquivos juntos na raiz (sem subpastas)
     if (includePermanent) {
       for (final doc in state.docsForPermanent()) {
-        final folder =
-            permanentByKey[doc.slotKey]?.folderName ?? _sanitize(doc.slotKey);
         final bytes = await loadDocumentBytes(
           doc.id,
           fetchRemoteIfMissing: fetchMissingFromCloud,
@@ -788,7 +790,7 @@ class CongregationAccountsRepository {
           continue;
         }
         final path =
-            '02 Aprovações Permanentes/$folder/${_sanitizeFileName(doc.fileName)}';
+            '02 Aprovações Permanentes/${_sanitizeFileName(doc.fileName)}';
         addUniqueFile(path, bytes);
       }
     }

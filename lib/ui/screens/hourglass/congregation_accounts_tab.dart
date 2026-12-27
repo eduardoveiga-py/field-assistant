@@ -17,6 +17,7 @@ import '../../../hourglass/congregation_official_templates.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../hourglass/pdf_text_extractor.dart';
 import '../../../hourglass/reliable_file_picker.dart';
+import '../../../hourglass/s24_receipt_service.dart';
 import '../../../notifications/local_reminder_service.dart';
 import '../../../official_docs/official_doc_models.dart';
 import '../../../pdf/pdf_annotation_service.dart';
@@ -1549,25 +1550,57 @@ class _CongregationAccountsTabState
     return count;
   }
 
+  String? _defaultTemplateIdForSlot(String slotKey) => switch (slotKey) {
+    'resolucao_mensal' => 'builtin_resolucaoObraMundial',
+    'lista_aprovados_pagamento' => 'builtin_listaAprovadosPagamento',
+    'saldo_limite' => 'builtin_aprovacaoSaldoLimite',
+    'acordos_eletronicos' => 'builtin_acordoEletronico',
+    'aprovacao_depositos' => 'builtin_aprovacaoFrequenciaDepositos',
+    'limite_coordenador_cfsr' => 'builtin_limiteCoordenador',
+    'cartas_agradecimento' => 'builtin_cartaAgradecimentoDoador',
+    's25b' => 'builtin_termoAuditoriaS25b',
+    'despesas' => 'builtin_resolucaoUnicaDespesa',
+    _ => null,
+  };
+
   Future<void> _openTemplatesDialog(
     CongregationAccountsState state,
-    String targetMonthKey,
-  ) async {
+    String targetMonthKey, {
+    String? initialTemplateId,
+    int initialTabIndex = 0,
+    CongregationAccountDoc? existingDocToReplace,
+  }) async {
     final savedSigs = await SavedSignaturesStore.loadAll(
       ref.read(databaseProvider),
     );
     if (!mounted) return;
+
+    final meta = existingDocToReplace?.sourceMeta;
+    final effTplId = initialTemplateId ?? meta?['templateId']?.toString();
+    final effLhId = meta?['letterheadProfileId']?.toString();
 
     final result = await showCongregationTemplatesStudioDialog(
       context,
       state: state,
       congregation: widget.workspace.congregation,
       savedSignatures: savedSigs,
+      initialTemplateId: effTplId,
+      initialLetterheadProfileId: effLhId,
+      initialTabIndex: initialTabIndex,
+      initialDateBr: meta?['dateBr']?.toString(),
+      initialDonorName: meta?['donorName']?.toString(),
+      initialDonorAmountCents: (meta?['donorAmountCents'] as num?)?.toInt(),
+      initialAuditorName: meta?['auditorName']?.toString(),
+      initialCustomNotes: meta?['customNotes']?.toString(),
+      isUpdatingExistingDoc: existingDocToReplace != null,
     );
     if (result == null) return;
 
     final updatedState = state.copyWith(
       letterheadConfigJson: result.letterhead.toJson(),
+      letterheadProfilesJson: result.letterheadProfiles
+          .map((p) => p.toJson())
+          .toList(),
       customTemplatesJson: result.customTemplates
           .map((t) => t.toJson())
           .toList(),
@@ -1578,7 +1611,7 @@ class _CongregationAccountsTabState
     final tpl = result.generateTemplate;
     if (tpl == null) {
       _snack(
-        'Modelos, timbre, fontes e assinaturas salvos (sincronizados via E2EE)!',
+        'Modelos, timbres, logotipos e assinaturas salvos (sincronizados via E2EE)!',
       );
       return;
     }
@@ -1598,13 +1631,19 @@ class _CongregationAccountsTabState
         customDateBr: result.customDateBr,
       );
 
-      final isPerm = tpl.targetScope == AccountFolderScope.permanent;
+      final isPerm = existingDocToReplace != null
+          ? existingDocToReplace.scope == AccountFolderScope.permanent
+          : tpl.targetScope == AccountFolderScope.permanent;
+      final effScope = isPerm
+          ? AccountFolderScope.permanent
+          : AccountFolderScope.currentMonth;
       final periodKey = isPerm ? 'permanent' : targetMonthKey;
 
       Uint8List finalBytes = pdfBytes;
       bool signed = (tpl.signersOverride ?? result.letterhead.signers).any(
         (s) =>
             s.signaturePngBase64Override != null &&
+            s.signaturePngBase64Override != 'BLANK' &&
             s.signaturePngBase64Override!.trim().isNotEmpty,
       );
 
@@ -1612,16 +1651,13 @@ class _CongregationAccountsTabState
         final allTemplates = CongregationOfficialTemplates.resolveAllTemplates(
           updatedState,
         );
-        // Respeita o modo individual de cada signatário configurado no estúdio:
-        // - Cursiva do app (demais irmãos)
-        // - Assinatura oficial salva (PNG) quando necessário
-        // - Em branco ('BLANK') apenas para quem você quiser assinar/redimensionar/excluir no editor!
         if (!mounted) return;
         final edited = await showPdfSignatureDialog(
           context,
           db: ref.read(databaseProvider),
           sourceBytes: pdfBytes,
-          fileName: '${tpl.targetSlotKey}.pdf',
+          fileName:
+              existingDocToReplace?.fileName ?? '${tpl.targetSlotKey}.pdf',
           templateOptions: [
             for (final t in allTemplates) (id: t.id, label: t.title),
           ],
@@ -1656,29 +1692,589 @@ class _CongregationAccountsTabState
                 );
               },
         );
-        if (edited == null) return;
-        finalBytes = edited;
-        signed = true;
+        if (edited == null) {
+          if (!mounted) return;
+          final saveUnsigned = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Salvar PDF sem alterações?'),
+              content: const Text(
+                'Você fechou o editor de assinatura. Deseja salvar o PDF gerado na pasta mesmo assim para não perdê-lo?',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Descartar'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Salvar na pasta'),
+                ),
+              ],
+            ),
+          );
+          if (saveUnsigned != true) return;
+        } else {
+          finalBytes = edited;
+          signed = true;
+        }
       }
 
-      await _repo.addDocument(
-        scope: tpl.targetScope,
-        periodKey: periodKey,
-        slotKey: tpl.targetSlotKey,
-        fileName: '${tpl.targetSlotKey}.pdf',
-        mimeType: 'application/pdf',
-        bytes: finalBytes,
-        signed: signed,
-        autoRename: true,
-      );
-      _snack(
-        'Documento "${tpl.title}" gerado no padrão Cartas & Atas e salvo na pasta!',
-      );
+      final sourceMeta = <String, dynamic>{
+        'kind': 'template',
+        'templateId': tpl.id,
+        'letterheadProfileId': result.letterhead.id,
+        'dateBr': result.customDateBr,
+        'donorName': result.donorName,
+        'donorAmountCents': result.donorAmountCents,
+        'auditorName': result.auditorName,
+        'customNotes': result.customNotes,
+        'monthKey': targetMonthKey,
+      };
+
+      if (existingDocToReplace != null) {
+        await _repo.replaceDocumentBytes(
+          docId: existingDocToReplace.id,
+          newBytes: finalBytes,
+          newFileName: existingDocToReplace.fileName,
+          signed: signed,
+          sourceMeta: sourceMeta,
+        );
+        _snack(
+          '"${existingDocToReplace.fileName}" atualizado com o novo modelo/timbre!',
+        );
+      } else {
+        await _repo.addDocument(
+          scope: effScope,
+          periodKey: periodKey,
+          slotKey: tpl.targetSlotKey,
+          fileName: '${tpl.targetSlotKey}.pdf',
+          mimeType: 'application/pdf',
+          bytes: finalBytes,
+          signed: signed,
+          autoRename: true,
+          sourceMeta: sourceMeta,
+        );
+        _snack(
+          'Documento "${tpl.title}" gerado e salvo na pasta ${isPerm ? "Permanentes" : CongregationAccountsState.monthLabel(targetMonthKey)}!',
+        );
+      }
     } catch (e, st) {
       AppLogger.warning('Falha ao gerar documento oficial', e, st);
       _snack('Erro ao gerar documento: $e', error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _renameDoc(CongregationAccountDoc doc) async {
+    final ctrl = TextEditingController(text: doc.fileName);
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Renomear arquivo'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Novo nome (com extensão, ex.: .pdf)',
+            isDense: true,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Renomear'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (newName == null || newName.isEmpty || newName == doc.fileName) return;
+    await _repo.updateDocumentMeta(docId: doc.id, fileName: newName);
+    _snack('Arquivo renomeado para "$newName"!');
+  }
+
+  Future<void> _rotateDoc90(CongregationAccountDoc doc) async {
+    setState(() => _busy = true);
+    try {
+      final raw = await _repo.loadDocumentBytes(
+        doc.id,
+        fetchRemoteIfMissing: true,
+      );
+      if (raw == null || raw.isEmpty) {
+        _snack('Bytes do arquivo não disponíveis localmente.', error: true);
+        return;
+      }
+      final rotated = doc.isPdf
+          ? await PdfAnnotationService.rotatePdf90(raw)
+          : await PdfAnnotationService.rotateImage90(raw);
+      await _repo.replaceDocumentBytes(
+        docId: doc.id,
+        newBytes: rotated,
+        newFileName: doc.fileName,
+      );
+      _snack('"${doc.fileName}" girado 90° no sentido horário (sync E2EE)!');
+    } catch (e, st) {
+      AppLogger.warning('Falha ao girar arquivo 90°', e, st);
+      _snack('Erro ao girar arquivo: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openS24ReceiptsDialog(
+    CongregationAccountsState state,
+    String defaultMonthKey,
+  ) async {
+    var currentState = state;
+    await showDialog<void>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          final receipts = currentState.s24ReceiptsJson
+              .map((m) => S24ReceiptData.fromJson(m))
+              .where((r) => r.id.isNotEmpty)
+              .toList();
+          return AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.receipt_long_outlined, color: AppTheme.primaryBlue),
+                SizedBox(width: 8),
+                Expanded(child: Text('Recibos S-24 (S-24-T 05/21)')),
+              ],
+            ),
+            content: SizedBox(
+              width: 560,
+              height: 380,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.icon(
+                      icon: const Icon(Icons.add, size: 17),
+                      label: const Text('Novo Recibo S-24'),
+                      onPressed: () async {
+                        final saved = await _editSingleS24ReceiptDialog(
+                          currentState,
+                          null,
+                          defaultMonthKey,
+                        );
+                        if (saved != null) {
+                          currentState = saved;
+                          setDlg(() {});
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: receipts.isEmpty
+                        ? const Center(
+                            child: Text(
+                              'Nenhum recibo S-24 criado ainda.\nClique em "Novo Recibo S-24" para gerar idêntico ao formulário oficial.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.grey),
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: receipts.length,
+                            itemBuilder: (_, i) {
+                              final r = receipts[i];
+                              return Card(
+                                margin: const EdgeInsets.only(bottom: 6),
+                                child: ListTile(
+                                  dense: true,
+                                  leading: const Icon(
+                                    Icons.picture_as_pdf_outlined,
+                                    color: Colors.redAccent,
+                                  ),
+                                  title: Text(
+                                    '${r.type.label} · ${CongregationAccountsState.formatBrl(r.totalCents)}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    '${r.dateBr} · ${CongregationAccountsState.monthLabel(r.monthKey)}',
+                                  ),
+                                  trailing: Wrap(
+                                    spacing: 2,
+                                    children: [
+                                      IconButton(
+                                        tooltip: 'Editar e atualizar PDF',
+                                        icon: const Icon(
+                                          Icons.edit_outlined,
+                                          size: 18,
+                                        ),
+                                        onPressed: () async {
+                                          final saved =
+                                              await _editSingleS24ReceiptDialog(
+                                                currentState,
+                                                r,
+                                                defaultMonthKey,
+                                              );
+                                          if (saved != null) {
+                                            currentState = saved;
+                                            setDlg(() {});
+                                          }
+                                        },
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Excluir recibo',
+                                        icon: const Icon(
+                                          Icons.delete_outline,
+                                          size: 18,
+                                          color: Colors.redAccent,
+                                        ),
+                                        onPressed: () async {
+                                          final nextList = currentState
+                                              .s24ReceiptsJson
+                                              .where(
+                                                (m) =>
+                                                    m['id']?.toString() != r.id,
+                                              )
+                                              .toList();
+                                          if (r.linkedDocId != null &&
+                                              r.linkedDocId!.isNotEmpty) {
+                                            await _repo.deleteDocument(
+                                              r.linkedDocId!,
+                                            );
+                                          }
+                                          final fresh = await _repo.loadState();
+                                          final updated = fresh.copyWith(
+                                            s24ReceiptsJson: nextList,
+                                          );
+                                          await _repo.saveState(updated);
+                                          currentState = updated;
+                                          setDlg(() {});
+                                          _snack('Recibo S-24 excluído.');
+                                        },
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx),
+                child: const Text('Fechar'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<CongregationAccountsState?> _editSingleS24ReceiptDialog(
+    CongregationAccountsState state,
+    S24ReceiptData? existing,
+    String defaultMonthKey,
+  ) async {
+    final now = DateTime.now();
+    final currentMonthKey =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    final initMonth = existing?.monthKey.isNotEmpty == true
+        ? existing!.monthKey
+        : currentMonthKey;
+    final monthOptions = <String>{
+      currentMonthKey,
+      defaultMonthKey,
+      ...state.currentMonths,
+      initMonth,
+    }.toList()..sort((a, b) => b.compareTo(a));
+
+    var type = existing?.type ?? S24ReceiptType.donativo;
+    var monthKey = initMonth;
+    final dateCtrl = TextEditingController(
+      text: existing?.dateBr.isNotEmpty == true
+          ? existing!.dateBr
+          : '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}',
+    );
+    final wwCtrl = TextEditingController(
+      text: _formatCentsInput(existing?.worldWorkCents ?? 0),
+    );
+    final localCtrl = TextEditingController(
+      text: _formatCentsInput(existing?.localCongregationCents ?? 0),
+    );
+    final eDescCtrls = List.generate(
+      3,
+      (i) => TextEditingController(
+        text: (existing != null && i < existing.extraLines.length)
+            ? existing.extraLines[i].description
+            : '',
+      ),
+    );
+    final eValCtrls = List.generate(
+      3,
+      (i) => TextEditingController(
+        text: _formatCentsInput(
+          (existing != null && i < existing.extraLines.length)
+              ? existing.extraLines[i].amountCents
+              : 0,
+        ),
+      ),
+    );
+    final filledCtrl = TextEditingController(
+      text: existing?.filledBy.isNotEmpty == true
+          ? existing!.filledBy
+          : state.autoAccountsServantName,
+    );
+    final checkedCtrl = TextEditingController(
+      text: existing?.checkedBy.isNotEmpty == true
+          ? existing!.checkedBy
+          : state.autoSecretaryName,
+    );
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, setDlg) {
+          final totalCents =
+              _parseCentsInput(wwCtrl.text) +
+              _parseCentsInput(localCtrl.text) +
+              eValCtrls.fold<int>(0, (s, c) => s + _parseCentsInput(c.text));
+          return AlertDialog(
+            title: Text(
+              existing == null ? 'Novo Recibo S-24' : 'Editar Recibo S-24',
+            ),
+            content: SizedBox(
+              width: 520,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: monthKey,
+                            decoration: const InputDecoration(
+                              labelText: 'Salvar no mês',
+                              isDense: true,
+                            ),
+                            items: [
+                              for (final m in monthOptions)
+                                DropdownMenuItem(
+                                  value: m,
+                                  child: Text(
+                                    CongregationAccountsState.monthLabel(m),
+                                  ),
+                                ),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) setDlg(() => monthKey = v);
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: dateCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Data (DD/MM/AAAA)',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Escolha o tipo:',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final t in S24ReceiptType.values)
+                          ChoiceChip(
+                            label: Text(t.label),
+                            selected: type == t,
+                            onSelected: (_) => setDlg(() => type = t),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _moneyField(
+                      wwCtrl,
+                      'Donativos — Obra mundial',
+                      onChanged: (_) => setDlg(() {}),
+                    ),
+                    _moneyField(
+                      localCtrl,
+                      'Donativos — Despesas da congregação local',
+                      onChanged: (_) => setDlg(() {}),
+                    ),
+                    for (int i = 0; i < 3; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: TextField(
+                                controller: eDescCtrls[i],
+                                decoration: InputDecoration(
+                                  labelText: 'Linha adicional ${i + 1}',
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              flex: 2,
+                              child: TextField(
+                                controller: eValCtrls[i],
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                inputFormatters: const [
+                                  BrazilCurrencyInputFormatter(),
+                                ],
+                                onChanged: (_) => setDlg(() {}),
+                                decoration: const InputDecoration(
+                                  labelText: 'Valor',
+                                  prefixText: 'R\$ ',
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        'TOTAL: ${CongregationAccountsState.formatBrl(totalCents)}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: filledCtrl,
+                            decoration: const InputDecoration(
+                              labelText: '(Preenchido por)',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: checkedCtrl,
+                            decoration: const InputDecoration(
+                              labelText: '(Conferido por)',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.picture_as_pdf_outlined, size: 17),
+                label: const Text('Gerar e Salvar S-24'),
+                onPressed: () => Navigator.pop(ctx, true),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (confirmed != true) return null;
+    final receiptId = existing?.id ?? 's24_${_uuid.v4().substring(0, 8)}';
+    final draft = S24ReceiptData(
+      id: receiptId,
+      monthKey: monthKey,
+      dateBr: dateCtrl.text.trim(),
+      type: type,
+      worldWorkCents: _parseCentsInput(wwCtrl.text),
+      localCongregationCents: _parseCentsInput(localCtrl.text),
+      extraLines: [
+        for (int i = 0; i < 3; i++)
+          (
+            description: eDescCtrls[i].text.trim(),
+            amountCents: _parseCentsInput(eValCtrls[i].text),
+          ),
+      ],
+      filledBy: filledCtrl.text.trim(),
+      checkedBy: checkedCtrl.text.trim(),
+      linkedDocId: existing?.linkedDocId,
+    );
+
+    try {
+      final pdfBytes = await S24ReceiptPdfService.generatePdfBytes(draft);
+      String docId;
+      final existingLinkedId = existing?.linkedDocId;
+      if (existingLinkedId != null &&
+          state.documents.any((d) => d.id == existingLinkedId)) {
+        docId = existingLinkedId;
+        await _repo.replaceDocumentBytes(
+          docId: docId,
+          newBytes: pdfBytes,
+          sourceMeta: {'kind': 's24', 'receiptId': receiptId},
+        );
+      } else {
+        final savedDoc = await _repo.addDocument(
+          scope: AccountFolderScope.currentMonth,
+          periodKey: monthKey,
+          slotKey: type.targetSlotKey,
+          fileName: 'S-24_${monthKey}_${type.name}.pdf',
+          mimeType: 'application/pdf',
+          bytes: pdfBytes,
+          notes: 'Recibo S-24 (${type.label} · ${draft.dateBr})',
+          autoRename: true,
+          sourceMeta: {'kind': 's24', 'receiptId': receiptId},
+        );
+        docId = savedDoc.id;
+      }
+      final savedReceipt = draft.copyWith(linkedDocId: docId);
+      final fresh = await _repo.loadState();
+      final nextList = [
+        savedReceipt.toJson(),
+        ...fresh.s24ReceiptsJson.where((m) => m['id']?.toString() != receiptId),
+      ];
+      final updated = fresh.copyWith(s24ReceiptsJson: nextList);
+      await _repo.saveState(updated);
+      _snack(
+        'Recibo S-24 (${CongregationAccountsState.formatBrl(draft.totalCents)}) salvo em ${CongregationAccountsState.monthLabel(monthKey)}!',
+      );
+      return updated;
+    } catch (e, st) {
+      AppLogger.warning('Falha ao gerar recibo S-24', e, st);
+      _snack('Erro ao gerar recibo S-24: $e', error: true);
+      return null;
     }
   }
 
@@ -1928,6 +2524,24 @@ class _CongregationAccountsTabState
                 onPressed: _busy
                     ? null
                     : () => _openTemplatesDialog(state, effectiveMonth),
+              ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.palette_outlined, size: 17),
+                label: const Text('Timbres'),
+                onPressed: _busy
+                    ? null
+                    : () => _openTemplatesDialog(
+                        state,
+                        effectiveMonth,
+                        initialTabIndex: 1,
+                      ),
+              ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.receipt_long_outlined, size: 17),
+                label: const Text('Recibo S-24'),
+                onPressed: _busy
+                    ? null
+                    : () => _openS24ReceiptsDialog(state, effectiveMonth),
               ),
               OutlinedButton.icon(
                 icon: const Icon(Icons.draw_outlined, size: 17),
@@ -2495,6 +3109,7 @@ class _CongregationAccountsTabState
             periodKey: 'permanent',
             spec: spec,
             docs: docs.where((d) => d.slotKey == spec.key).toList(),
+            state: state,
           ),
       ],
     );
@@ -2725,6 +3340,20 @@ class _CongregationAccountsTabState
                   spacing: 6,
                   runSpacing: 4,
                   children: [
+                    if (scope == AccountFolderScope.permanent && state != null)
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.add_circle_outline, size: 16),
+                        label: const Text('Criar PDF'),
+                        onPressed: _busy
+                            ? null
+                            : () => _openTemplatesDialog(
+                                state,
+                                state.last12Months.first,
+                                initialTemplateId: _defaultTemplateIdForSlot(
+                                  spec.key,
+                                ),
+                              ),
+                      ),
                     if (!spec.storeInMonthRoot)
                       OutlinedButton.icon(
                         icon: const Icon(
@@ -3296,10 +3925,40 @@ class _CongregationAccountsTabState
             ),
           if (doc.isPdf || doc.isImage)
             IconButton(
+              tooltip: 'Girar 90° (horário)',
+              icon: const Icon(Icons.rotate_right_rounded, size: 18),
+              onPressed: _busy ? null : () => _rotateDoc90(doc),
+            ),
+          if (doc.isPdf || doc.isImage)
+            IconButton(
               tooltip: 'Assinar / Rubricar PDF',
               icon: const Icon(Icons.draw_outlined, size: 18),
               onPressed: () => _signDoc(doc),
             ),
+          if (doc.sourceMeta?['kind'] == 'template' ||
+              (doc.scope == AccountFolderScope.permanent && doc.isPdf))
+            IconButton(
+              tooltip: 'Atualizar / Trocar Modelo ou Timbre',
+              icon: const Icon(Icons.tune_outlined, size: 18),
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      final st = await _repo.loadState();
+                      if (!mounted) return;
+                      await _openTemplatesDialog(
+                        st,
+                        doc.normalizedMonthKey.length == 7
+                            ? doc.normalizedMonthKey
+                            : st.last12Months.first,
+                        existingDocToReplace: doc,
+                      );
+                    },
+            ),
+          IconButton(
+            tooltip: 'Renomear arquivo',
+            icon: const Icon(Icons.drive_file_rename_outline, size: 18),
+            onPressed: _busy ? null : () => _renameDoc(doc),
+          ),
           IconButton(
             tooltip: 'Observação',
             icon: const Icon(Icons.note_alt_outlined, size: 18),

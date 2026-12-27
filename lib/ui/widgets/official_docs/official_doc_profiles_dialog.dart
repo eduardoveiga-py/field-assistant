@@ -12,6 +12,7 @@ import '../../../official_docs/official_doc_fonts.dart';
 import '../../../official_docs/official_doc_manager.dart';
 import '../../../official_docs/official_doc_models.dart';
 import '../../../official_docs/official_doc_presets.dart';
+import '../../../official_docs/official_logo_examples.dart';
 import '../../../reports/binary_file_saver.dart';
 import '../../providers.dart';
 import '../searchable_select.dart';
@@ -1060,10 +1061,14 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
   late final TextEditingController _addr2Ctrl;
   late final TextEditingController _emailCtrl;
   late final TextEditingController _footerCtrl;
+  late final TextEditingController _badgeTitleCtrl;
+  late final TextEditingController _badgeValueCtrl;
   late String _primaryHex;
   late String _accentHex;
   late bool _showPages;
   late bool _isDefault;
+  late String _logoPngBase64;
+  late String _logoExampleId;
 
   @override
   void initState() {
@@ -1076,10 +1081,14 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
     _addr2Ctrl = TextEditingController(text: e?.addressLine2 ?? '');
     _emailCtrl = TextEditingController(text: e?.contactEmail ?? '');
     _footerCtrl = TextEditingController(text: e?.footerNote ?? '');
+    _badgeTitleCtrl = TextEditingController(text: e?.badgeTitle ?? 'CONG.');
+    _badgeValueCtrl = TextEditingController(text: e?.badgeValue ?? '');
     _primaryHex = e?.primaryColorHex ?? '#1D4ED8';
     _accentHex = e?.accentColorHex ?? '#0F766E';
     _showPages = e?.showPageNumbers ?? false;
     _isDefault = e?.isDefault ?? false;
+    _logoPngBase64 = e?.logoPngBase64 ?? '';
+    _logoExampleId = e?.logoExampleId ?? '';
   }
 
   @override
@@ -1091,6 +1100,8 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
     _addr2Ctrl.dispose();
     _emailCtrl.dispose();
     _footerCtrl.dispose();
+    _badgeTitleCtrl.dispose();
+    _badgeValueCtrl.dispose();
     super.dispose();
   }
 
@@ -1155,6 +1166,92 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
                 decoration: const InputDecoration(
                   labelText: 'Nota Discreta de Rodapé (Opcional)',
                 ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _badgeTitleCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Rótulo do Selo (Linha 1)',
+                        hintText: 'Ex.: CONG.',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _badgeValueCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Número no Selo (Linha 2)',
+                        hintText: 'Ex.: 154484',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  OfficialLogoExample.buildPreview(
+                    logoPngBase64: _logoPngBase64,
+                    logoExampleId: _logoExampleId,
+                    primaryColorHex: _primaryHex,
+                    accentColorHex: _accentHex,
+                    size: 40,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.upload_outlined, size: 16),
+                          label: const Text('Logotipo'),
+                          onPressed: () async {
+                            final picked = await FilePicker.pickFiles(
+                              type: FileType.image,
+                            );
+                            if (picked.isEmpty || !mounted) return;
+                            final bytes = await picked.first.readAsBytes();
+                            if (bytes.isEmpty || !mounted) return;
+                            setState(() {
+                              _logoPngBase64 = base64Encode(bytes);
+                              _logoExampleId = '';
+                            });
+                          },
+                        ),
+                        for (final ex in OfficialLogoExample.all)
+                          ChoiceChip(
+                            label: Text(
+                              ex.id == OfficialLogoExample.emblemaCircularId
+                                  ? 'Ex. 1: Circular'
+                                  : 'Ex. 2: Moderno',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            selected:
+                                _logoPngBase64.isEmpty &&
+                                _logoExampleId == ex.id,
+                            onSelected: (v) => setState(() {
+                              _logoPngBase64 = '';
+                              _logoExampleId = v ? ex.id : '';
+                            }),
+                          ),
+                        if (_logoPngBase64.isNotEmpty ||
+                            _logoExampleId.isNotEmpty)
+                          TextButton(
+                            onPressed: () => setState(() {
+                              _logoPngBase64 = '';
+                              _logoExampleId = '';
+                            }),
+                            child: const Text('Sem logo'),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
               Row(
@@ -1275,6 +1372,12 @@ class _HeaderEditDialogState extends State<_HeaderEditDialog> {
                 footerNote: _footerCtrl.text.trim(),
                 showPageNumbers: _showPages,
                 isDefault: _isDefault,
+                badgeTitle: _badgeTitleCtrl.text.trim().isEmpty
+                    ? 'CONG.'
+                    : _badgeTitleCtrl.text.trim(),
+                badgeValue: _badgeValueCtrl.text.trim(),
+                logoPngBase64: _logoPngBase64,
+                logoExampleId: _logoExampleId,
               ),
             );
           },

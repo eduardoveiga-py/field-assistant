@@ -1078,19 +1078,55 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
       codec.dispose();
     } catch (_) {}
     if (!mounted) return;
+    double posX = 0.56;
+    double posY = 0.78;
+    double widthScale = sig.isInitials ? 0.14 : 0.24;
+    if (_pages.isNotEmpty && _currentPage < _pages.length) {
+      final detected = await PdfAnnotationService.detectAutoSignaturePosition(
+        _pages[_currentPage],
+        aspectRatio: ar,
+      );
+      posX = detected.posX;
+      posY = detected.posY;
+      widthScale = sig.isInitials
+          ? (detected.widthScale * 0.65).clamp(0.08, 0.22)
+          : detected.widthScale;
+    }
+    if (!mounted) return;
     final ann = PdfOverlayAnnotation(
       id: _uuid.v4(),
       pageIndex: _currentPage,
       kind: PdfOverlayKind.signature,
-      posX: 0.56,
-      posY: 0.78,
-      widthScale: sig.isInitials ? 0.14 : 0.24,
+      posX: posX,
+      posY: posY,
+      widthScale: widthScale,
       aspectRatio: ar,
       imageBytes: bytes,
     );
     setState(() {
       _annotations.add(ann);
       _selectedId = ann.id;
+    });
+  }
+
+  Future<void> _autoPlaceSelected() async {
+    final sel = _selected;
+    if (sel == null || _pages.isEmpty || sel.pageIndex >= _pages.length) return;
+    final detected = await PdfAnnotationService.detectAutoSignaturePosition(
+      _pages[sel.pageIndex],
+      aspectRatio: sel.aspectRatio,
+    );
+    if (!mounted) return;
+    setState(() {
+      final idx = _annotations.indexWhere((e) => e.id == sel.id);
+      if (idx == -1) return;
+      _annotations[idx] = sel.copyWith(
+        posX: detected.posX,
+        posY: detected.posY,
+        widthScale: sel.kind == PdfOverlayKind.signature
+            ? detected.widthScale
+            : sel.widthScale,
+      );
     });
   }
 
@@ -1639,21 +1675,55 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
                                     child: Stack(
                                       children: [
                                         Positioned.fill(
-                                          child: GestureDetector(
-                                            onTap: () => setState(
-                                              () => _selectedId = null,
-                                            ),
-                                            child: Image.memory(
-                                              currentPageObj.pngBytes,
-                                              fit: BoxFit.fill,
+                                          child: RepaintBoundary(
+                                            child: GestureDetector(
+                                              onTap: () => setState(
+                                                () => _selectedId = null,
+                                              ),
+                                              child: Image.memory(
+                                                currentPageObj.pngBytes,
+                                                fit: BoxFit.fill,
+                                                gaplessPlayback: true,
+                                              ),
                                             ),
                                           ),
                                         ),
                                         for (final ann in pageAnns)
-                                          _buildDraggableOverlay(
-                                            ann,
-                                            pageW,
-                                            pageH,
+                                          _DraggablePdfOverlay(
+                                            key: ValueKey('ov_${ann.id}'),
+                                            ann: ann,
+                                            isSelected: ann.id == _selectedId,
+                                            pageW: pageW,
+                                            pageH: pageH,
+                                            onSelect: () => setState(
+                                              () => _selectedId = ann.id,
+                                            ),
+                                            onDragStateChanged: (dragging) {
+                                              if (_isDraggingOverlay !=
+                                                  dragging) {
+                                                setState(
+                                                  () => _isDraggingOverlay =
+                                                      dragging,
+                                                );
+                                              }
+                                            },
+                                            onCommitPosition: (nx, ny) {
+                                              final idx = _annotations
+                                                  .indexWhere(
+                                                    (e) => e.id == ann.id,
+                                                  );
+                                              if (idx != -1) {
+                                                setState(() {
+                                                  _selectedId = ann.id;
+                                                  _annotations[idx] =
+                                                      _annotations[idx]
+                                                          .copyWith(
+                                                            posX: nx,
+                                                            posY: ny,
+                                                          );
+                                                });
+                                              }
+                                            },
                                           ),
                                       ],
                                     ),
@@ -1744,6 +1814,11 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
                         ),
                       ],
                     ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.auto_fix_high_outlined, size: 17),
+                      label: const Text('Posicionar automático'),
+                      onPressed: _autoPlaceSelected,
+                    ),
                     if (_pages.length > 1)
                       TextButton.icon(
                         icon: const Icon(Icons.copy_all_outlined, size: 17),
@@ -1816,31 +1891,74 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
       ),
     );
   }
+}
 
-  Widget _buildDraggableOverlay(
-    PdfOverlayAnnotation ann,
-    double pageW,
-    double pageH,
-  ) {
-    final isSelected = ann.id == _selectedId;
-    final left = ann.posX * pageW;
-    final top = ann.posY * pageH;
+/// Overlay isolado que atualiza apenas a própria posição em `60 FPS` durante o arraste,
+/// evitando reconstruir a página PDF e o `InteractiveViewer` a cada pixel movido.
+class _DraggablePdfOverlay extends StatefulWidget {
+  final PdfOverlayAnnotation ann;
+  final bool isSelected;
+  final double pageW;
+  final double pageH;
+  final VoidCallback onSelect;
+  final ValueChanged<bool> onDragStateChanged;
+  final void Function(double posX, double posY) onCommitPosition;
+
+  const _DraggablePdfOverlay({
+    super.key,
+    required this.ann,
+    required this.isSelected,
+    required this.pageW,
+    required this.pageH,
+    required this.onSelect,
+    required this.onDragStateChanged,
+    required this.onCommitPosition,
+  });
+
+  @override
+  State<_DraggablePdfOverlay> createState() => _DraggablePdfOverlayState();
+}
+
+class _DraggablePdfOverlayState extends State<_DraggablePdfOverlay> {
+  double? _dragX;
+  double? _dragY;
+
+  @override
+  void didUpdateWidget(covariant _DraggablePdfOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_dragX == null && _dragY == null) return;
+    if (oldWidget.ann.posX != widget.ann.posX ||
+        oldWidget.ann.posY != widget.ann.posY) {
+      _dragX = null;
+      _dragY = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ann = widget.ann;
+    final left = (_dragX ?? ann.posX) * widget.pageW;
+    final top = (_dragY ?? ann.posY) * widget.pageH;
 
     Widget child;
     if (ann.kind == PdfOverlayKind.signature && ann.imageBytes != null) {
-      final w = ann.widthScale * pageW;
+      final w = ann.widthScale * widget.pageW;
       final h = w / ann.aspectRatio;
       child = SizedBox(
         width: w,
         height: h,
-        child: Image.memory(ann.imageBytes!, fit: BoxFit.contain),
+        child: Image.memory(
+          ann.imageBytes!,
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+        ),
       );
     } else {
       child = Text(
         ann.text ?? '',
         style: TextStyle(
           color: Color(ann.colorArgb),
-          fontSize: (ann.fontSizePt / 595.28) * pageW,
+          fontSize: (ann.fontSizePt / 595.28) * widget.pageW,
           fontWeight: ann.bold ? FontWeight.bold : FontWeight.normal,
         ),
       );
@@ -1849,43 +1967,57 @@ class _PdfSignatureEditorDialogState extends State<_PdfSignatureEditorDialog> {
     return Positioned(
       left: left,
       top: top,
-      child: GestureDetector(
-        onTap: () => setState(() => _selectedId = ann.id),
-        onPanStart: (_) => setState(() {
-          _isDraggingOverlay = true;
-          _selectedId = ann.id;
-        }),
-        onPanEnd: (_) => setState(() => _isDraggingOverlay = false),
-        onPanCancel: () => setState(() => _isDraggingOverlay = false),
-        onPanUpdate: (details) {
-          setState(() {
-            _selectedId = ann.id;
-            final idx = _annotations.indexWhere((e) => e.id == ann.id);
-            if (idx == -1) return;
-            final nx = (ann.posX + details.delta.dx / pageW)
-                .clamp(0.0, 0.94)
-                .toDouble();
-            final ny = (ann.posY + details.delta.dy / pageH)
-                .clamp(0.0, 0.94)
-                .toDouble();
-            _annotations[idx] = ann.copyWith(posX: nx, posY: ny);
-          });
-        },
-        child: Container(
-          padding: const EdgeInsets.all(2),
-          decoration: BoxDecoration(
-            border: isSelected
-                ? Border.all(color: AppTheme.primaryBlue, width: 1.5)
-                : Border.all(
-                    color: AppTheme.primaryBlue.withValues(alpha: 0.25),
-                    width: 1,
-                  ),
-            borderRadius: BorderRadius.circular(4),
-            color: isSelected
-                ? AppTheme.primaryBlue.withValues(alpha: 0.06)
-                : Colors.transparent,
+      child: RepaintBoundary(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onSelect,
+          onPanStart: (_) {
+            _dragX = ann.posX;
+            _dragY = ann.posY;
+            widget.onDragStateChanged(true);
+            widget.onSelect();
+          },
+          onPanUpdate: (details) {
+            setState(() {
+              _dragX = ((_dragX ?? ann.posX) + details.delta.dx / widget.pageW)
+                  .clamp(0.0, 0.94)
+                  .toDouble();
+              _dragY = ((_dragY ?? ann.posY) + details.delta.dy / widget.pageH)
+                  .clamp(0.0, 0.94)
+                  .toDouble();
+            });
+          },
+          onPanEnd: (_) {
+            final fx = _dragX ?? ann.posX;
+            final fy = _dragY ?? ann.posY;
+            _dragX = null;
+            _dragY = null;
+            widget.onDragStateChanged(false);
+            widget.onCommitPosition(fx, fy);
+          },
+          onPanCancel: () {
+            setState(() {
+              _dragX = null;
+              _dragY = null;
+            });
+            widget.onDragStateChanged(false);
+          },
+          child: Container(
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              border: widget.isSelected
+                  ? Border.all(color: AppTheme.primaryBlue, width: 1.5)
+                  : Border.all(
+                      color: AppTheme.primaryBlue.withValues(alpha: 0.25),
+                      width: 1,
+                    ),
+              borderRadius: BorderRadius.circular(4),
+              color: widget.isSelected
+                  ? AppTheme.primaryBlue.withValues(alpha: 0.06)
+                  : Colors.transparent,
+            ),
+            child: child,
           ),
-          child: child,
         ),
       ),
     );

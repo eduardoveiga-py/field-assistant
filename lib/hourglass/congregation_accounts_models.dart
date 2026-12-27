@@ -491,6 +491,7 @@ class CongregationAccountDoc {
   final String notes;
   final bool signed;
   final bool hasBinary;
+  final Map<String, dynamic>? sourceMeta;
 
   const CongregationAccountDoc({
     required this.id,
@@ -505,6 +506,7 @@ class CongregationAccountDoc {
     this.notes = '',
     this.signed = false,
     this.hasBinary = true,
+    this.sourceMeta,
   });
 
   /// Extrai sempre o `YYYY-MM` puro, mesmo quando `periodKey` é `AS_2027/2026-11`.
@@ -537,6 +539,8 @@ class CongregationAccountDoc {
     String? notes,
     bool? signed,
     bool? hasBinary,
+    Map<String, dynamic>? sourceMeta,
+    bool clearSourceMeta = false,
   }) {
     return CongregationAccountDoc(
       id: id ?? this.id,
@@ -551,6 +555,7 @@ class CongregationAccountDoc {
       notes: notes ?? this.notes,
       signed: signed ?? this.signed,
       hasBinary: hasBinary ?? this.hasBinary,
+      sourceMeta: clearSourceMeta ? null : (sourceMeta ?? this.sourceMeta),
     );
   }
 
@@ -567,10 +572,12 @@ class CongregationAccountDoc {
     'notes': notes,
     'signed': signed,
     'hasBinary': hasBinary,
+    if (sourceMeta != null) 'sourceMeta': sourceMeta,
   };
 
   factory CongregationAccountDoc.fromJson(Map<String, dynamic> json) {
     final fname = json['fileName']?.toString() ?? 'documento';
+    final smRaw = json['sourceMeta'];
     return CongregationAccountDoc(
       id: json['id']?.toString() ?? '',
       scope: AccountFolderScope.fromId(json['scope']?.toString()),
@@ -586,6 +593,7 @@ class CongregationAccountDoc {
       notes: json['notes']?.toString() ?? '',
       signed: json['signed'] == true,
       hasBinary: json['hasBinary'] != false,
+      sourceMeta: smRaw is Map ? Map<String, dynamic>.from(smRaw) : null,
     );
   }
 }
@@ -1030,6 +1038,15 @@ class CongregationAccountsState {
       sectionRef: '§ 20.3, Ap. C § 3, § 51.6',
       required: false,
     ),
+    AccountSlotSpec(
+      key: 'outros_permanentes',
+      folderName: '',
+      shortCode: 'Outro Documento',
+      title: 'Outros Documentos Permanentes',
+      description: 'Atas, autorizações, acordos adicionais e demais documentos fora dos itens padrão acima.',
+      sectionRef: '§ 51 (extras)',
+      required: false,
+    ),
   ];
 
   static const List<S26SymbolInfo> s26Symbols = [
@@ -1102,8 +1119,10 @@ class CongregationAccountsState {
   final List<CongregationQuarterAudit> audits;
   final List<CongregationAccountReminder> reminders;
   final Map<String, dynamic>? letterheadConfigJson;
+  final List<Map<String, dynamic>> letterheadProfilesJson;
   final List<Map<String, dynamic>> customTemplatesJson;
   final Map<String, Map<String, dynamic>> templateOverridesJson;
+  final List<Map<String, dynamic>> s24ReceiptsJson;
 
   const CongregationAccountsState({
     this.congregationName = '',
@@ -1130,8 +1149,10 @@ class CongregationAccountsState {
     this.audits = const [],
     this.reminders = const [],
     this.letterheadConfigJson,
+    this.letterheadProfilesJson = const [],
     this.customTemplatesJson = const [],
     this.templateOverridesJson = const {},
+    this.s24ReceiptsJson = const [],
   });
 
   /// **Arquivo Corrente oficial (S-27b):**
@@ -2189,8 +2210,10 @@ class CongregationAccountsState {
     List<CongregationQuarterAudit>? audits,
     List<CongregationAccountReminder>? reminders,
     Map<String, dynamic>? letterheadConfigJson,
+    List<Map<String, dynamic>>? letterheadProfilesJson,
     List<Map<String, dynamic>>? customTemplatesJson,
     Map<String, Map<String, dynamic>>? templateOverridesJson,
+    List<Map<String, dynamic>>? s24ReceiptsJson,
   }) {
     return CongregationAccountsState(
       congregationName: congregationName ?? this.congregationName,
@@ -2229,9 +2252,12 @@ class CongregationAccountsState {
       audits: audits ?? this.audits,
       reminders: reminders ?? this.reminders,
       letterheadConfigJson: letterheadConfigJson ?? this.letterheadConfigJson,
+      letterheadProfilesJson:
+          letterheadProfilesJson ?? this.letterheadProfilesJson,
       customTemplatesJson: customTemplatesJson ?? this.customTemplatesJson,
       templateOverridesJson:
           templateOverridesJson ?? this.templateOverridesJson,
+      s24ReceiptsJson: s24ReceiptsJson ?? this.s24ReceiptsJson,
     );
   }
 
@@ -2264,10 +2290,13 @@ class CongregationAccountsState {
     'reminders': reminders.map((r) => r.toJson()).toList(),
     if (letterheadConfigJson != null)
       'letterheadConfigJson': letterheadConfigJson,
+    if (letterheadProfilesJson.isNotEmpty)
+      'letterheadProfilesJson': letterheadProfilesJson,
     if (customTemplatesJson.isNotEmpty)
       'customTemplatesJson': customTemplatesJson,
     if (templateOverridesJson.isNotEmpty)
       'templateOverridesJson': templateOverridesJson,
+    if (s24ReceiptsJson.isNotEmpty) 's24ReceiptsJson': s24ReceiptsJson,
   };
 
   factory CongregationAccountsState.fromJson(Map<String, dynamic> json) {
@@ -2279,8 +2308,10 @@ class CongregationAccountsState {
     final remRaw = json['reminders'];
     final payersRaw = json['approvedPayers'];
     final lhRaw = json['letterheadConfigJson'];
+    final lhProfilesRaw = json['letterheadProfilesJson'];
     final customTplRaw = json['customTemplatesJson'];
     final overrideTplRaw = json['templateOverridesJson'];
+    final s24Raw = json['s24ReceiptsJson'];
 
     final parsedOverrides = <String, Map<String, dynamic>>{};
     if (overrideTplRaw is Map) {
@@ -2390,6 +2421,12 @@ class CongregationAccountsState {
       letterheadConfigJson: lhRaw is Map
           ? Map<String, dynamic>.from(lhRaw)
           : null,
+      letterheadProfilesJson: lhProfilesRaw is List
+          ? lhProfilesRaw
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+          : const [],
       customTemplatesJson: customTplRaw is List
           ? customTplRaw
                 .whereType<Map>()
@@ -2397,6 +2434,12 @@ class CongregationAccountsState {
                 .toList()
           : const [],
       templateOverridesJson: parsedOverrides,
+      s24ReceiptsJson: s24Raw is List
+          ? s24Raw
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+          : const [],
     );
   }
 

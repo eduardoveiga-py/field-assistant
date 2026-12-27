@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -688,7 +689,7 @@ class PdfAnnotationService {
     if (ann.kind == PdfOverlayKind.signature &&
         ann.imageBytes != null &&
         ann.imageBytes!.isNotEmpty) {
-      final w = (ann.widthScale.clamp(0.06, 0.85).toDouble()) * pageWidthPt;
+      final w = (ann.widthScale.clamp(0.04, 0.85).toDouble()) * pageWidthPt;
       final ar = ann.aspectRatio.clamp(0.5, 8.0).toDouble();
       final h = w / ar;
       return pw.Positioned(
@@ -720,6 +721,181 @@ class PdfAnnotationService {
           fontWeight: ann.bold ? pw.FontWeight.bold : pw.FontWeight.normal,
         ),
       ),
+    );
+  }
+
+  /// Gira uma imagem 90° no sentido horário (100% offline, via `dart:ui`).
+  static Future<Uint8List> rotateImage90(Uint8List imageBytes) async {
+    final codec = await ui.instantiateImageCodec(imageBytes);
+    try {
+      final frame = await codec.getNextFrame();
+      final img = frame.image;
+      try {
+        final h = img.height.toDouble();
+        final recorder = ui.PictureRecorder();
+        final canvas = ui.Canvas(recorder);
+        canvas.translate(h, 0);
+        canvas.rotate(math.pi / 2);
+        canvas.drawImage(img, ui.Offset.zero, ui.Paint());
+        final pic = recorder.endRecording();
+        final outImg = await pic.toImage(img.height, img.width);
+        try {
+          final byteData = await outImg.toByteData(
+            format: ui.ImageByteFormat.png,
+          );
+          if (byteData == null) return imageBytes;
+          return byteData.buffer.asUint8List();
+        } finally {
+          outImg.dispose();
+        }
+      } finally {
+        img.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  }
+
+  /// Gira todas as páginas de um PDF em 90° no sentido horário (offline, Web/iOS/Windows safe).
+  static Future<Uint8List> rotatePdf90(
+    Uint8List pdfBytes, {
+    double dpi = 150,
+    int maxPages = 40,
+  }) async {
+    final pages = await rasterizePdf(pdfBytes, dpi: dpi, maxPages: maxPages);
+    if (pages.isEmpty) return pdfBytes;
+    final doc = pw.Document();
+    for (final p in pages) {
+      final rotatedPng = await rotateImage90(p.pngBytes);
+      // Troca largura e altura mantendo proporção em pontos A4 (72 dpi).
+      final wPt = (p.heightPx * 72.0 / dpi).clamp(180.0, 1400.0);
+      final hPt = (p.widthPx * 72.0 / dpi).clamp(180.0, 1400.0);
+      final fmt = PdfPageFormat(wPt, hPt);
+      doc.addPage(
+        pw.Page(
+          pageFormat: fmt,
+          margin: pw.EdgeInsets.zero,
+          build: (_) => pw.Image(
+            pw.MemoryImage(rotatedPng),
+            width: wPt,
+            height: hPt,
+            fit: pw.BoxFit.fill,
+          ),
+        ),
+      );
+    }
+    return doc.save();
+  }
+
+  /// Detecta automaticamente uma **linha de assinatura em branco** na página
+  /// (usado pelo botão "Posicionar automático" no editor `Assinar & Editar PDF`).
+  /// Retorna `(posX, posY, widthScale)` normalizados (0..1) acima da linha mais limpa
+  /// (preferindo a coluna direita em layouts com 2 assinaturas lado a lado).
+  static Future<({double posX, double posY, double widthScale})>
+  detectAutoSignaturePosition(
+    RasterizedPdfPage page, {
+    double aspectRatio = 2.6,
+  }) async {
+    try {
+      final codec = await ui.instantiateImageCodec(
+        page.pngBytes,
+        targetWidth: 280,
+      );
+      try {
+        final frame = await codec.getNextFrame();
+        final img = frame.image;
+        try {
+          final raw = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+          if (raw == null) {
+            return (posX: 0.56, posY: 0.72, widthScale: 0.24);
+          }
+          final w = img.width;
+          final h = img.height;
+          final bytes = raw.buffer.asUint8List();
+
+          bool isDark(int x, int y) {
+            final i = (y * w + x) * 4;
+            final a = bytes[i + 3];
+            if (a < 40) return false;
+            final lum =
+                0.299 * bytes[i] + 0.587 * bytes[i + 1] + 0.114 * bytes[i + 2];
+            return lum < 175;
+          }
+
+          // Procura linhas horizontais de assinatura entre 25% e 90% da altura.
+          final yStart = (h * 0.25).round();
+          final yEnd = (h * 0.90).round();
+          final candidates = <({int y, int x0, int x1, double aboveInk})>[];
+          for (int y = yStart; y < yEnd; y++) {
+            int runStart = -1;
+            for (int x = 0; x <= w; x++) {
+              final dark = x < w ? isDark(x, y) : false;
+              if (dark && runStart == -1) {
+                runStart = x;
+              } else if (!dark && runStart != -1) {
+                final len = x - runStart;
+                if (len >= w * 0.16 && len <= w * 0.45) {
+                  // Verifica se há espaço limpo logo acima da linha (linha SEM assinatura).
+                  int inkAbove = 0;
+                  int totalAbove = 0;
+                  final ay0 = math.max(0, y - (h * 0.055).round());
+                  final ay1 = math.max(0, y - 3);
+                  for (int ay = ay0; ay < ay1; ay++) {
+                    for (int ax = runStart + 2; ax < x - 2; ax++) {
+                      totalAbove++;
+                      if (isDark(ax, ay)) inkAbove++;
+                    }
+                  }
+                  final aboveRatio = totalAbove > 0
+                      ? inkAbove / totalAbove
+                      : 1.0;
+                  if (aboveRatio < 0.015) {
+                    candidates.add((
+                      y: y,
+                      x0: runStart,
+                      x1: x,
+                      aboveInk: aboveRatio,
+                    ));
+                  }
+                }
+                runStart = -1;
+              }
+            }
+          }
+
+          if (candidates.isNotEmpty) {
+            // Prefere a linha mais vazia e mais à direita (geralmente a 2ª coluna = Secretário).
+            candidates.sort((a, b) {
+              final dy = (a.y - b.y).abs();
+              if (dy <= (h * 0.03).round()) {
+                return b.x0.compareTo(a.x0);
+              }
+              return a.aboveInk.compareTo(b.aboveInk);
+            });
+            final best = candidates.first;
+            final lineW = (best.x1 - best.x0) / w;
+            final sigW = (lineW * 0.78).clamp(0.14, 0.30);
+            final lineCenterX = (best.x0 + best.x1) / (2.0 * w);
+            final sigH = (sigW / aspectRatio) * page.aspectRatio;
+            final posX = (lineCenterX - sigW / 2.0).clamp(0.02, 0.96 - sigW);
+            final posY = ((best.y / h) - sigH - 0.008).clamp(0.04, 0.92);
+            return (posX: posX, posY: posY, widthScale: sigW);
+          }
+        } finally {
+          img.dispose();
+        }
+      } finally {
+        codec.dispose();
+      }
+    } catch (_) {}
+
+    // Fallback inteligente: área mais limpa da página.
+    final bestPlacement = await chooseBestPlacementForPage(page);
+    final rect = normalizedRectForPlacement(bestPlacement);
+    return (
+      posX: rect.x.clamp(0.02, 0.74),
+      posY: rect.y.clamp(0.04, 0.88),
+      widthScale: 0.24,
     );
   }
 

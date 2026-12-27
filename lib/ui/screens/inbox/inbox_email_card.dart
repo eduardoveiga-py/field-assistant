@@ -917,6 +917,27 @@ extension _InboxEmailCard on _InboxScreenState {
               },
             ),
             ListTile(
+              key: const Key('att_action_save_accounts'),
+              leading: const Icon(
+                Icons.account_balance_outlined,
+                color: AppTheme.primaryBlue,
+              ),
+              title: const Text('Salvar em Contas (S-27b)'),
+              subtitle: const Text(
+                'Arquiva direto no mês referente (padrão: mês anterior)',
+                style: TextStyle(fontSize: 12),
+              ),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                _saveAttachmentToCongregationAccounts(
+                  hostContext,
+                  msg,
+                  att,
+                  index: index,
+                );
+              },
+            ),
+            ListTile(
               key: const Key('att_action_save_docs'),
               leading: const Icon(Icons.folder_copy_outlined),
               title: const Text('Salvar nos Documentos (Base / Drive)'),
@@ -1255,6 +1276,236 @@ extension _InboxEmailCard on _InboxScreenState {
           ),
         );
       }
+    }
+  }
+
+  Future<void> _saveAttachmentToCongregationAccounts(
+    BuildContext context,
+    JwEmailMessage msg,
+    Map<String, dynamic> att, {
+    int index = 0,
+  }) async {
+    try {
+      final db = ref.read(repositoryProvider).db;
+      final accounts = await EmailAccountsManager.loadAccounts(db);
+      final resolved = await _resolveAndCacheAttachmentBytes(
+        msg,
+        att,
+        accounts,
+        index: index,
+      );
+      var bytes = resolved.bytes;
+      if ((bytes == null || bytes.isEmpty) &&
+          resolved.filePath != null &&
+          resolved.filePath!.isNotEmpty) {
+        bytes = await readMediaBytes(resolved.filePath!);
+      }
+      if (bytes == null || bytes.isEmpty) {
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Baixe o anexo primeiro antes de salvar em Contas.'),
+            persist: false,
+          ),
+        );
+        return;
+      }
+
+      final fileName = att['name']?.toString().trim().isNotEmpty == true
+          ? att['name'].toString().trim()
+          : 'anexo_${index + 1}.pdf';
+      final lowerName =
+          '${fileName.toLowerCase()} ${msg.subject.toLowerCase()}';
+
+      // Padrão no início do mês: os documentos do JW Hub referem-se ao MÊS ANTERIOR!
+      final now = DateTime.now();
+      final prevDate = DateTime(now.year, now.month - 1, 1);
+      final prevMonthKey =
+          '${prevDate.year}-${prevDate.month.toString().padLeft(2, '0')}';
+
+      String suggestedSlot = 'correspondencia_betel';
+      String suggestedMonth = prevMonthKey;
+      if (lowerName.contains('extrato da conta') ||
+          lowerName.contains('betel') ||
+          lowerName.contains('agradec') ||
+          lowerName.contains('atv') ||
+          lowerName.contains('statement')) {
+        suggestedSlot = 'correspondencia_betel';
+      } else if (lowerName.contains('s-26') || lowerName.contains('s26')) {
+        suggestedSlot = 's26';
+      } else if (lowerName.contains('s-30') || lowerName.contains('s30')) {
+        suggestedSlot = 's30';
+      } else if (lowerName.contains('to-62') || lowerName.contains('to62')) {
+        suggestedSlot = 'to62';
+      } else if (lowerName.contains('extrato')) {
+        suggestedSlot = 'extratos_bancarios';
+      } else if (lowerName.contains('s-24') || lowerName.contains('s24')) {
+        suggestedSlot = 's24_donativos';
+      }
+
+      // Tenta extrair mês automaticamente de PDF (sem bloquear em erro).
+      if (fileName.toLowerCase().endsWith('.pdf')) {
+        try {
+          String? preText;
+          if (kIsWeb && WebPdfRasterizer.isSupported) {
+            final t = await WebPdfRasterizer.extractText(bytes)
+                .timeout(const Duration(seconds: 6), onTimeout: () => '');
+            if (t.trim().isNotEmpty) preText = t;
+          }
+          final parsed = acc_pdf.PdfTextExtractor.parseAccountPdf(
+            bytes,
+            fileName: fileName,
+            preExtractedText: preText,
+          );
+          if (parsed.detectedMonthKey != null &&
+              parsed.detectedMonthKey!.length == 7) {
+            suggestedMonth = parsed.detectedMonthKey!;
+          }
+        } catch (e, st) {
+          AppLogger.debug(
+            'Auto-detecção de mês falhou para "$fileName": $e',
+            st,
+          );
+        }
+      }
+
+      final repo = CongregationAccountsRepository(db: db);
+      final state = await repo.loadState();
+      final monthOptions = <String>{
+        prevMonthKey,
+        '${now.year}-${now.month.toString().padLeft(2, '0')}',
+        suggestedMonth,
+        ...state.last12Months,
+        ...state.currentMonths,
+      }.toList()..sort((a, b) => b.compareTo(a));
+
+      if (!context.mounted) return;
+      var chosenMonth = suggestedMonth;
+      var chosenSlot = suggestedSlot;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (_, setDlg) => AlertDialog(
+            title: const Row(
+              children: [
+                Icon(
+                  Icons.account_balance_outlined,
+                  color: AppTheme.primaryBlue,
+                ),
+                SizedBox(width: 8),
+                Expanded(child: Text('Salvar em Contas (S-27b)')),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    fileName,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: chosenMonth,
+                    decoration: const InputDecoration(
+                      labelText: 'Mês referente (padrão: mês anterior)',
+                      isDense: true,
+                    ),
+                    items: [
+                      for (final m in monthOptions)
+                        DropdownMenuItem(
+                          value: m,
+                          child: Text(CongregationAccountsState.monthLabel(m)),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDlg(() => chosenMonth = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    initialValue: chosenSlot,
+                    decoration: const InputDecoration(
+                      labelText: 'Pasta / Tipo de documento',
+                      isDense: true,
+                    ),
+                    items: [
+                      for (final spec in CongregationAccountsState.monthlySlots)
+                        DropdownMenuItem(
+                          value: spec.key,
+                          child: Text(
+                            spec.title,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDlg(() => chosenSlot = v);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.save_outlined, size: 17),
+                label: const Text('Salvar em Contas'),
+                onPressed: () => Navigator.pop(ctx, true),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      if (confirmed != true) return;
+      final lower = fileName.toLowerCase();
+      final mime = lower.endsWith('.pdf')
+          ? 'application/pdf'
+          : (lower.endsWith('.png')
+                ? 'image/png'
+                : (lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+                      ? 'image/jpeg'
+                      : 'application/octet-stream'));
+
+      final savedDoc = await repo.addDocument(
+        scope: AccountFolderScope.currentMonth,
+        periodKey: chosenMonth,
+        slotKey: chosenSlot,
+        fileName: fileName,
+        mimeType: mime,
+        bytes: bytes,
+        notes: 'Importado da Caixa de Entrada (${msg.subject})',
+        autoRename: true,
+      );
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Salvo em Contas (${CongregationAccountsState.monthLabel(chosenMonth)}): "${savedDoc.fileName}"!',
+          ),
+          persist: false,
+          duration: const Duration(seconds: 5),
+        ),
+      );
+    } catch (e, st) {
+      AppLogger.warning('Falha ao salvar anexo em Contas (S-27b)', e, st);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Erro ao salvar em Contas: $e'),
+          backgroundColor: Colors.redAccent,
+          persist: false,
+        ),
+      );
     }
   }
 

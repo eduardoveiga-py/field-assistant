@@ -120,9 +120,11 @@ enum CongregationTemplateKind {
   String get id => 'builtin_$name';
 }
 
-/// Configuração completa e editável do timbre, cores, fontes e assinaturas
-/// (100% compatível com o motor visual da aba **Cartas & Atas**).
+/// Configuração completa e editável do timbre, cores, fontes, selo, logotipo e assinaturas
+/// (100% compatível com o motor visual da aba **Cartas & Atas**, agora desacoplada dos modelos).
 class CongregationLetterheadConfig {
+  final String id;
+  final String label;
   final String layoutStyleId;
   final String topSubtitle;
   final String mainTitle;
@@ -133,6 +135,10 @@ class CongregationLetterheadConfig {
   final String accentColorHex;
   final String footerNote;
   final bool showPageNumbers;
+  final String badgeTitle;
+  final String badgeValue;
+  final String logoPngBase64;
+  final String logoExampleId;
   final String headerFontId;
   final String metaFontId;
   final String bodyFontId;
@@ -143,6 +149,8 @@ class CongregationLetterheadConfig {
   final List<SignerSlot> signers;
 
   const CongregationLetterheadConfig({
+    this.id = 'lh_default',
+    this.label = 'Timbre Padrão',
     this.layoutStyleId = 'original',
     this.topSubtitle = 'TESTEMUNHAS DE JEOVÁ',
     this.mainTitle = 'CONGREGAÇÃO {CONGREGACAO}',
@@ -153,6 +161,10 @@ class CongregationLetterheadConfig {
     this.accentColorHex = '#2563EB',
     this.footerNote = 'Instruções para as Contas da Congregação (S-27b)',
     this.showPageNumbers = true,
+    this.badgeTitle = 'CONG.',
+    this.badgeValue = '{NUMERO}',
+    this.logoPngBase64 = '',
+    this.logoExampleId = '',
     this.headerFontId = 'pt_sans',
     this.metaFontId = 'pt_sans',
     this.bodyFontId = 'pt_serif',
@@ -162,6 +174,9 @@ class CongregationLetterheadConfig {
     this.signatureGroupTitle = 'Pelo Corpo de Anciãos,',
     this.signers = const [],
   });
+
+  bool get hasLogo =>
+      logoPngBase64.trim().isNotEmpty || logoExampleId.trim().isNotEmpty;
 
   OfficialFontSpec get fontSpec => OfficialFontSpec(
     headerFontId: headerFontId,
@@ -173,6 +188,8 @@ class CongregationLetterheadConfig {
   );
 
   CongregationLetterheadConfig copyWith({
+    String? id,
+    String? label,
     String? layoutStyleId,
     String? topSubtitle,
     String? mainTitle,
@@ -183,6 +200,10 @@ class CongregationLetterheadConfig {
     String? accentColorHex,
     String? footerNote,
     bool? showPageNumbers,
+    String? badgeTitle,
+    String? badgeValue,
+    String? logoPngBase64,
+    String? logoExampleId,
     String? headerFontId,
     String? metaFontId,
     String? bodyFontId,
@@ -193,6 +214,8 @@ class CongregationLetterheadConfig {
     List<SignerSlot>? signers,
   }) {
     return CongregationLetterheadConfig(
+      id: id ?? this.id,
+      label: label ?? this.label,
       layoutStyleId: layoutStyleId ?? this.layoutStyleId,
       topSubtitle: topSubtitle ?? this.topSubtitle,
       mainTitle: mainTitle ?? this.mainTitle,
@@ -203,6 +226,10 @@ class CongregationLetterheadConfig {
       accentColorHex: accentColorHex ?? this.accentColorHex,
       footerNote: footerNote ?? this.footerNote,
       showPageNumbers: showPageNumbers ?? this.showPageNumbers,
+      badgeTitle: badgeTitle ?? this.badgeTitle,
+      badgeValue: badgeValue ?? this.badgeValue,
+      logoPngBase64: logoPngBase64 ?? this.logoPngBase64,
+      logoExampleId: logoExampleId ?? this.logoExampleId,
       headerFontId: headerFontId ?? this.headerFontId,
       metaFontId: metaFontId ?? this.metaFontId,
       bodyFontId: bodyFontId ?? this.bodyFontId,
@@ -215,6 +242,8 @@ class CongregationLetterheadConfig {
   }
 
   Map<String, dynamic> toJson() => {
+    'id': id,
+    'label': label,
     'layoutStyleId': layoutStyleId,
     'topSubtitle': topSubtitle,
     'mainTitle': mainTitle,
@@ -225,6 +254,10 @@ class CongregationLetterheadConfig {
     'accentColorHex': accentColorHex,
     'footerNote': footerNote,
     'showPageNumbers': showPageNumbers,
+    'badgeTitle': badgeTitle,
+    'badgeValue': badgeValue,
+    if (logoPngBase64.isNotEmpty) 'logoPngBase64': logoPngBase64,
+    if (logoExampleId.isNotEmpty) 'logoExampleId': logoExampleId,
     'headerFontId': headerFontId,
     'metaFontId': metaFontId,
     'bodyFontId': bodyFontId,
@@ -239,6 +272,12 @@ class CongregationLetterheadConfig {
     if (json == null) return const CongregationLetterheadConfig();
     final rawSigners = json['signers'];
     return CongregationLetterheadConfig(
+      id: (json['id']?.toString().trim().isNotEmpty == true)
+          ? json['id'].toString().trim()
+          : 'lh_default',
+      label: (json['label']?.toString().trim().isNotEmpty == true)
+          ? json['label'].toString().trim()
+          : 'Timbre Padrão',
       layoutStyleId: OfficialDocLayoutStyle.fromId(
         json['layoutStyleId']?.toString(),
       ).id,
@@ -253,6 +292,10 @@ class CongregationLetterheadConfig {
           json['footerNote']?.toString() ??
           'Instruções para as Contas da Congregação (S-27b)',
       showPageNumbers: json['showPageNumbers'] as bool? ?? true,
+      badgeTitle: json['badgeTitle']?.toString() ?? 'CONG.',
+      badgeValue: json['badgeValue']?.toString() ?? '{NUMERO}',
+      logoPngBase64: json['logoPngBase64']?.toString() ?? '',
+      logoExampleId: json['logoExampleId']?.toString() ?? '',
       headerFontId: OfficialDocFonts.normalizeFontId(
         json['headerFontId']?.toString(),
         fallback: 'pt_sans',
@@ -638,7 +681,35 @@ class CongregationOfficialTemplates {
 
   static CongregationLetterheadConfig resolveLetterhead(
     CongregationAccountsState state,
-  ) => CongregationLetterheadConfig.fromJson(state.letterheadConfigJson);
+  ) {
+    final profiles = resolveLetterheadProfiles(state);
+    return profiles.first;
+  }
+
+  /// Lista independente de perfis de Timbre (migra automaticamente o legado `letterheadConfigJson`).
+  static List<CongregationLetterheadConfig> resolveLetterheadProfiles(
+    CongregationAccountsState state,
+  ) {
+    if (state.letterheadProfilesJson.isNotEmpty) {
+      final parsed = state.letterheadProfilesJson
+          .map((m) => CongregationLetterheadConfig.fromJson(m))
+          .toList();
+      if (parsed.isNotEmpty) return parsed;
+    }
+    return [CongregationLetterheadConfig.fromJson(state.letterheadConfigJson)];
+  }
+
+  static CongregationLetterheadConfig findLetterheadProfile(
+    CongregationAccountsState state,
+    String? profileId,
+  ) {
+    final list = resolveLetterheadProfiles(state);
+    if (profileId != null && profileId.trim().isNotEmpty) {
+      final hit = list.where((p) => p.id == profileId.trim()).firstOrNull;
+      if (hit != null) return hit;
+    }
+    return list.first;
+  }
 
   static String _applyPlaceholders(String raw, Map<String, String> values) {
     var out = raw;
@@ -771,9 +842,12 @@ class CongregationOfficialTemplates {
       customDateBr: effectiveDate,
     );
 
+    final rawBadgeVal = _applyPlaceholders(letterhead.badgeValue, vars).trim();
+    final resolvedBadgeVal = rawBadgeVal == '—' ? '' : rawBadgeVal;
+
     final header = OfficialHeaderProfile(
-      id: 'cong_accounts_header',
-      label: 'Timbre Contas',
+      id: letterhead.id,
+      label: letterhead.label,
       topSubtitle: _applyPlaceholders(letterhead.topSubtitle, vars),
       mainTitle: _applyPlaceholders(letterhead.mainTitle, vars),
       addressLine1: _applyPlaceholders(letterhead.addressLine1, vars),
@@ -783,6 +857,10 @@ class CongregationOfficialTemplates {
       accentColorHex: letterhead.accentColorHex,
       footerNote: _applyPlaceholders(letterhead.footerNote, vars),
       showPageNumbers: letterhead.showPageNumbers,
+      badgeTitle: _applyPlaceholders(letterhead.badgeTitle, vars).trim(),
+      badgeValue: resolvedBadgeVal,
+      logoPngBase64: letterhead.logoPngBase64,
+      logoExampleId: letterhead.logoExampleId,
     );
 
     final resolvedSigners =

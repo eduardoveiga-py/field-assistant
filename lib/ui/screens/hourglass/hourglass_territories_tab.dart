@@ -20,6 +20,7 @@ import '../../../ticuna/widgets/ticuna_diacritics_bar.dart';
 import '../../providers.dart';
 import '../../widgets/collapsible_filter_header.dart';
 import 'hourglass_backdrop_manager_dialog.dart';
+import 'hourglass_city_addresses_view.dart';
 import 'hourglass_geojson_map_dialog.dart';
 import 'hourglass_overview_fullscreen_screen.dart';
 import 'hourglass_poster_export_dialog.dart';
@@ -2555,6 +2556,10 @@ class _HourglassTerritoriesTabState
                     segments: const [
                       ButtonSegment(value: 'cards', label: Text('Cartões')),
                       ButtonSegment(
+                        value: 'addresses',
+                        label: Text('Endereços'),
+                      ),
+                      ButtonSegment(
                         value: 's13',
                         label: Text('Folha S-13 & Fechamento'),
                       ),
@@ -2723,6 +2728,7 @@ class _HourglassTerritoriesTabState
         ],
       ),
       child: switch (_subView) {
+        'addresses' => HourglassCityAddressesView(workspace: ws),
         's13' => _buildS13AndClosingView(ws, filtered),
         'map' => _buildUnifiedOverviewMap(ws, filtered, addrsByTid),
         _ => _buildCardsView(ws, filtered, suggestions),

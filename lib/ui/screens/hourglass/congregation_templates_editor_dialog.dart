@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
@@ -9,11 +12,13 @@ import '../../../hourglass/congregation_official_templates.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../official_docs/official_doc_fonts.dart';
 import '../../../official_docs/official_doc_models.dart';
+import '../../../official_docs/official_logo_examples.dart';
 import '../../../pdf/saved_signatures_store.dart';
 
 /// Resultado do Estúdio de Modelos & Timbre das Contas (S-27b).
 class CongregationTemplateStudioResult {
   final CongregationLetterheadConfig letterhead;
+  final List<CongregationLetterheadConfig> letterheadProfiles;
   final List<CongregationDocTemplate> customTemplates;
   final Map<String, Map<String, dynamic>> templateOverrides;
   final CongregationDocTemplate? generateTemplate;
@@ -26,6 +31,7 @@ class CongregationTemplateStudioResult {
 
   const CongregationTemplateStudioResult({
     required this.letterhead,
+    required this.letterheadProfiles,
     required this.customTemplates,
     required this.templateOverrides,
     this.generateTemplate,
@@ -38,14 +44,22 @@ class CongregationTemplateStudioResult {
   });
 }
 
-/// Janela completa para **editar texto, cores, fontes, timbre e assinaturas (modelo Cartas & Atas)**
-/// dos 10 modelos oficiais S-27b e **criar/editar/duplicar/excluir novos modelos**.
+/// Janela completa para **gerenciar separadamente Modelos (texto/seção) e Timbres (visual/cores/fontes/selo/logo/assinaturas)**
+/// dos 10 modelos oficiais S-27b e **criar/editar/duplicar/excluir** novos modelos e timbres.
 Future<CongregationTemplateStudioResult?> showCongregationTemplatesStudioDialog(
   BuildContext context, {
   required CongregationAccountsState state,
   required HourglassCongregation congregation,
   required List<SavedSignature> savedSignatures,
   String? initialTemplateId,
+  String? initialLetterheadProfileId,
+  int initialTabIndex = 0,
+  String? initialDateBr,
+  String? initialDonorName,
+  int? initialDonorAmountCents,
+  String? initialAuditorName,
+  String? initialCustomNotes,
+  bool isUpdatingExistingDoc = false,
 }) {
   return showDialog<CongregationTemplateStudioResult>(
     context: context,
@@ -54,6 +68,14 @@ Future<CongregationTemplateStudioResult?> showCongregationTemplatesStudioDialog(
       congregation: congregation,
       savedSignatures: savedSignatures,
       initialTemplateId: initialTemplateId,
+      initialLetterheadProfileId: initialLetterheadProfileId,
+      initialTabIndex: initialTabIndex,
+      initialDateBr: initialDateBr,
+      initialDonorName: initialDonorName,
+      initialDonorAmountCents: initialDonorAmountCents,
+      initialAuditorName: initialAuditorName,
+      initialCustomNotes: initialCustomNotes,
+      isUpdatingExistingDoc: isUpdatingExistingDoc,
     ),
   );
 }
@@ -63,12 +85,28 @@ class _CongregationTemplatesStudioDialog extends StatefulWidget {
   final HourglassCongregation congregation;
   final List<SavedSignature> savedSignatures;
   final String? initialTemplateId;
+  final String? initialLetterheadProfileId;
+  final int initialTabIndex;
+  final String? initialDateBr;
+  final String? initialDonorName;
+  final int? initialDonorAmountCents;
+  final String? initialAuditorName;
+  final String? initialCustomNotes;
+  final bool isUpdatingExistingDoc;
 
   const _CongregationTemplatesStudioDialog({
     required this.state,
     required this.congregation,
     required this.savedSignatures,
     this.initialTemplateId,
+    this.initialLetterheadProfileId,
+    this.initialTabIndex = 0,
+    this.initialDateBr,
+    this.initialDonorName,
+    this.initialDonorAmountCents,
+    this.initialAuditorName,
+    this.initialCustomNotes,
+    this.isUpdatingExistingDoc = false,
   });
 
   @override
@@ -82,7 +120,8 @@ class _CongregationTemplatesStudioDialogState
   final Uuid _uuid = const Uuid();
   late final TabController _tabController;
 
-  late CongregationLetterheadConfig _letterhead;
+  late List<CongregationLetterheadConfig> _letterheads;
+  late String _selectedLetterheadId;
   late List<CongregationDocTemplate> _builtIns;
   late List<CongregationDocTemplate> _customs;
   late Map<String, Map<String, dynamic>> _overrides;
@@ -95,13 +134,16 @@ class _CongregationTemplatesStudioDialogState
   late final TextEditingController _recipientCtrl;
   late final TextEditingController _bodyCtrl;
 
-  // Controllers do timbre
+  // Controllers do timbre selecionado
+  late final TextEditingController _lhLabelCtrl;
   late final TextEditingController _topSubCtrl;
   late final TextEditingController _mainTitleCtrl;
   late final TextEditingController _addr1Ctrl;
   late final TextEditingController _addr2Ctrl;
   late final TextEditingController _emailCtrl;
   late final TextEditingController _footerCtrl;
+  late final TextEditingController _badgeTitleCtrl;
+  late final TextEditingController _badgeValueCtrl;
   late final TextEditingController _primaryHexCtrl;
   late final TextEditingController _accentHexCtrl;
   late final TextEditingController _sigGroupCtrl;
@@ -128,11 +170,89 @@ class _CongregationTemplatesStudioDialogState
     '#0D9488',
   ];
 
+  CongregationLetterheadConfig get _letterhead {
+    final hit = _letterheads
+        .where((p) => p.id == _selectedLetterheadId)
+        .firstOrNull;
+    return hit ?? _letterheads.first;
+  }
+
+  set _letterhead(CongregationLetterheadConfig next) {
+    _letterheads = [
+      for (final p in _letterheads) p.id == _selectedLetterheadId ? next : p,
+    ];
+  }
+
+  void _loadLetterheadIntoControllers() {
+    final lh = _letterhead;
+    _lhLabelCtrl.text = lh.label;
+    _topSubCtrl.text = lh.topSubtitle;
+    _mainTitleCtrl.text = lh.mainTitle;
+    _addr1Ctrl.text = lh.addressLine1;
+    _addr2Ctrl.text = lh.addressLine2;
+    _emailCtrl.text = lh.contactEmail;
+    _footerCtrl.text = lh.footerNote;
+    _badgeTitleCtrl.text = lh.badgeTitle;
+    _badgeValueCtrl.text = lh.badgeValue;
+    _primaryHexCtrl.text = lh.primaryColorHex;
+    _accentHexCtrl.text = lh.accentColorHex;
+    _sigGroupCtrl.text = lh.signatureGroupTitle;
+  }
+
+  void _createNewLetterhead() {
+    _persistCurrentControllersIntoModel();
+    final created = _letterhead.copyWith(
+      id: 'lh_${_uuid.v4().substring(0, 8)}',
+      label: 'Novo Timbre ${_letterheads.length + 1}',
+    );
+    setState(() {
+      _letterheads = [..._letterheads, created];
+      _selectedLetterheadId = created.id;
+      _loadLetterheadIntoControllers();
+    });
+  }
+
+  void _duplicateSelectedLetterhead() {
+    _persistCurrentControllersIntoModel();
+    final dup = _letterhead.copyWith(
+      id: 'lh_${_uuid.v4().substring(0, 8)}',
+      label: '${_letterhead.label} (Cópia)',
+    );
+    setState(() {
+      _letterheads = [..._letterheads, dup];
+      _selectedLetterheadId = dup.id;
+      _loadLetterheadIntoControllers();
+    });
+  }
+
+  void _deleteSelectedLetterhead() {
+    if (_letterheads.length <= 1) return;
+    setState(() {
+      _letterheads = _letterheads
+          .where((p) => p.id != _selectedLetterheadId)
+          .toList();
+      _selectedLetterheadId = _letterheads.first.id;
+      _loadLetterheadIntoControllers();
+    });
+  }
+
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
-    _letterhead = CongregationOfficialTemplates.resolveLetterhead(widget.state);
+    _tabController = TabController(
+      length: 3,
+      vsync: this,
+      initialIndex: widget.initialTabIndex.clamp(0, 2),
+    );
+    _letterheads = CongregationOfficialTemplates.resolveLetterheadProfiles(
+      widget.state,
+    );
+    _selectedLetterheadId =
+        (widget.initialLetterheadProfileId != null &&
+            _letterheads.any((p) => p.id == widget.initialLetterheadProfileId))
+        ? widget.initialLetterheadProfileId!
+        : _letterheads.first.id;
+
     if (_letterhead.signers.isEmpty) {
       _letterhead = _letterhead.copyWith(
         signers: [
@@ -187,21 +307,35 @@ class _CongregationTemplatesStudioDialogState
     _bodyCtrl = TextEditingController();
     _loadSelectedIntoControllers();
 
+    _lhLabelCtrl = TextEditingController(text: _letterhead.label);
     _topSubCtrl = TextEditingController(text: _letterhead.topSubtitle);
     _mainTitleCtrl = TextEditingController(text: _letterhead.mainTitle);
     _addr1Ctrl = TextEditingController(text: _letterhead.addressLine1);
     _addr2Ctrl = TextEditingController(text: _letterhead.addressLine2);
     _emailCtrl = TextEditingController(text: _letterhead.contactEmail);
     _footerCtrl = TextEditingController(text: _letterhead.footerNote);
+    _badgeTitleCtrl = TextEditingController(text: _letterhead.badgeTitle);
+    _badgeValueCtrl = TextEditingController(text: _letterhead.badgeValue);
     _primaryHexCtrl = TextEditingController(text: _letterhead.primaryColorHex);
     _accentHexCtrl = TextEditingController(text: _letterhead.accentColorHex);
     _sigGroupCtrl = TextEditingController(
       text: _letterhead.signatureGroupTitle,
     );
+    _donorCtrl.text = widget.initialDonorName ?? '';
+    if ((widget.initialDonorAmountCents ?? 0) > 0) {
+      _donorValCtrl.text = BrazilCurrencyInputFormatter.formatCentsForInput(
+        widget.initialDonorAmountCents!,
+      );
+    }
+    _auditorCtrl.text = widget.initialAuditorName ?? '';
+    _notesCtrl.text = widget.initialCustomNotes ?? '';
     final now = DateTime.now();
     _dateCtrl = TextEditingController(
       text:
-          '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}',
+          (widget.initialDateBr != null &&
+              widget.initialDateBr!.trim().isNotEmpty)
+          ? widget.initialDateBr!.trim()
+          : '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}',
     );
   }
 
@@ -213,12 +347,15 @@ class _CongregationTemplatesStudioDialogState
     _refSubjCtrl.dispose();
     _recipientCtrl.dispose();
     _bodyCtrl.dispose();
+    _lhLabelCtrl.dispose();
     _topSubCtrl.dispose();
     _mainTitleCtrl.dispose();
     _addr1Ctrl.dispose();
     _addr2Ctrl.dispose();
     _emailCtrl.dispose();
     _footerCtrl.dispose();
+    _badgeTitleCtrl.dispose();
+    _badgeValueCtrl.dispose();
     _primaryHexCtrl.dispose();
     _accentHexCtrl.dispose();
     _sigGroupCtrl.dispose();
@@ -262,12 +399,19 @@ class _CongregationTemplatesStudioDialogState
     );
     _replaceTemplate(updated);
     _letterhead = _letterhead.copyWith(
+      label: _lhLabelCtrl.text.trim().isEmpty
+          ? _letterhead.label
+          : _lhLabelCtrl.text.trim(),
       topSubtitle: _topSubCtrl.text,
       mainTitle: _mainTitleCtrl.text,
       addressLine1: _addr1Ctrl.text,
       addressLine2: _addr2Ctrl.text,
       contactEmail: _emailCtrl.text,
       footerNote: _footerCtrl.text,
+      badgeTitle: _badgeTitleCtrl.text.trim().isEmpty
+          ? 'CONG.'
+          : _badgeTitleCtrl.text.trim(),
+      badgeValue: _badgeValueCtrl.text.trim(),
       primaryColorHex: _normalizeHex(
         _primaryHexCtrl.text,
         _letterhead.primaryColorHex,
@@ -384,6 +528,7 @@ class _CongregationTemplatesStudioDialogState
       context,
       CongregationTemplateStudioResult(
         letterhead: _letterhead,
+        letterheadProfiles: _letterheads,
         customTemplates: _customs,
         templateOverrides: _overrides,
         generateTemplate: generate ? _selectedTemplate : null,
@@ -479,7 +624,11 @@ class _CongregationTemplatesStudioDialogState
                   ),
                   FilledButton.icon(
                     icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                    label: const Text('Salvar & Gerar PDF'),
+                    label: Text(
+                      widget.isUpdatingExistingDoc
+                          ? 'Atualizar PDF'
+                          : 'Salvar & Gerar PDF',
+                    ),
                     onPressed: () => _finish(generate: true),
                   ),
                 ],
@@ -739,6 +888,45 @@ class _CongregationTemplatesStudioDialogState
         Row(
           children: [
             Expanded(
+              child: DropdownButtonFormField<String>(
+                key: ValueKey('tpl_lh_sel_$_selectedLetterheadId'),
+                initialValue: _selectedLetterheadId,
+                decoration: const InputDecoration(
+                  labelText: 'Timbre independente (separado do modelo)',
+                  isDense: true,
+                ),
+                items: [
+                  for (final p in _letterheads)
+                    DropdownMenuItem(
+                      value: p.id,
+                      child: Text(
+                        '${p.label} · ${OfficialDocLayoutStyle.fromId(p.layoutStyleId).name}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (v) {
+                  if (v == null) return;
+                  _persistCurrentControllersIntoModel();
+                  setState(() {
+                    _selectedLetterheadId = v;
+                    _loadLetterheadIntoControllers();
+                  });
+                },
+              ),
+            ),
+            const SizedBox(width: 6),
+            TextButton.icon(
+              icon: const Icon(Icons.palette_outlined, size: 16),
+              label: const Text('Gerenciar'),
+              onPressed: () => _tabController.animateTo(1),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
               child: TextField(
                 controller: _dateCtrl,
                 decoration: const InputDecoration(
@@ -801,7 +989,71 @@ class _CongregationTemplatesStudioDialogState
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('Novo Timbre'),
+              onPressed: _createNewLetterhead,
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.copy_outlined, size: 15),
+              label: const Text('Duplicar'),
+              onPressed: _duplicateSelectedLetterhead,
+            ),
+            if (_letterheads.length > 1)
+              TextButton.icon(
+                icon: const Icon(
+                  Icons.delete_outline,
+                  size: 16,
+                  color: Colors.redAccent,
+                ),
+                label: const Text(
+                  'Excluir timbre',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+                onPressed: _deleteSelectedLetterhead,
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
         DropdownButtonFormField<String>(
+          key: ValueKey('lh_profile_$_selectedLetterheadId'),
+          initialValue: _selectedLetterheadId,
+          decoration: const InputDecoration(
+            labelText: 'Perfil de Timbre selecionado',
+            isDense: true,
+          ),
+          items: [
+            for (final p in _letterheads)
+              DropdownMenuItem(value: p.id, child: Text(p.label)),
+          ],
+          onChanged: (v) {
+            if (v == null) return;
+            _persistCurrentControllersIntoModel();
+            setState(() {
+              _selectedLetterheadId = v;
+              _loadLetterheadIntoControllers();
+            });
+          },
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _lhLabelCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Nome deste timbre',
+            hintText: 'Ex.: Timbre Formal / Timbre Minimalista com Logo',
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<String>(
+          key: ValueKey(
+            'lh_style_${_selectedLetterheadId}_${_letterhead.layoutStyleId}',
+          ),
           initialValue: _letterhead.layoutStyleId,
           decoration: const InputDecoration(
             labelText: 'Estilo do Timbre (mesmos 7 estilos de Cartas & Atas)',
@@ -890,6 +1142,116 @@ class _CongregationTemplatesStudioDialogState
             ),
           ],
         ),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _badgeTitleCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Rótulo do selo (Executivo Min.)',
+                  hintText: 'Ex.: CONG.',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: _badgeValueCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Valor/Número abaixo do selo',
+                  hintText: 'Ex.: {NUMERO} ou 154484',
+                  isDense: true,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Logotipo do Timbre (opcional — upload próprio ou 2 modelos base)',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  OfficialLogoExample.buildPreview(
+                    logoPngBase64: _letterhead.logoPngBase64,
+                    logoExampleId: _letterhead.logoExampleId,
+                    primaryColorHex: _primaryHexCtrl.text,
+                    accentColorHex: _accentHexCtrl.text,
+                    size: 46,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.upload_outlined, size: 16),
+                          label: const Text('Enviar logotipo'),
+                          onPressed: () async {
+                            final picked = await FilePicker.pickFiles(
+                              type: FileType.image,
+                            );
+                            if (picked.isEmpty || !mounted) return;
+                            final bytes = await picked.first.readAsBytes();
+                            if (bytes.isEmpty || !mounted) return;
+                            setState(() {
+                              _letterhead = _letterhead.copyWith(
+                                logoPngBase64: base64Encode(bytes),
+                                logoExampleId: '',
+                              );
+                            });
+                          },
+                        ),
+                        for (final ex in OfficialLogoExample.all)
+                          ChoiceChip(
+                            label: Text(
+                              ex.id == OfficialLogoExample.emblemaCircularId
+                                  ? 'Modelo 1: Emblema Circular'
+                                  : 'Modelo 2: Monograma Moderno',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            selected:
+                                _letterhead.logoPngBase64.isEmpty &&
+                                _letterhead.logoExampleId == ex.id,
+                            onSelected: (v) => setState(() {
+                              _letterhead = _letterhead.copyWith(
+                                logoPngBase64: '',
+                                logoExampleId: v ? ex.id : '',
+                              );
+                            }),
+                          ),
+                        if (_letterhead.hasLogo)
+                          TextButton(
+                            onPressed: () => setState(() {
+                              _letterhead = _letterhead.copyWith(
+                                logoPngBase64: '',
+                                logoExampleId: '',
+                              );
+                            }),
+                            child: const Text('Sem logo'),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           dense: true,

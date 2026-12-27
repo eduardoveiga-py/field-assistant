@@ -366,10 +366,7 @@ FUNDOS DA CONGREGACAO DISPONIVEIS NO FINAL DO MES 498,64
     expect(shaText, contains('HASH CONSOLIDADO DO PACOTE:'));
     expect(shaText, contains('S-26 (assinado).pdf'));
     expect(paths, contains('01 Arquivo Corrente/2026-11/S-26 (assinado).pdf'));
-    expect(
-      paths,
-      contains('02 Aprovações Permanentes/Resolução Anual/Resolução Anual.pdf'),
-    );
+    expect(paths, contains('02 Aprovações Permanentes/Resolução Anual.pdf'));
 
     final restored = await repo.restoreMonthFromArchive('2026-11');
     expect(restored, 1);
