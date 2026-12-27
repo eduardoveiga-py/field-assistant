@@ -45,7 +45,6 @@ class CongregationAccountsRepository {
   static const int webWarningSizeBytes = 4 * 1024 * 1024; // 4 MiB
 
   /// Cache em RAM de sessão para PDFs > 4 MiB na Web/PWA (evita estourar cota IndexedDB/Safari).
-  static final Map<String, Uint8List> _sessionLargeCache = {};
   static final Map<String, Uint8List> _sessionOrigCache = {};
 
   final AppDatabase db;
@@ -532,7 +531,7 @@ class CongregationAccountsRepository {
   }
 
   Future<void> deleteDocument(String docId) async {
-    _sessionLargeCache.remove(docId);
+    removeCachedWebDocumentBytes(docId);
     _sessionOrigCache.remove(docId);
     await (db.delete(
       db.appKvStore,
@@ -572,9 +571,6 @@ class CongregationAccountsRepository {
     String docId, {
     bool fetchRemoteIfMissing = false,
   }) async {
-    final mem = _sessionLargeCache[docId];
-    if (mem != null && mem.isNotEmpty) return mem;
-
     final webCached = getCachedWebDocumentBytes(docId);
     if (webCached != null && webCached.isNotEmpty) return webCached;
 
@@ -842,7 +838,11 @@ class CongregationAccountsRepository {
   }
 
   Future<void> _saveBinaryBytes(String docId, Uint8List bytes) async {
-    _sessionLargeCache[docId] = bytes;
+    cacheWebLargeDocumentBytes(
+      docId,
+      bytes,
+      pin: kIsWeb && bytes.length > webWarningSizeBytes,
+    );
     if (!kIsWeb || bytes.length <= webWarningSizeBytes) {
       await db
           .into(db.appKvStore)

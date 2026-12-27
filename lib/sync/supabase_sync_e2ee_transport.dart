@@ -477,6 +477,7 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
         }
 
         if (operation == 'INSERT' || operation == 'UPDATE') {
+          final errorsBeforeMedia = errors.length;
           final mediaResult = await _uploadEncryptedMediaIfApplicable(
             tableName: tableName,
             entityId: op.entityId,
@@ -486,10 +487,15 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
           );
           if (!mediaResult.success) {
             failure++;
-            await repository.markSyncOperationFailed(
-              op.id,
-              'Falha no upload cifrado de mídia ($tableName/${op.entityId}); zero fallback plaintext.',
-            );
+            final mediaDetail = errors.length > errorsBeforeMedia
+                ? errors.sublist(errorsBeforeMedia).join(' | ').trim()
+                : '';
+            final lastErrMsg = mediaDetail.isNotEmpty
+                ? (mediaDetail.contains('zero fallback plaintext')
+                      ? mediaDetail
+                      : '$mediaDetail (zero fallback plaintext).')
+                : 'Falha no upload cifrado de mídia ($tableName/${op.entityId}); zero fallback plaintext.';
+            await repository.markSyncOperationFailed(op.id, lastErrMsg);
             continue;
           }
 

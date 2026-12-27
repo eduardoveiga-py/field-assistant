@@ -1014,21 +1014,7 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
           db.knowledgeDocuments,
         )..where((t) => t.id.equals(entityId))).getSingleOrNull();
         if (doc == null) return null;
-        Uint8List? bytes;
-        if (doc.filePath.isNotEmpty &&
-            !doc.filePath.startsWith('e2ee://') &&
-            !doc.filePath.startsWith('gdrive://')) {
-          bytes = await readMediaBytes(doc.filePath);
-        }
-        if (bytes == null || bytes.isEmpty) {
-          final kv =
-              await (db.select(db.appKvStore)
-                    ..where((t) => t.key.equals('doc_bytes_$entityId')))
-                  .getSingleOrNull();
-          if (kv != null && kv.value.isNotEmpty) {
-            bytes = base64Decode(kv.value);
-          }
-        }
+        final bytes = await _readKnowledgeDocumentLocalBytes(doc);
         if (bytes == null || bytes.isEmpty) return null;
         return (bucket: 'knowledge_vault', mediaId: entityId, bytes: bytes);
       case 'person_photos':
