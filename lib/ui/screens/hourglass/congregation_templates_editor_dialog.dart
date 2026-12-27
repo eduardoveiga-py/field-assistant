@@ -60,6 +60,7 @@ Future<CongregationTemplateStudioResult?> showCongregationTemplatesStudioDialog(
   String? initialAuditorName,
   String? initialCustomNotes,
   bool isUpdatingExistingDoc = false,
+  String? updatingFileName,
 }) {
   return showDialog<CongregationTemplateStudioResult>(
     context: context,
@@ -76,6 +77,7 @@ Future<CongregationTemplateStudioResult?> showCongregationTemplatesStudioDialog(
       initialAuditorName: initialAuditorName,
       initialCustomNotes: initialCustomNotes,
       isUpdatingExistingDoc: isUpdatingExistingDoc,
+      updatingFileName: updatingFileName,
     ),
   );
 }
@@ -93,6 +95,7 @@ class _CongregationTemplatesStudioDialog extends StatefulWidget {
   final String? initialAuditorName;
   final String? initialCustomNotes;
   final bool isUpdatingExistingDoc;
+  final String? updatingFileName;
 
   const _CongregationTemplatesStudioDialog({
     required this.state,
@@ -107,6 +110,7 @@ class _CongregationTemplatesStudioDialog extends StatefulWidget {
     this.initialAuditorName,
     this.initialCustomNotes,
     this.isUpdatingExistingDoc = false,
+    this.updatingFileName,
   });
 
   @override
@@ -562,13 +566,29 @@ class _CongregationTemplatesStudioDialogState
                 children: [
                   const Icon(Icons.style_outlined, color: AppTheme.primaryBlue),
                   const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'Estúdio de Modelos, Timbre & Assinaturas (S-27b)',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Estúdio de Modelos, Timbre & Assinaturas (S-27b)',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        if (widget.updatingFileName != null &&
+                            widget.updatingFileName!.isNotEmpty)
+                          Text(
+                            'Atualizando arquivo: ${widget.updatingFileName}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppTheme.primaryBlue,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                      ],
                     ),
                   ),
                   IconButton(

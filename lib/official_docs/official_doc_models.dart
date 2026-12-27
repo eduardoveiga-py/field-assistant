@@ -277,14 +277,23 @@ class OfficialHeaderProfile {
   });
 
   /// Aplica máscara brasileira de telefone (`(XX) XXXXX-XXXX` / `(XX) XXXX-XXXX` / `+55 ...`),
+  /// de forma **100% idempotente** (chamar várias vezes nunca duplica parênteses!),
   /// preservando rótulos como `"Telefone: 16993434431"` → `"Telefone: (16) 99343-4431"`.
-  /// Strings que contêm `@` (e-mail) ou já formatadas permanecem intactas.
+  /// Strings que contêm `@` (e-mail) permanecem intactas.
   static String formatBrPhone(String raw) {
     final s = raw.trim();
     if (s.isEmpty || s.contains('@')) return s;
-    final match = RegExp(r'^(.*?)(\+?\d[\d\s\-()]{8,17}\d)\s*$').firstMatch(s);
-    if (match == null) return s;
-    final prefix = match.group(1) ?? '';
+    // Corrige eventuais parênteses duplicados vindos de versões anteriores.
+    final cleaned = s.replaceAll(RegExp(r'\({2,}(?=\d{2}\))'), '(');
+    // Se já estiver formatado corretamente, retorna imediatamente sem alterar.
+    if (RegExp(r'^(.*?)(\+55\s*)?\(\d{2}\)\s*\d{4,5}-\d{4}\s*$')
+        .hasMatch(cleaned)) {
+      return cleaned;
+    }
+    final match = RegExp(r'^(.*?)(\+?\d[\d\s\-()]{8,17}\d)\s*$')
+        .firstMatch(cleaned);
+    if (match == null) return cleaned;
+    final prefix = (match.group(1) ?? '').replaceAll(RegExp(r'[\(\s]+$'), '');
     final digits = (match.group(2) ?? '').replaceAll(RegExp(r'\D'), '');
     String formatted;
     if (digits.length == 11) {
@@ -300,9 +309,9 @@ class OfficialHeaderProfile {
       formatted =
           '+55 (${digits.substring(2, 4)}) ${digits.substring(4, 8)}-${digits.substring(8)}';
     } else {
-      return s;
+      return cleaned;
     }
-    return '$prefix$formatted';
+    return prefix.isEmpty ? formatted : '$prefix $formatted';
   }
 
   /// Indica se `contactEmail` contém na verdade um telefone legado (sem `@`).

@@ -69,6 +69,18 @@ void main() {
         OfficialHeaderProfile.formatBrPhone('ticuna@jwpub.org'),
         'ticuna@jwpub.org',
       );
+      // Garante idempotência (chamar 3x seguidas nunca adiciona parênteses extras)
+      final once = OfficialHeaderProfile.formatBrPhone('Telefone: 16993434431');
+      final twice = OfficialHeaderProfile.formatBrPhone(once);
+      final thrice = OfficialHeaderProfile.formatBrPhone(twice);
+      expect(once, 'Telefone: (16) 99343-4431');
+      expect(twice, 'Telefone: (16) 99343-4431');
+      expect(thrice, 'Telefone: (16) 99343-4431');
+      // Corrige automaticamente parênteses duplicados de PDFs/perfis antigos
+      expect(
+        OfficialHeaderProfile.formatBrPhone('Telefone: (((16) 99343-4431'),
+        'Telefone: (16) 99343-4431',
+      );
     });
 
     test(

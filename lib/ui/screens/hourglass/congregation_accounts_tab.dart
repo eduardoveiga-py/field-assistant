@@ -1576,7 +1576,12 @@ class _CongregationAccountsTabState
     if (!mounted) return;
 
     final meta = existingDocToReplace?.sourceMeta;
-    final effTplId = initialTemplateId ?? meta?['templateId']?.toString();
+    final effTplId =
+        initialTemplateId ??
+        meta?['templateId']?.toString() ??
+        (existingDocToReplace != null
+            ? _defaultTemplateIdForSlot(existingDocToReplace.slotKey)
+            : null);
     final effLhId = meta?['letterheadProfileId']?.toString();
 
     final result = await showCongregationTemplatesStudioDialog(
@@ -1593,6 +1598,7 @@ class _CongregationAccountsTabState
       initialAuditorName: meta?['auditorName']?.toString(),
       initialCustomNotes: meta?['customNotes']?.toString(),
       isUpdatingExistingDoc: existingDocToReplace != null,
+      updatingFileName: existingDocToReplace?.fileName,
     );
     if (result == null) return;
 
@@ -1614,6 +1620,36 @@ class _CongregationAccountsTabState
         'Modelos, timbres, logotipos e assinaturas salvos (sincronizados via E2EE)!',
       );
       return;
+    }
+
+    // Proteção contra sobrescrever acidentalmente um arquivo com outro modelo diferente!
+    if (existingDocToReplace != null &&
+        existingDocToReplace.slotKey != 'outros_permanentes' &&
+        tpl.targetSlotKey != existingDocToReplace.slotKey) {
+      if (!mounted) return;
+      final confirmOverwrite = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Modelo diferente do arquivo!'),
+          content: Text(
+            'Você abriu "${existingDocToReplace.fileName}", mas selecionou o modelo '
+            '"${tpl.title}".\n\nDeseja realmente substituir este arquivo por outro documento '
+            'ou prefere cancelar para escolher o modelo certo?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Substituir mesmo assim'),
+            ),
+          ],
+        ),
+      );
+      if (confirmOverwrite != true) return;
     }
 
     setState(() => _busy = true);
