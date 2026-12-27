@@ -20,6 +20,84 @@ String? _pendingMediaKvKey(String tableName, String entityId) {
   }
 }
 
+final Map<String, Uint8List> _webLargeDocSessionCache = <String, Uint8List>{};
+final Set<String> _pinnedWebDocIds = <String>{};
+const int _webLargeDocCacheMaxEntries = 6;
+
+/// Recupera bytes de documentos > 4 MiB armazenados em memória nesta sessão
+/// (evita estourar a cota de base64 do IndexedDB/SQLite no Safari do iPad).
+Uint8List? getCachedWebDocumentBytes(String entityId) =>
+    _webLargeDocSessionCache[entityId];
+
+/// Armazena bytes de documento no cache de sessão em RAM.
+/// Use [pin] para uploads locais ainda não persistidos fora da RAM.
+void cacheWebLargeDocumentBytes(
+  String entityId,
+  Uint8List bytes, {
+  bool pin = false,
+}) {
+  _webLargeDocSessionCache.remove(entityId);
+  _webLargeDocSessionCache[entityId] = bytes;
+  if (pin) {
+    _pinnedWebDocIds.add(entityId);
+  }
+  while (_webLargeDocSessionCache.length > _webLargeDocCacheMaxEntries) {
+    final evictKey = _webLargeDocSessionCache.keys.firstWhere(
+      (k) => !_pinnedWebDocIds.contains(k),
+      orElse: () => '',
+    );
+    if (evictKey.isEmpty) break;
+    _webLargeDocSessionCache.remove(evictKey);
+  }
+}
+
+/// Remove um documento do cache em RAM de sessão.
+void removeCachedWebDocumentBytes(String entityId) {
+  _pinnedWebDocIds.remove(entityId);
+  _webLargeDocSessionCache.remove(entityId);
+}
+
+void _cacheWebLargeDocumentBytes(String entityId, Uint8List bytes) =>
+    cacheWebLargeDocumentBytes(entityId, bytes);
+
+bool _isRemoteOrVirtualDocPath(String path) =>
+    path.startsWith('e2ee://') ||
+    path.startsWith('gdrive://') ||
+    path.startsWith('doc_bytes://');
+
+({String bucket, String mediaId})? _parseMediaPointerUri(
+  String uri,
+  String scheme,
+) {
+  final prefix = '$scheme://';
+  if (!uri.startsWith(prefix)) return null;
+  final rest = uri.substring(prefix.length).trim();
+  final slash = rest.indexOf('/');
+  if (slash <= 0 || slash + 1 >= rest.length) return null;
+  final bucket = rest.substring(0, slash).trim();
+  final mediaId = rest.substring(slash + 1).trim();
+  if (bucket.isEmpty || mediaId.isEmpty) return null;
+  return (bucket: bucket, mediaId: mediaId);
+}
+
+Uint8List? _tryDecodeBase64Bytes(String raw, String sourceKey) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  try {
+    final payload = trimmed.startsWith('data:')
+        ? (trimmed.contains(',')
+              ? trimmed.substring(trimmed.indexOf(',') + 1)
+              : '')
+        : trimmed;
+    if (payload.isEmpty) return null;
+    final decoded = base64Decode(payload);
+    return decoded.isEmpty ? null : decoded;
+  } catch (e, st) {
+    AppLogger.warning('Cache Base64 inválido ($sourceKey)', e, st);
+    return null;
+  }
+}
+
 mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
   @override
   Future<EncryptedMediaTransfer?> _getEncryptedMediaTransfer(
@@ -196,6 +274,70 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
     return transfer.downloadDecrypted(bucket: bucket, mediaId: mediaId);
   }
 
+  Future<Uint8List?> _readKnowledgeDocumentLocalBytes(
+    KnowledgeDocumentEntry doc,
+  ) async {
+    final entityId = doc.id;
+    Uint8List? bytes;
+
+    if (doc.filePath.isNotEmpty && !_isRemoteOrVirtualDocPath(doc.filePath)) {
+      try {
+        bytes = await readMediaBytes(doc.filePath);
+      } catch (e, st) {
+        AppLogger.debug(
+          'Falha ao ler documento via filePath (${doc.filePath}): $e',
+          st,
+        );
+      }
+    }
+
+    if ((bytes == null || bytes.isEmpty) &&
+        !kIsWeb &&
+        doc.fileName.isNotEmpty) {
+      final baseDir = await _resolveBaseDocsDir();
+      if (baseDir.isNotEmpty) {
+        for (final candidate in [
+          '$baseDir/documents/${doc.fileName}',
+          '$baseDir/${doc.fileName}',
+        ]) {
+          try {
+            bytes = await readMediaBytes(candidate);
+            if (bytes != null && bytes.isNotEmpty) break;
+          } catch (e, st) {
+            AppLogger.debug(
+              'Falha ao ler candidato knowledge_doc ($candidate): $e',
+              st,
+            );
+          }
+        }
+      }
+    }
+
+    if (bytes == null || bytes.isEmpty) {
+      final cached = getCachedWebDocumentBytes(entityId);
+      if (cached != null && cached.isNotEmpty) {
+        bytes = cached;
+      }
+    }
+
+    if (bytes == null || bytes.isEmpty) {
+      for (final kvKey in ['doc_bytes_$entityId', 'cong_acc_doc_$entityId']) {
+        final kv = await (db.select(
+          db.appKvStore,
+        )..where((t) => t.key.equals(kvKey))).getSingleOrNull();
+        if (kv != null && kv.value.isNotEmpty) {
+          final decoded = _tryDecodeBase64Bytes(kv.value, kvKey);
+          if (decoded != null && decoded.isNotEmpty) {
+            bytes = decoded;
+            break;
+          }
+        }
+      }
+    }
+
+    return (bytes != null && bytes.isNotEmpty) ? bytes : null;
+  }
+
   @override
   Future<EncryptedMediaUploadResult> _uploadEncryptedMediaIfApplicable({
     required String tableName,
@@ -279,22 +421,82 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           );
           return EncryptedMediaUploadResult.failure;
         }
-        Uint8List? bytes;
-        if (doc.filePath.isNotEmpty && !doc.filePath.startsWith('e2ee://')) {
-          bytes = await readMediaBytes(doc.filePath);
+        final docPolicy = await MediaSyncPreferenceService.getPolicy(
+          db,
+          MediaSyncCategory.knowledgeDocuments,
+        );
+        if (docPolicy == MediaDownloadPolicy.localOnly) {
+          return EncryptedMediaUploadResult.none;
         }
+        final bytes = await _readKnowledgeDocumentLocalBytes(doc);
         if (bytes == null || bytes.isEmpty) {
-          final kv =
-              await (db.select(db.appKvStore)
-                    ..where((t) => t.key.equals('doc_bytes_$entityId')))
-                  .getSingleOrNull();
-          if (kv != null && kv.value.isNotEmpty) {
-            bytes = base64Decode(kv.value);
+          // Atualização apenas de metadados: se o binário já possui referência
+          // cifrada remota válida (Google Drive ou Supabase E2EE), preserva o
+          // ponteiro completo sem exigir reenvio nem download do arquivo.
+          final driveRef = await GdriveE2eeMediaBridge.loadReference(
+            db,
+            tableName,
+            entityId,
+          );
+          if (driveRef != null && driveRef.fileId.isNotEmpty) {
+            final bucket = driveRef.bucket.isNotEmpty
+                ? driveRef.bucket
+                : 'knowledge_vault';
+            final mediaId = driveRef.mediaId.isNotEmpty
+                ? driveRef.mediaId
+                : entityId;
+            cleanPayload['filePath'] = 'gdrive://$bucket/$mediaId';
+            cleanPayload['e2ee_media_storage'] = 'gdrive_appdata';
+            cleanPayload['e2ee_drive_file_id'] = driveRef.fileId;
+            cleanPayload['e2ee_drive_owner_email'] = driveRef.ownerEmail;
+            cleanPayload['e2ee_media_sha256'] = driveRef.sha256;
+            cleanPayload['e2ee_media_bytes'] = driveRef.sizeBytes;
+            cleanPayload['e2ee_media_bucket'] = bucket;
+            cleanPayload['e2ee_media_id'] = mediaId;
+            cleanPayload.remove('e2ee_media_version');
+            return EncryptedMediaUploadResult(
+              success: true,
+              bucket: bucket,
+              mediaId: mediaId,
+              newVersionId: '',
+            );
           }
-        }
-        if (bytes == null || bytes.isEmpty) {
+          final e2eePtr = _parseMediaPointerUri(doc.filePath, 'e2ee');
+          if (e2eePtr != null) {
+            final activeVer = await _getActiveMediaVersion(tableName, entityId);
+            cleanPayload['filePath'] = doc.filePath;
+            cleanPayload['e2ee_media_bucket'] = e2eePtr.bucket;
+            cleanPayload['e2ee_media_id'] = e2eePtr.mediaId;
+            if (activeVer != null && activeVer.isNotEmpty) {
+              cleanPayload['e2ee_media_version'] = activeVer;
+            }
+            return EncryptedMediaUploadResult(
+              success: true,
+              bucket: e2eePtr.bucket,
+              mediaId: e2eePtr.mediaId,
+              newVersionId: '',
+            );
+          }
+          final gdrivePtr = _parseMediaPointerUri(doc.filePath, 'gdrive');
+          final payloadDriveFileId = cleanPayload['e2ee_drive_file_id']
+              ?.toString()
+              .trim();
+          if (gdrivePtr != null &&
+              payloadDriveFileId != null &&
+              payloadDriveFileId.isNotEmpty) {
+            cleanPayload['filePath'] = doc.filePath;
+            cleanPayload['e2ee_media_storage'] = 'gdrive_appdata';
+            cleanPayload['e2ee_media_bucket'] = gdrivePtr.bucket;
+            cleanPayload['e2ee_media_id'] = gdrivePtr.mediaId;
+            return EncryptedMediaUploadResult(
+              success: true,
+              bucket: gdrivePtr.bucket,
+              mediaId: gdrivePtr.mediaId,
+              newVersionId: '',
+            );
+          }
           errors.add(
-            'Binário do documento ausente ou vazio ($entityId); upload E2EE abortado.',
+            'Binário do documento ausente ou vazio ($entityId - "${doc.fileName}") e sem referência cifrada remota; upload E2EE abortado.',
           );
           return EncryptedMediaUploadResult.failure;
         }
@@ -631,6 +833,11 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
                   updatedAt: drift.Value(DateTime.now().toUtc()),
                 ),
               );
+        } else {
+          // Documentos > 4 MiB na Web/iPad PWA ficam em cache de sessão em RAM
+          // para abrir imediatamente sem serem descartados silenciosamente nem
+          // estourar a cota de base64 do IndexedDB/Safari!
+          _cacheWebLargeDocumentBytes(entityId, bytes);
         }
         await _clearPendingMediaDownload(tableName, entityId);
         return true;

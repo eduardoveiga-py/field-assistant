@@ -13,14 +13,24 @@ import '../settings/library_file_picker.dart';
 /// (`null`) de remoção proposital da capa (`cleared: true`).
 class NoteCoverPickOutcome {
   final bool cleared;
+  final bool explicitNone;
+  final bool inheritAreaDefault;
   final NoteCoverConfig? cover;
 
-  const NoteCoverPickOutcome({this.cleared = false, this.cover});
+  const NoteCoverPickOutcome({
+    this.cleared = false,
+    this.explicitNone = false,
+    this.inheritAreaDefault = false,
+    this.cover,
+  });
 }
 
 Future<NoteCoverPickOutcome?> showNoteCoverPickerDialog(
   BuildContext context, {
   NoteCoverConfig? initialCover,
+  NoteCoverConfig? inheritedAreaCover,
+  String? inheritedAreaName,
+  bool isForAreaDefault = false,
   AppDatabase? pictureBankDb,
   String previewTitle = 'Título da Nota',
 }) {
@@ -29,6 +39,9 @@ Future<NoteCoverPickOutcome?> showNoteCoverPickerDialog(
     barrierDismissible: true,
     builder: (ctx) => _NoteCoverPickerDialog(
       initialCover: initialCover,
+      inheritedAreaCover: inheritedAreaCover,
+      inheritedAreaName: inheritedAreaName,
+      isForAreaDefault: isForAreaDefault,
       pictureBankDb: pictureBankDb,
       previewTitle: previewTitle,
     ),
@@ -37,11 +50,17 @@ Future<NoteCoverPickOutcome?> showNoteCoverPickerDialog(
 
 class _NoteCoverPickerDialog extends StatefulWidget {
   final NoteCoverConfig? initialCover;
+  final NoteCoverConfig? inheritedAreaCover;
+  final String? inheritedAreaName;
+  final bool isForAreaDefault;
   final AppDatabase? pictureBankDb;
   final String previewTitle;
 
   const _NoteCoverPickerDialog({
     this.initialCover,
+    this.inheritedAreaCover,
+    this.inheritedAreaName,
+    this.isForAreaDefault = false,
     this.pictureBankDb,
     required this.previewTitle,
   });
@@ -59,10 +78,10 @@ class _NoteCoverPickerDialogState extends State<_NoteCoverPickerDialog> {
   @override
   void initState() {
     super.initState();
-    _presetId =
-        widget.initialCover?.presetId ?? NoteCoverConfig.presets.first.id;
-    _iconId = widget.initialCover?.iconId ?? 'none';
-    _imageBase64 = widget.initialCover?.imageBase64;
+    final seedCover = widget.initialCover ?? widget.inheritedAreaCover;
+    _presetId = seedCover?.presetId ?? NoteCoverConfig.presets.first.id;
+    _iconId = seedCover?.iconId ?? 'none';
+    _imageBase64 = seedCover?.imageBase64;
   }
 
   NoteCoverConfig get _currentConfig => NoteCoverConfig(
@@ -178,10 +197,12 @@ class _NoteCoverPickerDialogState extends State<_NoteCoverPickerDialog> {
                     color: AppTheme.primaryBlue,
                   ),
                   const SizedBox(width: 10),
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'Personalizar Capa da Nota',
-                      style: TextStyle(
+                      widget.isForAreaDefault
+                          ? 'Padrão de Capa da Área'
+                          : 'Personalizar Capa da Nota',
+                      style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
                       ),
@@ -200,6 +221,41 @@ class _NoteCoverPickerDialogState extends State<_NoteCoverPickerDialog> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (!widget.isForAreaDefault &&
+                        widget.inheritedAreaCover != null) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.primaryBlue.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: AppTheme.primaryBlue.withValues(alpha: 0.25),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.layers_outlined,
+                              size: 15,
+                              color: AppTheme.primaryBlue,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                widget.initialCover != null
+                                    ? 'Personalização individual (sobrescreve o padrão de "${widget.inheritedAreaName ?? 'Área'}").'
+                                    : 'Herdando capa padrão de "${widget.inheritedAreaName ?? 'Área'}". Edite abaixo ou escolha "Sem capa".',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     // Pré-visualização em escala real da capa
                     ClipRRect(
                       borderRadius: BorderRadius.circular(16),
@@ -470,20 +526,48 @@ class _NoteCoverPickerDialogState extends State<_NoteCoverPickerDialog> {
                   ),
                 ),
               ),
-              child: Row(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
                 children: [
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),
                     child: const Text('Cancelar'),
                   ),
-                  TextButton(
-                    key: const Key('btn_cover_remove_all'),
-                    onPressed: () =>
-                        Navigator.of(context)
-                            .pop(const NoteCoverPickOutcome(cleared: true)),
-                    child: const Text('Sem capa'),
-                  ),
-                  const Spacer(),
+                  if (!widget.isForAreaDefault &&
+                      widget.inheritedAreaCover != null) ...[
+                    TextButton.icon(
+                      key: const Key('btn_cover_use_area_default'),
+                      onPressed: () => Navigator.of(context).pop(
+                        const NoteCoverPickOutcome(inheritAreaDefault: true),
+                      ),
+                      icon: const Icon(Icons.layers_outlined, size: 16),
+                      label: Text(
+                        widget.inheritedAreaName?.trim().isNotEmpty == true
+                            ? 'Padrão (${widget.inheritedAreaName!.trim()})'
+                            : 'Padrão da Área',
+                      ),
+                    ),
+                    TextButton(
+                      key: const Key('btn_cover_remove_all'),
+                      onPressed: () => Navigator.of(context).pop(
+                        const NoteCoverPickOutcome(
+                          cleared: true,
+                          explicitNone: true,
+                        ),
+                      ),
+                      child: const Text('Sem capa'),
+                    ),
+                  ] else
+                    TextButton(
+                      key: const Key('btn_cover_remove_all'),
+                      onPressed: () =>
+                          Navigator.of(context)
+                              .pop(const NoteCoverPickOutcome(cleared: true)),
+                      child: const Text('Sem capa'),
+                    ),
                   FilledButton.icon(
                     key: const Key('btn_cover_apply'),
                     onPressed: _processingPhoto
@@ -491,7 +575,11 @@ class _NoteCoverPickerDialogState extends State<_NoteCoverPickerDialog> {
                         : () => Navigator.of(context)
                               .pop(NoteCoverPickOutcome(cover: _currentConfig)),
                     icon: const Icon(Icons.check_rounded, size: 18),
-                    label: const Text('Aplicar Capa'),
+                    label: Text(
+                      widget.isForAreaDefault
+                          ? 'Salvar Padrão da Área'
+                          : 'Aplicar Capa',
+                    ),
                   ),
                 ],
               ),

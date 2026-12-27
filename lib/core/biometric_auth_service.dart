@@ -117,15 +117,46 @@ class BiometricAuthService extends ChangeNotifier {
 
   static const int _maxAttemptsBeforeLockout = 5;
   static const Duration _initialLockoutDuration = Duration(seconds: 30);
-  static const Duration _sessionTimeout = Duration(minutes: 5);
+  static const String _sessionTimeoutMinutesKey =
+      'app_security_session_timeout_minutes';
+  static const int defaultSessionTimeoutMinutes = 5;
+
+  Duration _sessionTimeout = const Duration(
+    minutes: defaultSessionTimeoutMinutes,
+  );
+  int get sessionTimeoutMinutes => _sessionTimeout.inMinutes;
 
   bool _isUnlockedForSession = false;
   DateTime? _lastAuthenticatedTime;
+
+  /// Carrega o tempo de expiração do PIN/biometria configurado pelo usuário (padrão: 5 min).
+  Future<int> loadSessionTimeoutMinutes() async {
+    try {
+      final raw = await _storage.read(key: _sessionTimeoutMinutesKey);
+      final parsed = int.tryParse(raw ?? '');
+      if (parsed != null && parsed >= 0 && parsed <= 1440) {
+        _sessionTimeout = Duration(minutes: parsed);
+      }
+    } catch (e) {
+      debugPrint('[BiometricAuthService] Falha ao ler timeout da sessão: $e');
+    }
+    return _sessionTimeout.inMinutes;
+  }
+
+  /// Atualiza o tempo para pedir novamente PIN/biometria nas áreas restritas.
+  /// `0` = pedir toda vez (bloqueio imediato ao sair da sessão/app).
+  Future<void> setSessionTimeoutMinutes(int minutes) async {
+    final safe = minutes.clamp(0, 1440);
+    _sessionTimeout = Duration(minutes: safe);
+    await _storage.write(key: _sessionTimeoutMinutesKey, value: '$safe');
+    notifyListeners();
+  }
 
   /// Indica se a sessão atual ainda está desbloqueada
   bool get isSessionUnlocked {
     if (!_isUnlockedForSession) return false;
     if (_lastAuthenticatedTime == null) return false;
+    if (_sessionTimeout.inMinutes <= 0) return false;
     if (DateTime.now().difference(_lastAuthenticatedTime!) > _sessionTimeout) {
       _isUnlockedForSession = false;
       notifyListeners();

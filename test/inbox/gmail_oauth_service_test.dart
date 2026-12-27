@@ -694,5 +694,151 @@ void main() {
       expect(att['base64'], equals(dummyBase64Standard));
       expect(att['rawBytes'], equals(dummyBytes));
     });
+
+    test('fetchMessages blocks Calendar-only token up front with GmailScopeAuthorizationRequiredException', () async {
+      const accountId = 'gmail_cal_only_acc';
+      await tokenStore.saveTokenBundle(
+        accountId,
+        OAuthTokenBundle(
+          accessToken: 'token_cal_only',
+          expiresAt: DateTime.now().add(const Duration(hours: 1)),
+          scopes: const ['https://www.googleapis.com/auth/calendar'],
+        ),
+      );
+
+      var httpCalled = false;
+      final mockClient = MockClient((_) async {
+        httpCalled = true;
+        return http.Response('{}', 200);
+      });
+
+      final service = GmailOAuthService(
+        httpClient: mockClient,
+        tokenStore: tokenStore,
+      );
+
+      await expectLater(
+        () => service.fetchMessages(
+          accountId: accountId,
+          accountEmail: 'user@gmail.com',
+        ),
+        throwsA(isA<GmailScopeAuthorizationRequiredException>()),
+      );
+      expect(httpCalled, isFalse);
+    });
+
+    test('fetchMessages differentiates 403 ACCESS_TOKEN_SCOPE_INSUFFICIENT, SERVICE_DISABLED, and rateLimitExceeded', () async {
+      const accountId = 'gmail_403_diag_acc';
+
+      // 1. ACCESS_TOKEN_SCOPE_INSUFFICIENT
+      await tokenStore.saveTokenBundle(
+        accountId,
+        OAuthTokenBundle(
+          accessToken: 'stale_tok',
+          expiresAt: DateTime.now().add(const Duration(hours: 1)),
+        ),
+      );
+      final scopeClient = MockClient((_) async {
+        return http.Response(
+          jsonEncode({
+            'error': {
+              'code': 403,
+              'message': 'Request had insufficient authentication scopes.',
+              'status': 'PERMISSION_DENIED',
+              'details': [
+                {'reason': 'ACCESS_TOKEN_SCOPE_INSUFFICIENT'},
+              ],
+            },
+          }),
+          403,
+        );
+      });
+      final svcScope = GmailOAuthService(
+        httpClient: scopeClient,
+        tokenStore: tokenStore,
+      );
+      await expectLater(
+        () => svcScope.fetchMessages(
+          accountId: accountId,
+          accountEmail: 'user@gmail.com',
+        ),
+        throwsA(isA<GmailScopeAuthorizationRequiredException>()),
+      );
+
+      // 2. SERVICE_DISABLED
+      await tokenStore.saveTokenBundle(
+        accountId,
+        OAuthTokenBundle(
+          accessToken: 'tok_disabled',
+          expiresAt: DateTime.now().add(const Duration(hours: 1)),
+          scopes: GmailOAuthService.defaultScopes,
+        ),
+      );
+      final disabledClient = MockClient((_) async {
+        return http.Response(
+          jsonEncode({
+            'error': {
+              'code': 403,
+              'message': 'Gmail API has not been used in project 12345.',
+              'status': 'PERMISSION_DENIED',
+              'errors': [
+                {'reason': 'accessNotConfigured'},
+              ],
+            },
+          }),
+          403,
+        );
+      });
+      final svcDisabled = GmailOAuthService(
+        httpClient: disabledClient,
+        tokenStore: tokenStore,
+      );
+      await expectLater(
+        () => svcDisabled.fetchMessages(
+          accountId: accountId,
+          accountEmail: 'user@gmail.com',
+        ),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            allOf(contains('403'), contains('Gmail API')),
+          ),
+        ),
+      );
+
+      // 3. rateLimitExceeded
+      final rateClient = MockClient((_) async {
+        return http.Response(
+          jsonEncode({
+            'error': {
+              'code': 403,
+              'message': 'User-rate limit exceeded.',
+              'errors': [
+                {'reason': 'userRateLimitExceeded'},
+              ],
+            },
+          }),
+          403,
+        );
+      });
+      final svcRate = GmailOAuthService(
+        httpClient: rateClient,
+        tokenStore: tokenStore,
+      );
+      await expectLater(
+        () => svcRate.fetchMessages(
+          accountId: accountId,
+          accountEmail: 'user@gmail.com',
+        ),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('Limite temporário da Gmail API'),
+          ),
+        ),
+      );
+    });
   });
 }

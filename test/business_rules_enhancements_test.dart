@@ -52,7 +52,7 @@ void main() {
         expect(item.name, 'Carlos Oliveira');
         expect(item.hasWhatsApp, isTrue);
         expect(item.origin, 'TPL / Carrinho');
-        expect(item.tags, contains('Carrinho'));
+        expect(item.tags, contains('carrinho'));
 
         // Pesquisa por texto
         final allContacts = await phoneMgr.getAllPhoneContacts();
@@ -138,7 +138,7 @@ void main() {
       final researchMgr = ResearchManager(db);
 
       final tag = await researchMgr.addTag('Profecias');
-      expect(tag.name, 'Profecias');
+      expect(tag.name, 'profecias');
 
       await researchMgr.addArticle(
         title: 'Por que Deus permite o sofrimento?',
@@ -187,7 +187,7 @@ void main() {
 
       expect(exp.title, 'Conversa marcante na praça');
       expect(exp.mediaUrls.length, 1);
-      expect(exp.tags, contains('Consolo'));
+      expect(exp.tags, contains('consolo'));
 
       final allExps = await expMgr.getAllExperiences();
       expect(allExps.any((e) => e.id == exp.id), isTrue);

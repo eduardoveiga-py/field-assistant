@@ -1,9 +1,10 @@
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
+import '../core/sync_timestamp.dart';
 import '../database/app_database.dart';
 import '../publications/lff_book_catalog.dart';
 
@@ -77,9 +78,31 @@ class StudentPriorityEngine {
       await db.customStatement('''
         CREATE TABLE IF NOT EXISTS student_manual_order (
           study_id TEXT PRIMARY KEY,
-          manual_index INTEGER NOT NULL
+          manual_index INTEGER NOT NULL,
+          updated_at INTEGER,
+          deleted_at INTEGER,
+          revision INTEGER NOT NULL DEFAULT 1
         );
       ''');
+      final cols = await db
+          .customSelect('PRAGMA table_info(student_manual_order)')
+          .get();
+      final colNames = cols.map((c) => c.read<String>('name')).toSet();
+      if (!colNames.contains('updated_at')) {
+        await db.customStatement(
+          'ALTER TABLE student_manual_order ADD COLUMN updated_at INTEGER;',
+        );
+      }
+      if (!colNames.contains('deleted_at')) {
+        await db.customStatement(
+          'ALTER TABLE student_manual_order ADD COLUMN deleted_at INTEGER;',
+        );
+      }
+      if (!colNames.contains('revision')) {
+        await db.customStatement(
+          'ALTER TABLE student_manual_order ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;',
+        );
+      }
     } catch (e, st) {
       AppLogger.warning('Falha ao garantir tabela student_manual_order', e, st);
     }
@@ -91,7 +114,7 @@ class StudentPriorityEngine {
     try {
       final rows = await db
           .customSelect(
-            'SELECT study_id, manual_index FROM student_manual_order',
+            'SELECT study_id, manual_index FROM student_manual_order WHERE deleted_at IS NULL',
           )
           .get();
       final map = <String, int>{};
@@ -111,22 +134,54 @@ class StudentPriorityEngine {
     }
   }
 
-  /// Salva todas as ordens manuais permanentemente no SQLite
+  /// Salva todas as ordens manuais permanentemente no SQLite e enfileira E2EE sync.
   static Future<void> saveAllManualOrders(
     AppDatabase db,
     Map<String, int> manualOrderMap,
   ) async {
     await _ensureTable(db);
     try {
-      for (final entry in manualOrderMap.entries) {
-        await db.customInsert(
-          'INSERT OR REPLACE INTO student_manual_order (study_id, manual_index) VALUES (?, ?)',
-          variables: [
-            Variable.withString(entry.key),
-            Variable.withInt(entry.value),
-          ],
-        );
-      }
+      final now = DateTime.now().toUtc();
+      await db.transaction(() async {
+        for (final entry in manualOrderMap.entries) {
+          final existing = await (db.select(
+            db.studentManualOrder,
+          )..where((t) => t.studyId.equals(entry.key))).getSingleOrNull();
+          if (existing != null &&
+              existing.manualIndex == entry.value &&
+              existing.deletedAt == null) {
+            continue;
+          }
+          final nextRev = (existing?.revision ?? 0) + 1;
+          final row = StudentManualOrderEntry(
+            studyId: entry.key,
+            manualIndex: entry.value,
+            updatedAt: now,
+            deletedAt: null,
+            revision: nextRev,
+          );
+          await db.into(db.studentManualOrder).insertOnConflictUpdate(row);
+          final payloadMap = SyncTimestamp.normalizeMapDates(row.toJson());
+          payloadMap['id'] = entry.key;
+          if (existing != null) {
+            payloadMap['_base'] = SyncTimestamp.normalizeMapDates(
+              existing.toJson(),
+            );
+          }
+          await db
+              .into(db.syncQueue)
+              .insert(
+                SyncQueueCompanion.insert(
+                  id: const Uuid().v4(),
+                  entityType: 'student_manual_order',
+                  entityId: entry.key,
+                  operation: existing == null ? 'INSERT' : 'UPDATE',
+                  payload: jsonEncode(payloadMap),
+                  createdAt: now,
+                ),
+              );
+        }
+      });
     } catch (e, st) {
       AppLogger.warning(
         'Falha ao salvar ordenação manual de estudantes',

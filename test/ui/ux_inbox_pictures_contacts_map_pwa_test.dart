@@ -318,7 +318,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Irmão Carlos'), findsOneWidget);
-        expect(find.text('#Anciãos  #Congregação'), findsOneWidget);
+        expect(find.text('#anciaos  #congregacao'), findsOneWidget);
 
         // Na tela independente de Contatos de E-mail, tocar no item abre edição diretamente
         await tester.pumpWidget(

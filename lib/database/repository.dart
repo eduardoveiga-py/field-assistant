@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
+import '../core/tag_normalizer.dart';
 import '../notifications/local_reminder_service.dart';
 import 'app_database.dart';
 

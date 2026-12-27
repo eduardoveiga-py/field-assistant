@@ -334,6 +334,15 @@ class EmailHtmlSanitizer {
     );
   }
 
+  /// Detecta de forma leve se [text] contém marcação HTML estrutural.
+  static bool looksLikeHtml(String? text) {
+    if (text == null || text.trim().isEmpty) return false;
+    return RegExp(
+      r'<(html|body|div|table|tr|td|p|br|span|ul|ol|li|h[1-6]|a\s+href|style|head|!doctype)\b',
+      caseSensitive: false,
+    ).hasMatch(text);
+  }
+
   /// Converte texto formatado do compositor (com **negrito**, *itálico*, __sublinhado__, etc.)
   /// para HTML limpo bem-formatado para envio de e-mails.
   /// Quando [preserveAppRefLinks] é false (envio externo), links internos `app://ref/...`

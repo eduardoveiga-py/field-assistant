@@ -33,6 +33,9 @@ Estas regras são de cumprimento obrigatório para o assistente em **toda e qual
 
 7. **Validação Pré-Push / Pré-PR:**
    - Nunca fazer `git push` nem abrir PR sem antes executar `.\tool\pre_push.ps1` e `flutter test` do módulo alterado com exit code 0.
+   - **Testes de regressão cruzada (UI compartilhada):** Sempre que alterar uma tela existente com abas, menus ou `SegmentedButton` (ex.: `HourglassTerritoriesTab`, `InboxScreen`, `CongregationAccountsTab`), procurar todos os testes em `test/` que citam a tela ou rótulo alterado (`Select-String -Path "test\**\*.dart" -Pattern "<ClasseOuRótulo>"`) e executá-los localmente antes do push.
+   - **Prevenção de corte horizontal em `800×600`:** Ao adicionar segmentos a um `SegmentedButton` ou `TabBar` dentro de `SingleChildScrollView`, manter layout compacto (`showSelectedIcon: false`, `VisualDensity.compact`) para evitar empurrar abas vizinhas para fora da área clicável.
+   - Em widget tests que tocam abas/botões dentro de barra rolável, sempre chamar `await tester.ensureVisible(finder)` antes de `tester.tap(finder)` e **nunca** ignorar avisos de `warnIfMissed`.
 
 8. **Governança de Branches, PRs e `.github/**` (`github-pr-guardian`):**
    - Consultar a skill `github-pr-guardian` antes de criar qualquer branch, alterar `.github/**` ou abrir PR.
@@ -41,3 +44,13 @@ Estas regras são de cumprimento obrigatório para o assistente em **toda e qual
 
 9. **Proibição de `catch` Silencioso em Redes, Sincronização e Autenticação:**
    - Proibir `catch` silencioso em fluxos de rede/sync/auth voltados ao usuário; nunca usar `catch (_) {}` vazio sem registrar, acumular e expor os erros de forma clara na interface.
+
+10. **Padrão de Criação de Artefatos de Teste e Canais BETA no GitHub Actions:**
+   - Sempre que concluir validações locais (`.\tool\pre_push.ps1` + `flutter test` do módulo alterado) e enviar alterações de teste ao GitHub (commit/push em PR ou branch de trabalho, sem cortar release oficial `v*`), **disparar por padrão** o workflow completo com artefatos multiplataforma, preview PWA no GitHub Pages e canal alternativo BETA do IPA (ícone BETA distinto), sem perguntar antes:
+     ```powershell
+     gh workflow run ci.yml --ref <branch> -f build_native_platforms=true -f deploy_pages_preview=true -f publish_beta_ipa=true
+     ```
+   - Confirmar que a execução entrou em fila/andamento (`gh run list --workflow ci.yml --branch <branch> --limit 3`) e informar ao usuário:
+     - O ID/link da execução para download dos artefatos de teste (Web, Android APK, iOS IPA, Windows, Linux e macOS);
+     - A URL do PWA BETA publicado no GitHub Pages (`https://eduardoveiga-py.github.io/field-assistant/`); e
+     - Os links alternativos do canal IPA BETA (`beta-test` pre-release: `apps-beta.json` e `app-beta-unsigned.ipa`).

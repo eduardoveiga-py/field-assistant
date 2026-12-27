@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:uuid/uuid.dart';
 
+import '../core/tag_normalizer.dart';
+
 /// Área extraída de pastas de topo de uma exportação do Notion.
 class ParsedNotionArea {
   final String id;
@@ -471,7 +473,7 @@ class NotionImportParser {
       title: title,
       body: body.isNotEmpty ? body : title,
       category: category,
-      tags: tags.toList(),
+      tags: TagNormalizer.normalizeList(tags),
       properties: props,
     );
   }
@@ -572,7 +574,7 @@ class NotionImportParser {
       category: 'research',
       areaId: areaId,
       parentNoteId: parentNoteId,
-      tags: tags.toList(),
+      tags: TagNormalizer.normalizeList(tags),
       properties: props,
       originalPath: sourcePath,
     );

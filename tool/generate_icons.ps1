@@ -1,4 +1,4 @@
-Add-Type -AssemblyName System.Drawing
+﻿Add-Type -AssemblyName System.Drawing
 
 $bmp = New-Object System.Drawing.Bitmap 1024, 1024
 $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -171,6 +171,140 @@ Resize-Save $bmp 72 72 'android/app/src/main/res/mipmap-hdpi/ic_launcher.png'
 Resize-Save $bmp 96 96 'android/app/src/main/res/mipmap-xhdpi/ic_launcher.png'
 Resize-Save $bmp 144 144 'android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png'
 Resize-Save $bmp 192 192 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png'
+
+function New-RoundedSquircleBitmap($src, $size, [double]$insetRatio = 0.06, [double]$radiusRatio = 0.22) {
+    $out = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $gOut = [System.Drawing.Graphics]::FromImage($out)
+    $gOut.Clear([System.Drawing.Color]::Transparent)
+    $gOut.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $gOut.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $gOut.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+
+    $pad = [float]($size * $insetRatio)
+    $boxSize = [float]($size - 2 * $pad)
+    $r = [float]($boxSize * $radiusRatio)
+    $d = [float]($r * 2)
+
+    $clipPath = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $clipPath.AddArc($pad, $pad, $d, $d, 180, 90)
+    $clipPath.AddArc($pad + $boxSize - $d, $pad, $d, $d, 270, 90)
+    $clipPath.AddArc($pad + $boxSize - $d, $pad + $boxSize - $d, $d, $d, 0, 90)
+    $clipPath.AddArc($pad, $pad + $boxSize - $d, $d, $d, 90, 90)
+    $clipPath.CloseFigure()
+
+    $gOut.SetClip($clipPath)
+    $gOut.DrawImage($src, $pad, $pad, $boxSize, $boxSize)
+    $gOut.ResetClip()
+
+    $clipPath.Dispose()
+    $gOut.Dispose()
+    return $out
+}
+
+# Ícones do macOS (.appiconset)
+$macosDir = 'macos/Runner/Assets.xcassets/AppIcon.appiconset'
+$macosMaster = New-RoundedSquircleBitmap $bmp 1024 0.08 0.22
+foreach ($sz in @(1024, 512, 256, 128, 64, 32, 16)) {
+    Resize-Save $macosMaster $sz $sz (Join-Path $macosDir "app_icon_$sz.png")
+}
+$macosMaster.Dispose()
+
+# Ícone do Linux
+New-Item -ItemType Directory -Force -Path 'linux/runner/assets' | Out-Null
+$linuxMaster = New-RoundedSquircleBitmap $bmp 256 0.05 0.20
+$linuxMaster.Save('linux/runner/assets/app_icon.png', [System.Drawing.Imaging.ImageFormat]::Png)
+Write-Host 'Exported: linux/runner/assets/app_icon.png (256 x 256)'
+$linuxMaster.Dispose()
+
+# Ícone multi-resolução do Windows (.ico)
+function Write-WindowsIco($src, [string]$destPath) {
+    $sizes = @(16, 24, 32, 48, 64, 128, 256)
+    $frames = New-Object System.Collections.Generic.List[object]
+
+    foreach ($sz in $sizes) {
+        $frameBmp = New-RoundedSquircleBitmap $src $sz 0.04 0.20
+        $ms = New-Object System.IO.MemoryStream
+        $bw = New-Object System.IO.BinaryWriter $ms
+
+        if ($sz -ge 256) {
+            # PNG-compressed 256x256 frame (Vista+ standard)
+            $frameBmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            $bytes = $ms.ToArray()
+        } else {
+            # 32bpp BGRA DIB (BITMAPINFOHEADER + bottom-up BGRA XOR mask + 1bpp AND mask)
+            $rowStride = [int][Math]::Ceiling($sz / 32.0) * 4
+            $andMaskSize = $rowStride * $sz
+            $xorSize = $sz * $sz * 4
+
+            $bw.Write([UInt32]40)                 # biSize
+            $bw.Write([Int32]$sz)                 # biWidth
+            $bw.Write([Int32]($sz * 2))           # biHeight (XOR + AND)
+            $bw.Write([UInt16]1)                  # biPlanes
+            $bw.Write([UInt16]32)                 # biBitCount
+            $bw.Write([UInt32]0)                  # biCompression (BI_RGB)
+            $bw.Write([UInt32]($xorSize + $andMaskSize))
+            $bw.Write([Int32]0)
+            $bw.Write([Int32]0)
+            $bw.Write([UInt32]0)
+            $bw.Write([UInt32]0)
+
+            for ($y = $sz - 1; $y -ge 0; $y--) {
+                for ($x = 0; $x -lt $sz; $x++) {
+                    $px = $frameBmp.GetPixel($x, $y)
+                    $bw.Write([byte]$px.B)
+                    $bw.Write([byte]$px.G)
+                    $bw.Write([byte]$px.R)
+                    $bw.Write([byte]$px.A)
+                }
+            }
+            $andZeros = New-Object byte[] $andMaskSize
+            $bw.Write($andZeros)
+            $bw.Flush()
+            $bytes = $ms.ToArray()
+        }
+
+        $bw.Dispose()
+        $ms.Dispose()
+        $frameBmp.Dispose()
+
+        $frames.Add([PSCustomObject]@{
+            Size  = $sz
+            Bytes = $bytes
+        })
+    }
+
+    $outStream = [System.IO.File]::Create($destPath)
+    $writer = New-Object System.IO.BinaryWriter $outStream
+    # ICONDIR header
+    $writer.Write([UInt16]0)
+    $writer.Write([UInt16]1)
+    $writer.Write([UInt16]$frames.Count)
+
+    $offset = 6 + (16 * $frames.Count)
+    foreach ($f in $frames) {
+        [byte]$wByte = if ($f.Size -ge 256) { 0 } else { [byte]$f.Size }
+        $writer.Write($wByte)                  # bWidth
+        $writer.Write($wByte)                  # bHeight
+        $writer.Write([byte]0)                 # bColorCount
+        $writer.Write([byte]0)                 # bReserved
+        $writer.Write([UInt16]1)               # wPlanes
+        $writer.Write([UInt16]32)              # wBitCount
+        $writer.Write([UInt32]$f.Bytes.Length) # dwBytesInRes
+        $writer.Write([UInt32]$offset)         # dwImageOffset
+        $offset += $f.Bytes.Length
+    }
+
+    foreach ($f in $frames) {
+        $writer.Write($f.Bytes)
+    }
+
+    $writer.Flush()
+    $writer.Dispose()
+    $outStream.Dispose()
+    Write-Host "Exported: $destPath ($($frames.Count) frames: $($sizes -join ', '))"
+}
+
+Write-WindowsIco $bmp 'windows/runner/resources/app_icon.ico'
 
 $g.Dispose()
 $bmp.Dispose()

@@ -154,8 +154,9 @@ extension _InboxCaptureCards on _InboxScreenState {
                   style: const TextStyle(fontSize: 10.5, color: Colors.grey),
                 ),
                 const SizedBox(width: 2),
-                PopupMenuButton<String>(
+                SearchablePopupMenuButton<String>(
                   padding: EdgeInsets.zero,
+                  menuTitle: 'Ações da Captura',
                   iconSize: 18,
                   style: IconButton.styleFrom(
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,

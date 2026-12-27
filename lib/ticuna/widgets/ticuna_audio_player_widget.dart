@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/ticuna_audio_service.dart';
 import '../ticuna_providers.dart';
 import '../ticuna_unicode_helper.dart';
+import '../../ui/widgets/searchable_select.dart';
 
 /// Componente para gravação e reprodução de áudio de pronúncia Ticuna.
 /// Suporta reprodução, ajuste de velocidade (0.5x, 0.75x, 1.0x, 1.25x),
@@ -294,7 +295,7 @@ class _TicunaAudioPlayerWidgetState
           const SizedBox(width: 6),
 
           // Botão de Regravar / Apagar
-          PopupMenuButton<String>(
+          SearchablePopupMenuButton<String>(
             icon: const Icon(
               Icons.more_vert,
               size: 18,
@@ -303,6 +304,7 @@ class _TicunaAudioPlayerWidgetState
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(),
             tooltip: 'Opções do áudio',
+            menuTitle: 'Opções do áudio',
             onSelected: (val) {
               if (val == 'rerecord') {
                 _openRecordingSheet();

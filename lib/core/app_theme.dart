@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import '../ticuna/ticuna_unicode_helper.dart';
 
@@ -54,9 +53,7 @@ class AppTheme {
   static ThemeData get lightTheme {
     return ThemeData(
       useMaterial3: true,
-      fontFamily: GoogleFonts.config.allowRuntimeFetching
-          ? GoogleFonts.notoSans().fontFamily
-          : 'Noto Sans',
+      fontFamily: 'NotoSans',
       fontFamilyFallback: TicunaUnicodeHelper.fontFallback,
       colorScheme: const ColorScheme(
         brightness: Brightness.light,
@@ -161,16 +158,47 @@ class AppTheme {
         textColor: textDark,
         iconColor: textMuted,
       ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF0F172A),
+        contentTextStyle: const TextStyle(color: Colors.white, fontSize: 13.5),
+        actionTextColor: const Color(0xFF60A5FA),
+        closeIconColor: const Color(0xFFCBD5E1),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
       textTheme: const TextTheme(
-        bodyLarge: TextStyle(color: textDark),
-        bodyMedium: TextStyle(color: Color(0xFF334155)),
-        bodySmall: TextStyle(color: textMuted),
-        titleLarge: TextStyle(color: textDark, fontWeight: FontWeight.bold),
-        titleMedium: TextStyle(color: textDark, fontWeight: FontWeight.w600),
-        titleSmall: TextStyle(color: Color(0xFF475569)),
-        labelLarge: TextStyle(color: textDark, fontWeight: FontWeight.w600),
-        labelMedium: TextStyle(color: textMuted),
-        labelSmall: TextStyle(color: textMuted),
+        bodyLarge: TextStyle(color: textDark, fontSize: 15.5, height: 1.5),
+        bodyMedium: TextStyle(
+          color: Color(0xFF334155),
+          fontSize: 14,
+          height: 1.46,
+        ),
+        bodySmall: TextStyle(color: textMuted, fontSize: 12.5, height: 1.4),
+        titleLarge: TextStyle(
+          color: textDark,
+          fontSize: 20,
+          height: 1.28,
+          fontWeight: FontWeight.bold,
+        ),
+        titleMedium: TextStyle(
+          color: textDark,
+          fontSize: 16,
+          height: 1.32,
+          fontWeight: FontWeight.w600,
+        ),
+        titleSmall: TextStyle(
+          color: Color(0xFF475569),
+          fontSize: 14,
+          height: 1.35,
+          fontWeight: FontWeight.w600,
+        ),
+        labelLarge: TextStyle(
+          color: textDark,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+        labelMedium: TextStyle(color: textMuted, fontSize: 12.5),
+        labelSmall: TextStyle(color: textMuted, fontSize: 11.5),
       ),
     );
   }
@@ -178,9 +206,7 @@ class AppTheme {
   static ThemeData get darkTheme {
     return ThemeData(
       useMaterial3: true,
-      fontFamily: GoogleFonts.config.allowRuntimeFetching
-          ? GoogleFonts.notoSans().fontFamily
-          : 'Noto Sans',
+      fontFamily: 'NotoSans',
       fontFamilyFallback: TicunaUnicodeHelper.fontFallback,
       colorScheme: ColorScheme(
         brightness: Brightness.dark,
@@ -317,25 +343,54 @@ class AppTheme {
         textColor: darkTextPrimary,
         iconColor: darkTextMuted,
       ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF1E293B),
+        contentTextStyle: const TextStyle(color: Colors.white, fontSize: 13.5),
+        actionTextColor: const Color(0xFF60A5FA),
+        closeIconColor: const Color(0xFFCBD5E1),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+        ),
+      ),
       textTheme: const TextTheme(
-        bodyLarge: TextStyle(color: darkTextPrimary),
-        bodyMedium: TextStyle(color: Color(0xFFCBD5E1)),
-        bodySmall: TextStyle(color: darkTextMuted),
+        bodyLarge: TextStyle(
+          color: darkTextPrimary,
+          fontSize: 15.5,
+          height: 1.5,
+        ),
+        bodyMedium: TextStyle(
+          color: Color(0xFFCBD5E1),
+          fontSize: 14,
+          height: 1.46,
+        ),
+        bodySmall: TextStyle(color: darkTextMuted, fontSize: 12.5, height: 1.4),
         titleLarge: TextStyle(
           color: darkTextPrimary,
+          fontSize: 20,
+          height: 1.28,
           fontWeight: FontWeight.bold,
         ),
         titleMedium: TextStyle(
           color: darkTextPrimary,
+          fontSize: 16,
+          height: 1.32,
           fontWeight: FontWeight.w600,
         ),
-        titleSmall: TextStyle(color: darkTextMuted),
+        titleSmall: TextStyle(
+          color: darkTextMuted,
+          fontSize: 14,
+          height: 1.35,
+          fontWeight: FontWeight.w600,
+        ),
         labelLarge: TextStyle(
           color: darkTextPrimary,
+          fontSize: 14,
           fontWeight: FontWeight.w600,
         ),
-        labelMedium: TextStyle(color: darkTextMuted),
-        labelSmall: TextStyle(color: darkTextMuted),
+        labelMedium: TextStyle(color: darkTextMuted, fontSize: 12.5),
+        labelSmall: TextStyle(color: darkTextMuted, fontSize: 11.5),
       ),
     );
   }
@@ -345,6 +400,8 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
+      fontFamily: 'NotoSans',
+      fontFamilyFallback: TicunaUnicodeHelper.fontFallback,
       colorScheme: const ColorScheme(
         brightness: Brightness.light,
         primary: Color(0xFF000000),
@@ -355,6 +412,9 @@ class AppTheme {
         onError: Colors.white,
         surface: Colors.white,
         onSurface: Color(0xFF000000),
+        surfaceContainer: Colors.white,
+        surfaceContainerLow: Color(0xFFF1F5F9),
+        onSurfaceVariant: Color(0xFF0F172A),
       ),
       scaffoldBackgroundColor: Colors.white,
       cardTheme: CardThemeData(
@@ -442,6 +502,18 @@ class AppTheme {
       dividerTheme: const DividerThemeData(
         color: Color(0xFF000000),
         thickness: 2,
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF000000),
+        contentTextStyle: const TextStyle(
+          color: Colors.white,
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+        ),
+        actionTextColor: const Color(0xFFFDE047),
+        closeIconColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
       textTheme: const TextTheme(
         bodyLarge: TextStyle(

@@ -7,6 +7,7 @@ import '../../database/app_database.dart';
 import '../../publications/periodicals_catalog.dart';
 import '../../publications/person_publications_manager.dart';
 import 'managed_text_controllers.dart';
+import 'searchable_select.dart';
 
 class PersonPublicationsTab extends ConsumerStatefulWidget {
   final PersonEntry person;
@@ -796,7 +797,8 @@ class _PersonPublicationsTabState extends ConsumerState<PersonPublicationsTab> {
                                 ),
                               ),
                             ),
-                            PopupMenuButton<String>(
+                            SearchablePopupMenuButton<String>(
+                              menuTitle: 'Alterar situação do pedido',
                               initialValue: p.status,
                               tooltip: 'Alterar situação do pedido',
                               onSelected: (val) async {

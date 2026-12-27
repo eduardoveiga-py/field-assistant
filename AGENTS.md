@@ -21,6 +21,7 @@ Non-negotiable:
 2. **Conditional imports para Web:** Use *conditional imports* para `dart:io` e `sqlite3` em arquivos alcançáveis pela Web.
 3. **Feature flag E2EE:** Mantenha `ENABLE_E2EE_SYNC` com `defaultValue: false` no código.
 4. **Fechamento de SQLite no Windows CI:** Sempre feche conexões SQLite em `stop()`/`dispose()` para evitar bloqueios de arquivo no CI Windows.
+5. **Artefatos de teste e canais BETA por padrão ao enviar ao GitHub:** Após passar o pré-push (`.\tool\pre_push.ps1` + testes do módulo) e enviar commits à branch/PR no GitHub (sem gerar build/release oficial), sempre dispare `gh workflow run ci.yml --ref <branch> -f build_native_platforms=true -f deploy_pages_preview=true -f publish_beta_ipa=true` por padrão para gerar os artefatos multiplataforma (Web, APK, IPA, Windows, Linux, macOS), publicar o PWA BETA no GitHub Pages e atualizar o link alternativo BETA do IPA (`beta-test` / `apps-beta.json` com ícone BETA).
 
 ### Verificação pré-push
 Antes de realizar o push, execute o script `tool/pre_push.ps1` (`.\tool\pre_push.ps1`), que executa `dart format --output=none --set-exit-if-changed lib test integration_test` e `flutter analyze`, falhando imediatamente caso algum passo retorne erro.

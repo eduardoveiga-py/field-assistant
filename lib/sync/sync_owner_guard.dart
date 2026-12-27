@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' as drift;
 
 import '../database/app_database.dart';
+import 'synced_kv_bridge.dart';
 
 enum SyncOwnerGuardStatus {
   allowed,
@@ -279,7 +280,10 @@ class SyncOwnerGuard {
       await db.delete(db.researchArticles).go();
       await db.delete(db.researchTags).go();
       await db.delete(db.inboxEntries).go();
+      await db.delete(db.emailRemoteActions).go();
       await db.delete(db.emailAccounts).go();
+      await db.delete(db.syncedKvEntries).go();
+      await db.delete(db.appLanguages).go();
       await db.delete(db.knowledgeLinks).go();
       await db.delete(db.knowledgeAreas).go();
       await db.delete(db.tasks).go();
@@ -322,6 +326,17 @@ class SyncOwnerGuard {
                 t.key.equals(offlineModeKvKey),
           ))
           .go();
+
+      final remainingKv = await db.select(db.appKvStore).get();
+      final syncableKeysToRemove = [
+        for (final row in remainingKv)
+          if (SyncedKvBridge.isSyncableKey(row.key)) row.key,
+      ];
+      if (syncableKeysToRemove.isNotEmpty) {
+        await (db.delete(
+          db.appKvStore,
+        )..where((t) => t.key.isIn(syncableKeysToRemove))).go();
+      }
 
       await db
           .into(db.appKvStore)

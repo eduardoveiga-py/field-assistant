@@ -29,16 +29,26 @@ class OfficialFontOption {
 
 class OfficialPdfFontBundle {
   final pw.Font base;
+  final pw.Font? medium;
+  final pw.Font? semiBold;
   final pw.Font bold;
+  final pw.Font? extraBold;
   final pw.Font italic;
   final pw.Font boldItalic;
 
   const OfficialPdfFontBundle({
     required this.base,
+    this.medium,
+    this.semiBold,
     required this.bold,
+    this.extraBold,
     required this.italic,
     required this.boldItalic,
   });
+
+  pw.Font get weight500 => medium ?? base;
+  pw.Font get weight600 => semiBold ?? bold;
+  pw.Font get weight800 => extraBold ?? bold;
 
   pw.Font pick({bool isBold = false, bool isItalic = false}) {
     if (isBold && isItalic) return boldItalic;
@@ -53,6 +63,17 @@ class OfficialDocFonts {
   OfficialDocFonts._();
 
   static const List<OfficialFontOption> textFonts = [
+    OfficialFontOption(
+      id: 'noto_sans',
+      displayName: 'Noto Sans (Ticuna & Unicode Completo)',
+      flutterFamily: 'NotoSans',
+      docxFontName: 'Calibri',
+      category: OfficialFontCategory.sans,
+      regularAsset: 'assets/fonts/NotoSans-Regular.ttf',
+      boldAsset: 'assets/fonts/NotoSans-Bold.ttf',
+      italicAsset: 'assets/fonts/NotoSans-Italic.ttf',
+      boldItalicAsset: 'assets/fonts/NotoSans-BoldItalic.ttf',
+    ),
     OfficialFontOption(
       id: 'pt_serif',
       displayName: 'PT Serif (Clássica · Padrão PDF)',
@@ -172,8 +193,10 @@ class OfficialDocFonts {
     'ebgaramond': 'crimson_text',
     'ptsans': 'pt_sans',
     'pt_sans': 'pt_sans',
-    'notosans': 'pt_sans',
-    'segoeui': 'pt_sans',
+    'notosans': 'noto_sans',
+    'noto_sans': 'noto_sans',
+    'segoeui': 'noto_sans',
+    'dejavusans': 'noto_sans',
     'lato': 'lato',
     'plusjakartasans': 'lato',
     'inter': 'lato',
@@ -231,9 +254,28 @@ class OfficialDocFonts {
         final boldItalic = opt.boldItalicAsset != null
             ? pw.Font.ttf(await rootBundle.load(opt.boldItalicAsset!))
             : bold;
+        pw.Font? medium;
+        pw.Font? semiBold;
+        pw.Font? extraBold;
+        if (opt.id == 'noto_sans') {
+          try {
+            medium = pw.Font.ttf(
+              await rootBundle.load('assets/fonts/NotoSans-Medium.ttf'),
+            );
+            semiBold = pw.Font.ttf(
+              await rootBundle.load('assets/fonts/NotoSans-SemiBold.ttf'),
+            );
+            extraBold = pw.Font.ttf(
+              await rootBundle.load('assets/fonts/NotoSans-ExtraBold.ttf'),
+            );
+          } catch (_) {}
+        }
         return OfficialPdfFontBundle(
           base: reg,
+          medium: medium,
+          semiBold: semiBold,
           bold: bold,
+          extraBold: extraBold,
           italic: italic,
           boldItalic: boldItalic,
         );

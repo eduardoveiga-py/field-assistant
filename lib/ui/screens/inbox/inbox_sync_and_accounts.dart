@@ -109,7 +109,7 @@ extension _InboxSyncAndAccounts on _InboxScreenState {
             : '__all__';
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: DropdownButtonFormField<String>(
+          child: SearchableDropdownFormField<String>(
             initialValue: currentValue,
             isDense: true,
             isExpanded: true,

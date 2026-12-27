@@ -346,4 +346,64 @@ void main() {
         .parseResponse(eas.WbxmlDocument(root: root));
     expect(result.status, 2);
   });
+
+  test(
+    'aceita anexo completo quando Exchange omite Range e Total no offset 0',
+    () async {
+      final payload = Uint8List.fromList([10, 20, 30, 40, 50]);
+      final out = await ExchangeAttachmentReader.read(
+        reference: 'ref-inline',
+        fetch: (ref, start, end) async => eas.ItemOperationsResult(
+          status: 1,
+          fileReference: ref,
+          data: payload,
+        ),
+      ).toList();
+      expect(out.expand((b) => b), payload);
+    },
+  );
+
+  test(
+    'usa fallback fetchFull quando servidor retorna status 8 (InvalidRange)',
+    () async {
+      final payload = Uint8List.fromList([1, 2, 3, 4]);
+      var fullCalls = 0;
+      final out = await ExchangeAttachmentReader.read(
+        reference: 'ref-no-range',
+        fetch: (ref, start, end) async =>
+            const eas.ItemOperationsResult(status: 8),
+        fetchFull: (ref) async {
+          fullCalls++;
+          return eas.ItemOperationsResult(
+            status: 1,
+            fileReference: ref,
+            data: payload,
+          );
+        },
+      ).toList();
+      expect(fullCalls, 1);
+      expect(out.expand((b) => b), payload);
+    },
+  );
+
+  test('rejeita omissão de Range e Total após offset 0', () async {
+    await expectLater(
+      ExchangeAttachmentReader.read(
+        reference: 'ref-partial',
+        fetch: (ref, start, end) async => start == 0
+            ? eas.ItemOperationsResult(
+                status: 1,
+                fileReference: ref,
+                range: '0-${ExchangeAttachmentReader.chunkSize - 1}',
+                data: Uint8List(ExchangeAttachmentReader.chunkSize),
+              )
+            : eas.ItemOperationsResult(
+                status: 1,
+                fileReference: ref,
+                data: Uint8List(10),
+              ),
+      ).toList(),
+      throwsA(isA<ExchangeException>()),
+    );
+  });
 }

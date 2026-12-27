@@ -11,6 +11,9 @@ import 'recovery_vault_transport.dart';
 import 'recovery_vault_verifier.dart';
 import 'web_key_persistence.dart';
 
+/// Estado preciso da disponibilidade da chave E2EE para uma conta no aparelho.
+enum E2eeKeyStatus { installed, missing, webPinLocked, transientError }
+
 /// Serviço central de gerenciamento da Criptografia de Ponta a Ponta (E2EE).
 /// Coordena o cofre BIP-39, chaves criptográficas locais estritamente isoladas
 /// por conta (`ownerId`) e transporte seguro.
@@ -45,21 +48,42 @@ class E2eeService {
     return trimmed.isNotEmpty ? trimmed : localUserId;
   }
 
-  /// Verifica se a chave E2EE está instalada localmente EXCLUSIVAMENTE para [ownerId].
-  /// Nunca herda ou copia chaves automaticamente de `local_user` ou de outra conta.
-  Future<bool> isKeyInstalled(String ownerId) async {
+  /// Consulta o estado preciso da chave E2EE local para [ownerId],
+  /// diferenciando ausência real de falhas transitórias do armazenamento seguro.
+  Future<E2eeKeyStatus> probeKeyStatus(String ownerId) async {
     final effectiveId = _normalizeOwner(ownerId);
     try {
-      final key = await keyStore.load(effectiveId);
-      return key != null;
+      final status = await keyStore.probeStatus(effectiveId);
+      switch (status) {
+        case RecoveryKeyProbeStatus.installed:
+          return E2eeKeyStatus.installed;
+        case RecoveryKeyProbeStatus.missing:
+          return E2eeKeyStatus.missing;
+        case RecoveryKeyProbeStatus.webPinLocked:
+          return E2eeKeyStatus.webPinLocked;
+        case RecoveryKeyProbeStatus.transientError:
+          return E2eeKeyStatus.transientError;
+      }
     } catch (e, st) {
       AppLogger.warning(
-        'Falha ao verificar chave E2EE local para $effectiveId',
+        'Falha transitória ao verificar estado da chave E2EE local para $effectiveId',
         e,
         st,
       );
-      return false;
+      return E2eeKeyStatus.transientError;
     }
+  }
+
+  /// Limpa apenas o cache de sessão em RAM na plataforma nativa (sem apagar o cofre persistente).
+  void clearMemoryCache([String? ownerId]) {
+    RecoveryKeyStore.clearSessionFallbackCache(ownerId);
+  }
+
+  /// Verifica se a chave E2EE está instalada localmente EXCLUSIVAMENTE para [ownerId].
+  /// Nunca herda ou copia chaves automaticamente de `local_user` ou de outra conta.
+  Future<bool> isKeyInstalled(String ownerId) async {
+    final status = await probeKeyStatus(ownerId);
+    return status == E2eeKeyStatus.installed;
   }
 
   /// Retorna a chave E2EE (SecretKey) em memória EXCLUSIVAMENTE para [ownerId].
@@ -187,7 +211,8 @@ class E2eeService {
     if (vaultTransportOverride != null) return vaultTransportOverride;
     final c = _client;
     if (c == null) return null;
-    if (c.auth.currentUser == null || c.auth.currentUser!.id != ownerId) {
+    final uid = c.auth.currentUser?.id ?? c.auth.currentSession?.user.id;
+    if (uid == null || uid != ownerId) {
       return null;
     }
     return SupabaseRecoveryVaultTransport(client: c, owner: ownerId);
@@ -198,7 +223,8 @@ class E2eeService {
     if (recordTransportOverride != null) return recordTransportOverride;
     final c = _client;
     if (c == null) return null;
-    if (c.auth.currentUser == null || c.auth.currentUser!.id != ownerId) {
+    final uid = c.auth.currentUser?.id ?? c.auth.currentSession?.user.id;
+    if (uid == null || uid != ownerId) {
       return null;
     }
     return SupabaseEncryptedRecordTransport(client: c, owner: ownerId);

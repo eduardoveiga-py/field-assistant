@@ -48,8 +48,11 @@ Antes de abrir ou atualizar qualquer PR:
    .\tool\pre_push.ps1
    ```
 
-## 6. Pós-abertura do PR
-- **Comunicação com o usuário:** Sempre informar claramente ao usuário que as mudanças só entram no IPA/Web após o merge do PR na `master` e conclusão do workflow de build.
+## 6. Pós-abertura e envio ao PR (Artefatos Padrão e Canais BETA)
+- **Geração padrão de artefatos de teste + Pages PWA + IPA BETA:** Sempre que enviar commits à branch/PR no GitHub para testes (após validação local verde, sem cortar release oficial), dispare automaticamente:
+  `gh workflow run ci.yml --ref <branch> -f build_native_platforms=true -f deploy_pages_preview=true -f publish_beta_ipa=true`
+  para gerar os artefatos de teste multiplataforma (Android APK, iOS IPA, Windows, Linux, macOS e Web), publicar o PWA Web BETA no GitHub Pages (`https://eduardoveiga-py.github.io/field-assistant/`) e atualizar o pré-lançamento alternativo `beta-test` (`apps-beta.json` + `app-beta-unsigned.ipa` com ícone e identificação **BETA**). Informe ao usuário o ID/URL da execução, a URL do Pages e os links do canal IPA BETA.
+- **Comunicação com o usuário:** Sempre informar claramente ao usuário que as mudanças só entram em produção (release/Web oficial na master) após o merge do PR na `master` e conclusão do workflow de build.
 - **Auto-merge e status checks:** Confirmar se o auto-merge foi ativado (`gh pr merge <PR> --auto --squash` ou via UI) ou se algum check precisa de ação manual.
 ## 7. Ferramentas de CI e Release (actionlint, Codecov, Release Please)
 - **actionlint:** Validação automática de workflows em `.github/workflows/` a cada PR.

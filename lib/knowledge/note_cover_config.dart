@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../core/app_logger.dart';
+import '../core/tag_normalizer.dart';
+import '../database/app_database.dart';
 
 /// Preset de gradiente atmosférico para capa de nota (estilo Foto 3) e exportação PDF.
 class NoteCoverGradientPreset {
@@ -217,8 +219,22 @@ class NoteCoverConfig {
       'imageBase64': imageBase64,
   };
 
+  static bool isCoverExplicitlyDisabled(String rawPropertiesJson) {
+    if (rawPropertiesJson.trim().isEmpty) return false;
+    try {
+      final decoded = jsonDecode(rawPropertiesJson);
+      if (decoded is Map && decoded['cover'] is Map) {
+        return (decoded['cover'] as Map)['none'] == true;
+      }
+    } catch (e, st) {
+      AppLogger.debug('Falha ao verificar none em propertiesJson: $e', st);
+    }
+    return false;
+  }
+
   static NoteCoverConfig? fromJson(dynamic raw) {
     if (raw is! Map) return null;
+    if (raw['none'] == true) return null;
     final preset = raw['presetId']?.toString().trim();
     final icon = raw['iconId']?.toString().trim();
     final img = raw['imageBase64']?.toString().trim();
@@ -228,6 +244,24 @@ class NoteCoverConfig {
       imageBase64: img?.isNotEmpty == true ? img : null,
     );
     return cfg.hasCustomCover ? cfg : null;
+  }
+
+  static NoteCoverConfig? fromAreaJson(String? rawAreaCoverJson) {
+    if (rawAreaCoverJson == null || rawAreaCoverJson.trim().isEmpty) {
+      return null;
+    }
+    try {
+      final decoded = jsonDecode(rawAreaCoverJson);
+      return fromJson(decoded);
+    } catch (e, st) {
+      AppLogger.debug('Falha ao ler coverJson da Área: $e', st);
+      return null;
+    }
+  }
+
+  static String? encodeAreaCoverJson(NoteCoverConfig? cover) {
+    if (cover == null || !cover.hasCustomCover) return null;
+    return jsonEncode(cover.toJson());
   }
 
   static NoteCoverConfig? fromPropertiesJson(String rawPropertiesJson) {
@@ -241,6 +275,79 @@ class NoteCoverConfig {
       AppLogger.debug('Falha ao ler capa em propertiesJson: $e', st);
     }
     return null;
+  }
+
+  static ({KnowledgeAreaEntry area, NoteCoverConfig cover})?
+  resolveInheritedAreaCover({
+    String? areaId,
+    Iterable<String> noteTags = const [],
+    required Iterable<KnowledgeAreaEntry> areas,
+  }) {
+    final areaList = areas is List<KnowledgeAreaEntry> ? areas : areas.toList();
+    if (areaList.isEmpty) return null;
+
+    if (areaId != null && areaId.trim().isNotEmpty) {
+      for (final area in areaList) {
+        if (area.id == areaId) {
+          final cover = fromAreaJson(area.coverJson);
+          if (cover != null) return (area: area, cover: cover);
+          break;
+        }
+      }
+    }
+
+    if (noteTags.isNotEmpty) {
+      final normalizedTags = noteTags
+          .map(TagNormalizer.normalize)
+          .where((t) => t.isNotEmpty)
+          .toSet();
+      if (normalizedTags.isNotEmpty) {
+        for (final area in areaList) {
+          final areaTag = TagNormalizer.normalize(area.name);
+          if (areaTag.isNotEmpty && normalizedTags.contains(areaTag)) {
+            final cover = fromAreaJson(area.coverJson);
+            if (cover != null) return (area: area, cover: cover);
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  static NoteCoverConfig? resolveEffectiveCover({
+    required KnowledgeNoteEntry note,
+    required Iterable<KnowledgeAreaEntry> areas,
+    Iterable<String>? decodedTags,
+  }) {
+    if (isCoverExplicitlyDisabled(note.propertiesJson)) {
+      return null;
+    }
+    final own = fromPropertiesJson(note.propertiesJson);
+    if (own != null && own.hasCustomCover) {
+      return own;
+    }
+    final tags = decodedTags ?? decodeTagList(note.tags);
+    return resolveInheritedAreaCover(
+      areaId: note.areaId,
+      noteTags: tags,
+      areas: areas,
+    )?.cover;
+  }
+
+  static List<String> decodeTagList(String rawTagsJson) {
+    if (rawTagsJson.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(rawTagsJson);
+      if (decoded is List) {
+        return decoded
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
+    } catch (e, st) {
+      AppLogger.debug('Falha ao ler tags da nota para capa: $e', st);
+    }
+    return const [];
   }
 
   static Map<String, dynamic> decodePropertiesMap(String rawPropertiesJson) {
@@ -258,10 +365,13 @@ class NoteCoverConfig {
 
   static Map<String, dynamic> mergeCoverIntoPropertiesMap(
     Map<String, dynamic> existingProps,
-    NoteCoverConfig? cover,
-  ) {
+    NoteCoverConfig? cover, {
+    bool explicitNone = false,
+  }) {
     final next = Map<String, dynamic>.from(existingProps);
-    if (cover == null || !cover.hasCustomCover) {
+    if (explicitNone) {
+      next['cover'] = const {'none': true};
+    } else if (cover == null || !cover.hasCustomCover) {
       next.remove('cover');
     } else {
       next['cover'] = cover.toJson();

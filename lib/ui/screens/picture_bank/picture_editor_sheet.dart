@@ -229,14 +229,11 @@ class _PictureEditorSheetState extends State<_PictureEditorSheet> {
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: _tagsCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Tags (separadas por vírgula)',
-                  hintText: 'Ex: campo, estudo, solimoes, jandiatuba',
-                  prefixIcon: Icon(Icons.tag),
-                  isDense: true,
-                ),
+              TagInputWithSuggestions(
+                tagsTextController: _tagsCtrl,
+                labelText: 'Tags / Etiquetas',
+                hintText: 'Ex: campo, estudo, solimoes, jandiatuba',
+                accentColor: AppTheme.primaryBlue,
               ),
               const SizedBox(height: 20),
               Row(
@@ -282,11 +279,9 @@ class _PictureEditorSheetState extends State<_PictureEditorSheet> {
                         );
                         return;
                       }
-                      final rawTags = _tagsCtrl.text
-                          .split(',')
-                          .map((t) => t.trim().replaceAll('#', ''))
-                          .where((t) => t.isNotEmpty)
-                          .toList();
+                      final rawTags = TagNormalizer.parseAndNormalize(
+                        _tagsCtrl.text,
+                      );
                       final now = DateTime.now();
                       Navigator.pop(
                         context,

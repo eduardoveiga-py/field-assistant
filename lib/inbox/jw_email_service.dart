@@ -32,6 +32,7 @@ import 'email_html_sanitizer.dart';
 /// Modelo de mensagem de e-mail teocrático (JW.org Mail e Comunicações Restritas do Hub)
 class JwEmailMessage {
   final String id;
+  final String? remoteId;
   final int? remoteUid;
   final String? folderId;
   final String? folderName;
@@ -57,9 +58,12 @@ class JwEmailMessage {
   final String? hubType; // 'letter', 'announcement', 'form', 'policy'
   /// Indica carga leve (apenas metadados de estado, sem re-baixar corpo/anexos).
   final bool isMetadataOnly;
+  final bool isPendingRelay;
+  final String? relayError;
 
   JwEmailMessage({
     required this.id,
+    this.remoteId,
     this.remoteUid,
     this.folderId,
     this.folderName,
@@ -82,6 +86,8 @@ class JwEmailMessage {
     this.isHubCommunication = false,
     this.hubType,
     this.isMetadataOnly = false,
+    this.isPendingRelay = false,
+    this.relayError,
   });
 
   /// Remove `rawBytes` (`Uint8List`) e converte eventuais buffers binários antes da persistência em JSON/SQLite,
@@ -104,6 +110,7 @@ class JwEmailMessage {
 
   Map<String, dynamic> toJson() => {
     'id': id,
+    if (remoteId != null && remoteId!.isNotEmpty) 'remoteId': remoteId,
     'remoteUid': remoteUid,
     'folderId': folderId,
     'folderName': folderName,
@@ -129,6 +136,7 @@ class JwEmailMessage {
 
   factory JwEmailMessage.fromJson(Map<String, dynamic> json) => JwEmailMessage(
     id: json['id'] as String? ?? const Uuid().v4(),
+    remoteId: json['remoteId']?.toString(),
     remoteUid: json['remoteUid'] as int?,
     folderId: json['folderId'] as String?,
     folderName: json['folderName'] as String?,
@@ -168,6 +176,7 @@ class JwEmailMessage {
 
   JwEmailMessage copyWith({
     String? id,
+    String? remoteId,
     int? remoteUid,
     String? folderId,
     String? folderName,
@@ -190,9 +199,12 @@ class JwEmailMessage {
     bool? isHubCommunication,
     String? hubType,
     bool? isMetadataOnly,
+    bool? isPendingRelay,
+    String? relayError,
   }) {
     return JwEmailMessage(
       id: id ?? this.id,
+      remoteId: remoteId ?? this.remoteId,
       remoteUid: remoteUid ?? this.remoteUid,
       folderId: folderId ?? this.folderId,
       folderName: folderName ?? this.folderName,
@@ -215,6 +227,8 @@ class JwEmailMessage {
       isHubCommunication: isHubCommunication ?? this.isHubCommunication,
       hubType: hubType ?? this.hubType,
       isMetadataOnly: isMetadataOnly ?? this.isMetadataOnly,
+      isPendingRelay: isPendingRelay ?? this.isPendingRelay,
+      relayError: relayError ?? this.relayError,
     );
   }
 
@@ -415,6 +429,89 @@ JwEmailMessage jwEmailFromMime(mail.MimeMessage message) {
   final from = message.decodeHeaderValue('from') ?? 'desconhecido';
   final subject = message.decodeSubject() ?? '(Sem Assunto)';
   final isHub = from.toLowerCase().contains('hub.jw.org');
+  final extractedAttachments = <Map<String, dynamic>>[];
+  const maxSingleInlineBytes = 2 * 1024 * 1024;
+  const maxCumulativeInlineBytes = 5 * 1024 * 1024;
+  var cumulativeBytes = 0;
+
+  try {
+    final contentInfos = message.findContentInfo(
+      disposition: mail.ContentDisposition.attachment,
+    );
+    final inlineInfos = message.findContentInfo(
+      disposition: mail.ContentDisposition.inline,
+    );
+    final seenParts = <String>{};
+    for (final info in [...contentInfos, ...inlineInfos]) {
+      final fetchId = info.fetchId;
+      if (seenParts.contains(fetchId)) continue;
+      final fileName = (info.fileName ?? '').trim();
+      final mediaType = info.mediaType?.text.toLowerCase() ?? '';
+      final isInline =
+          info.contentDisposition?.disposition ==
+          mail.ContentDisposition.inline;
+      if (isInline &&
+          fileName.isEmpty &&
+          (mediaType == 'text/plain' || mediaType == 'text/html')) {
+        continue;
+      }
+      final part = message.getPart(fetchId);
+      final bytes = part?.decodeContentBinary();
+      final rawCid = part?.getHeaderValue('content-id');
+      if (isInline && fileName.isEmpty && rawCid == null) {
+        continue;
+      }
+      seenParts.add(fetchId);
+      final resolvedName = fileName.isNotEmpty
+          ? fileName
+          : 'anexo_${extractedAttachments.length + 1}';
+      final mimeType = mediaType.isNotEmpty
+          ? mediaType
+          : 'application/octet-stream';
+      final size = bytes?.length ?? info.size ?? 0;
+      String? b64;
+      Uint8List? keptBytes;
+      if (bytes != null &&
+          bytes.isNotEmpty &&
+          (isInline || bytes.length <= maxSingleInlineBytes) &&
+          (cumulativeBytes + bytes.length <= maxCumulativeInlineBytes)) {
+        b64 = base64Encode(bytes);
+        keptBytes = bytes;
+        cumulativeBytes += bytes.length;
+      }
+      final lowerName = resolvedName.toLowerCase();
+      final attType = (mimeType.contains('pdf') || lowerName.endsWith('.pdf'))
+          ? 'pdf'
+          : (mimeType.startsWith('image/') ||
+                    RegExp(r'\.(png|jpe?g|gif|webp|bmp)$').hasMatch(lowerName)
+                ? 'image'
+                : (mimeType.contains('word') ||
+                          lowerName.endsWith('.doc') ||
+                          lowerName.endsWith('.docx')
+                      ? 'doc'
+                      : 'file'));
+      final cid = rawCid?.replaceAll(RegExp(r'^<|>$'), '').trim();
+      extractedAttachments.add({
+        'name': resolvedName,
+        'attachmentId': fetchId,
+        'size': size,
+        'contentType': mimeType,
+        'mimeType': mimeType,
+        'isInline': isInline,
+        if (cid != null && cid.isNotEmpty) 'contentId': cid,
+        'type': attType,
+        'base64': ?b64,
+        'rawBytes': ?keptBytes,
+      });
+    }
+  } catch (e, st) {
+    AppLogger.warning(
+      'Falha ao extrair anexos MIME do e-mail IMAP ($uid): $e',
+      e,
+      st,
+    );
+  }
+
   return JwEmailMessage(
     id: 'imap_$uid',
     remoteUid: uid,
@@ -425,6 +522,7 @@ JwEmailMessage jwEmailFromMime(mail.MimeMessage message) {
     bodyText: message.decodeTextPlainPart() ?? '',
     bodyHtml: message.decodeTextHtmlPart(),
     rawEmlBase64: base64Encode(raw),
+    attachments: extractedAttachments,
     isRead: message.isSeen,
     isHubCommunication: isHub,
     hubType: isHub
@@ -2273,7 +2371,13 @@ class JwEmailService {
             final meta = jsonDecode(entry.metadata) as Map<String, dynamic>;
             if (meta.containsKey('email')) {
               final emailMap = Map<String, dynamic>.from(meta['email'] as Map);
-              var msg = JwEmailMessage.fromJson(emailMap);
+              var msg = JwEmailMessage.fromJson(emailMap).copyWith(
+                remoteId:
+                    emailMap['remoteId']?.toString() ??
+                    meta['easServerId']?.toString(),
+                isPendingRelay: meta['pendingRelay'] == true,
+                relayError: meta['relayError']?.toString(),
+              );
               if (hubOnly && !msg.isHubCommunication) continue;
               if (tagFilter != null &&
                   tagFilter.isNotEmpty &&

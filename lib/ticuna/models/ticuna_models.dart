@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../core/app_logger.dart';
+import '../../core/tag_normalizer.dart';
 
 enum TicunaEntryType {
   word,
@@ -173,7 +174,7 @@ class TicunaWord {
       exampleSentence: map['example_sentence'] as String?,
       exampleTranslation: map['example_translation'] as String?,
       notes: map['notes'] as String?,
-      tags: parsedTags,
+      tags: TagNormalizer.normalizeList(parsedTags),
       isFavorite: (map['is_favorite'] == 1 || map['is_favorite'] == true),
       reviewLevel: (map['review_level'] as num?)?.toInt() ?? 0,
       reviewCount: (map['review_count'] as num?)?.toInt() ?? 0,
@@ -299,7 +300,7 @@ class TicunaPhrase {
       category: map['category'] as String?,
       phonetics: map['phonetics'] as String?,
       notes: map['notes'] as String?,
-      tags: parsedTags,
+      tags: TagNormalizer.normalizeList(parsedTags),
       isFavorite: (map['is_favorite'] == 1 || map['is_favorite'] == true),
       audioPath: (map['audio_path'] as String?)?.trim().isNotEmpty == true
           ? (map['audio_path'] as String).trim()

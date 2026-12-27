@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
+import '../core/tag_normalizer.dart';
 import '../database/app_database.dart';
 import '../ui/providers.dart';
 
@@ -145,7 +146,7 @@ class ExperienceManager {
       title: title.trim(),
       content: content.trim(),
       mediaUrls: jsonEncode(mediaUrls),
-      tags: jsonEncode(tags),
+      tags: jsonEncode(TagNormalizer.normalizeList(tags)),
       dateTimeField: dt,
       locationOrModality: cleanModality,
       createdAt: now,
@@ -191,7 +192,7 @@ class ExperienceManager {
       title: item.title.trim(),
       content: item.content.trim(),
       mediaUrls: jsonEncode(item.mediaUrls),
-      tags: jsonEncode(item.tags),
+      tags: jsonEncode(TagNormalizer.normalizeList(item.tags)),
       dateTimeField: item.dateTime,
       locationOrModality: cleanModality,
       createdAt: existing?.createdAt ?? item.createdAt,

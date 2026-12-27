@@ -242,6 +242,7 @@ class OfficialHeaderProfile {
   final String mainTitle;
   final String addressLine1;
   final String addressLine2;
+  final String contactPhone;
   final String contactEmail;
   final String primaryColorHex;
   final String accentColorHex;
@@ -249,6 +250,10 @@ class OfficialHeaderProfile {
   final bool showPageNumbers;
   final bool isDefault;
   final bool isEmptyHeader;
+  final String badgeTitle;
+  final String badgeValue;
+  final String logoPngBase64;
+  final String logoExampleId;
 
   const OfficialHeaderProfile({
     required this.id,
@@ -257,6 +262,7 @@ class OfficialHeaderProfile {
     this.mainTitle = '',
     this.addressLine1 = '',
     this.addressLine2 = '',
+    this.contactPhone = '',
     this.contactEmail = '',
     this.primaryColorHex = '#1D4ED8',
     this.accentColorHex = '#0F766E',
@@ -264,7 +270,60 @@ class OfficialHeaderProfile {
     this.showPageNumbers = false,
     this.isDefault = false,
     this.isEmptyHeader = false,
+    this.badgeTitle = 'CONG.',
+    this.badgeValue = '',
+    this.logoPngBase64 = '',
+    this.logoExampleId = '',
   });
+
+  /// Aplica máscara brasileira de telefone (`(XX) XXXXX-XXXX` / `(XX) XXXX-XXXX` / `+55 ...`),
+  /// de forma **100% idempotente** (chamar várias vezes nunca duplica parênteses!),
+  /// preservando rótulos como `"Telefone: 16993434431"` → `"Telefone: (16) 99343-4431"`.
+  /// Strings que contêm `@` (e-mail) permanecem intactas.
+  static String formatBrPhone(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty || s.contains('@')) return s;
+    // Corrige eventuais parênteses duplicados vindos de versões anteriores.
+    final cleaned = s.replaceAll(RegExp(r'\({2,}(?=\d{2}\))'), '(');
+    // Se já estiver formatado corretamente, retorna imediatamente sem alterar.
+    if (RegExp(r'^(.*?)(\+55\s*)?\(\d{2}\)\s*\d{4,5}-\d{4}\s*$')
+        .hasMatch(cleaned)) {
+      return cleaned;
+    }
+    final match = RegExp(r'^(.*?)(\+?\d[\d\s\-()]{8,17}\d)\s*$')
+        .firstMatch(cleaned);
+    if (match == null) return cleaned;
+    final prefix = (match.group(1) ?? '').replaceAll(RegExp(r'[\(\s]+$'), '');
+    final digits = (match.group(2) ?? '').replaceAll(RegExp(r'\D'), '');
+    String formatted;
+    if (digits.length == 11) {
+      formatted =
+          '(${digits.substring(0, 2)}) ${digits.substring(2, 7)}-${digits.substring(7)}';
+    } else if (digits.length == 10) {
+      formatted =
+          '(${digits.substring(0, 2)}) ${digits.substring(2, 6)}-${digits.substring(6)}';
+    } else if (digits.length == 13 && digits.startsWith('55')) {
+      formatted =
+          '+55 (${digits.substring(2, 4)}) ${digits.substring(4, 9)}-${digits.substring(9)}';
+    } else if (digits.length == 12 && digits.startsWith('55')) {
+      formatted =
+          '+55 (${digits.substring(2, 4)}) ${digits.substring(4, 8)}-${digits.substring(8)}';
+    } else {
+      return cleaned;
+    }
+    return prefix.isEmpty ? formatted : '$prefix $formatted';
+  }
+
+  /// Indica se `contactEmail` contém na verdade um telefone legado (sem `@`).
+  bool get legacyContactIsPhone {
+    final e = contactEmail.trim();
+    if (e.isEmpty || e.contains('@')) return false;
+    final digits = e.replaceAll(RegExp(r'\D'), '');
+    return digits.length >= 10 && digits.length <= 13;
+  }
+
+  bool get hasLogo =>
+      logoPngBase64.trim().isNotEmpty || logoExampleId.trim().isNotEmpty;
 
   OfficialHeaderProfile copyWith({
     String? id,
@@ -273,6 +332,7 @@ class OfficialHeaderProfile {
     String? mainTitle,
     String? addressLine1,
     String? addressLine2,
+    String? contactPhone,
     String? contactEmail,
     String? primaryColorHex,
     String? accentColorHex,
@@ -280,6 +340,10 @@ class OfficialHeaderProfile {
     bool? showPageNumbers,
     bool? isDefault,
     bool? isEmptyHeader,
+    String? badgeTitle,
+    String? badgeValue,
+    String? logoPngBase64,
+    String? logoExampleId,
   }) {
     return OfficialHeaderProfile(
       id: id ?? this.id,
@@ -288,6 +352,7 @@ class OfficialHeaderProfile {
       mainTitle: mainTitle ?? this.mainTitle,
       addressLine1: addressLine1 ?? this.addressLine1,
       addressLine2: addressLine2 ?? this.addressLine2,
+      contactPhone: contactPhone ?? this.contactPhone,
       contactEmail: contactEmail ?? this.contactEmail,
       primaryColorHex: primaryColorHex ?? this.primaryColorHex,
       accentColorHex: accentColorHex ?? this.accentColorHex,
@@ -295,14 +360,24 @@ class OfficialHeaderProfile {
       showPageNumbers: showPageNumbers ?? this.showPageNumbers,
       isDefault: isDefault ?? this.isDefault,
       isEmptyHeader: isEmptyHeader ?? this.isEmptyHeader,
+      badgeTitle: badgeTitle ?? this.badgeTitle,
+      badgeValue: badgeValue ?? this.badgeValue,
+      logoPngBase64: logoPngBase64 ?? this.logoPngBase64,
+      logoExampleId: logoExampleId ?? this.logoExampleId,
     );
   }
 
+  /// Valor exibido abaixo de `badgeTitle` no selo do estilo Executivo Minimalista.
+  /// Nunca duplica `'CONG.'`!
   String get extractedCode {
-    final m = RegExp(r'\((\d{4,})\)').firstMatch(topSubtitle);
-    if (m != null) return m.group(1)!;
-    final digits = RegExp(r'(\d{4,})').firstMatch(topSubtitle);
-    return digits?.group(1) ?? 'CONG.';
+    if (badgeValue.trim().isNotEmpty) return badgeValue.trim();
+    for (final src in [topSubtitle, mainTitle]) {
+      final m = RegExp(r'\((\d{4,})\)').firstMatch(src);
+      if (m != null) return m.group(1)!;
+      final digits = RegExp(r'(\d{4,})').firstMatch(src);
+      if (digits != null) return digits.group(1)!;
+    }
+    return '';
   }
 
   Map<String, dynamic> toJson() => {
@@ -312,6 +387,7 @@ class OfficialHeaderProfile {
     'mainTitle': mainTitle,
     'addressLine1': addressLine1,
     'addressLine2': addressLine2,
+    if (contactPhone.isNotEmpty) 'contactPhone': contactPhone,
     'contactEmail': contactEmail,
     'primaryColorHex': primaryColorHex,
     'accentColorHex': accentColorHex,
@@ -319,6 +395,10 @@ class OfficialHeaderProfile {
     'showPageNumbers': showPageNumbers,
     'isDefault': isDefault,
     'isEmptyHeader': isEmptyHeader,
+    if (badgeTitle != 'CONG.') 'badgeTitle': badgeTitle,
+    if (badgeValue.isNotEmpty) 'badgeValue': badgeValue,
+    if (logoPngBase64.isNotEmpty) 'logoPngBase64': logoPngBase64,
+    if (logoExampleId.isNotEmpty) 'logoExampleId': logoExampleId,
   };
 
   factory OfficialHeaderProfile.fromJson(Map<String, dynamic> json) {
@@ -334,6 +414,7 @@ class OfficialHeaderProfile {
       mainTitle: mainT,
       addressLine1: (json['addressLine1'] ?? '').toString(),
       addressLine2: (json['addressLine2'] ?? '').toString(),
+      contactPhone: (json['contactPhone'] ?? '').toString(),
       contactEmail: (json['contactEmail'] ?? '').toString(),
       primaryColorHex: (json['primaryColorHex'] ?? '#1D4ED8').toString(),
       accentColorHex: (json['accentColorHex'] ?? '#0F766E').toString(),
@@ -341,6 +422,10 @@ class OfficialHeaderProfile {
       showPageNumbers: json['showPageNumbers'] as bool? ?? false,
       isDefault: json['isDefault'] as bool? ?? false,
       isEmptyHeader: emptyFlag,
+      badgeTitle: (json['badgeTitle'] ?? 'CONG.').toString(),
+      badgeValue: (json['badgeValue'] ?? '').toString(),
+      logoPngBase64: (json['logoPngBase64'] ?? '').toString(),
+      logoExampleId: (json['logoExampleId'] ?? '').toString(),
     );
   }
 }
@@ -427,6 +512,8 @@ class SignerSlot {
   final String role;
   final String? signatureFontIdOverride;
   final String? signaturePngBase64Override;
+  final double signatureScale;
+  final double signatureOffsetY;
 
   const SignerSlot({
     this.elderId,
@@ -434,7 +521,29 @@ class SignerSlot {
     required this.role,
     this.signatureFontIdOverride,
     this.signaturePngBase64Override,
+    this.signatureScale = 1.0,
+    this.signatureOffsetY = 0.0,
   });
+
+  SignerSlot copyWith({
+    String? elderId,
+    String? name,
+    String? role,
+    String? signatureFontIdOverride,
+    String? signaturePngBase64Override,
+    double? signatureScale,
+    double? signatureOffsetY,
+  }) => SignerSlot(
+    elderId: elderId ?? this.elderId,
+    name: name ?? this.name,
+    role: role ?? this.role,
+    signatureFontIdOverride:
+        signatureFontIdOverride ?? this.signatureFontIdOverride,
+    signaturePngBase64Override:
+        signaturePngBase64Override ?? this.signaturePngBase64Override,
+    signatureScale: signatureScale ?? this.signatureScale,
+    signatureOffsetY: signatureOffsetY ?? this.signatureOffsetY,
+  );
 
   Map<String, dynamic> toJson() => {
     if (elderId != null) 'elderId': elderId,
@@ -444,6 +553,8 @@ class SignerSlot {
       'signatureFontIdOverride': signatureFontIdOverride,
     if (signaturePngBase64Override != null)
       'signaturePngBase64Override': signaturePngBase64Override,
+    if (signatureScale != 1.0) 'signatureScale': signatureScale,
+    if (signatureOffsetY != 0.0) 'signatureOffsetY': signatureOffsetY,
   };
 
   factory SignerSlot.fromJson(Map<String, dynamic> json) {
@@ -454,6 +565,10 @@ class SignerSlot {
       signatureFontIdOverride: json['signatureFontIdOverride']?.toString(),
       signaturePngBase64Override: json['signaturePngBase64Override']
           ?.toString(),
+      signatureScale: ((json['signatureScale'] as num?)?.toDouble() ?? 1.0)
+          .clamp(0.4, 3.5),
+      signatureOffsetY: ((json['signatureOffsetY'] as num?)?.toDouble() ?? 0.0)
+          .clamp(-24.0, 24.0),
     );
   }
 }

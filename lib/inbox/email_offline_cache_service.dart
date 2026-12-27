@@ -108,8 +108,12 @@ class EmailOfflineCacheService {
     final attId = (attachment['attachmentId'] ?? attachment['id'] ?? '')
         .toString()
         .trim();
+    final fileRef = (attachment['fileReference'] ?? '').toString().trim();
     final name = (attachment['name'] ?? 'anexo_$index').toString().trim();
     if (attId.isNotEmpty) return 'id_$attId';
+    if (fileRef.isNotEmpty) {
+      return 'ref_${crypto.sha256.convert(utf8.encode(fileRef)).toString().substring(0, 16)}';
+    }
     return 'idx_${index}_${crypto.sha256.convert(utf8.encode(name)).toString().substring(0, 12)}';
   }
 

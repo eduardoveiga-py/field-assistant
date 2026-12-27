@@ -7,6 +7,7 @@ import '../../core/app_theme.dart';
 import '../../territory/mbtiles/mbtiles_service.dart';
 import '../widgets/managed_text_controllers.dart';
 import '../widgets/screen_hero_accent_band.dart';
+import '../widgets/searchable_select.dart';
 
 class DownloadMapsScreen extends StatefulWidget {
   const DownloadMapsScreen({super.key});
@@ -905,7 +906,7 @@ class _DownloadMapsScreenState extends State<DownloadMapsScreen> {
                     ],
                   ),
                 ),
-                PopupMenuButton<String>(
+                SearchablePopupMenuButton<String>(
                   tooltip: 'Opções do pacote',
                   icon: const Icon(Icons.more_vert, size: 20),
                   onSelected: (choice) {

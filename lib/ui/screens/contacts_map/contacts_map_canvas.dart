@@ -297,6 +297,13 @@ extension _ContactsMapCanvas on _ContactsMapScreenState {
                       });
                     }
                   },
+                  onMapLongPress: (pos) {
+                    _showAddLandmarkModal(
+                      context,
+                      initialLat: pos.latitude,
+                      initialLng: pos.longitude,
+                    );
+                  },
                   onFallbackToOffline: () {
                     _updateState(() {
                       _enginePreference = MapEnginePreference.auto;

@@ -11,3 +11,7 @@ Future<bool> ensureGoogleMapsWebLoaded(
 
 /// Verifica se o namespace JS do Google Maps está pronto para uso no browser.
 bool isGoogleMapsWebScriptReady() => true;
+
+/// Controla `pointer-events` dos containers Web do Google Maps para evitar que
+/// `HtmlElementView` intercepte cliques em diálogos/formulários sobrepostos.
+void setGoogleMapsWebPointerEventsEnabled(bool enabled) {}

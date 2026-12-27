@@ -13,327 +13,486 @@ extension _ContactsMapTerritoryModals on _ContactsMapScreenState {
     final initLat = initialLat != null ? initialLat.toStringAsFixed(6) : '';
     final initLng = initialLng != null ? initialLng.toStringAsFixed(6) : '';
     String selectedCategory = initialLat != null ? 'outro' : 'padaria';
+    String? formError;
+    bool isSaving = false;
 
-    showDialog(
-      context: context,
-      builder: (ctx) => ManagedTextControllers(
-        initialTexts: ['', initAddr, '', initLat, initLng],
-        customFactories: [
-          null,
-          null,
-          (text) => RichFormattedEditingController.fromMarkup(text),
-          null,
-          null,
-        ],
-        builder: (ctx, ctrls) {
-          final nameController = ctrls[0];
-          final addressController = ctrls[1];
-          final notesController = ctrls[2];
-          final latController = ctrls[3];
-          final lngController = ctrls[4];
+    unawaited(
+      GoogleMapsWebLoader.runWithPointerShield(() {
+        return showDialog<void>(
+          context: context,
+          builder: (ctx) => ManagedTextControllers(
+            initialTexts: ['', initAddr, '', initLat, initLng],
+            customFactories: [
+              null,
+              null,
+              (text) => RichFormattedEditingController.fromMarkup(text),
+              null,
+              null,
+            ],
+            builder: (ctx, ctrls) {
+              final nameController = ctrls[0];
+              final addressController = ctrls[1];
+              final notesController = ctrls[2];
+              final latController = ctrls[3];
+              final lngController = ctrls[4];
 
-          return StatefulBuilder(
-            builder: (ctx, setDialogState) {
-              final dialogIsDark = Theme.of(ctx).brightness == Brightness.dark;
-              return AlertDialog(
-                title: Row(
-                  children: [
-                    const Icon(
-                      Icons.add_location_alt,
-                      color: AppTheme.accentTeal,
+              return StatefulBuilder(
+                builder: (ctx, setDialogState) {
+                  final dialogIsDark =
+                      Theme.of(ctx).brightness == Brightness.dark;
+                  final activeLat = _activeCenterLat;
+                  final activeLng = _activeCenterLng;
+                  final canUseMapCenter =
+                      activeLat != null &&
+                      activeLng != null &&
+                      TerritoryLandmark.isValidCoordinate(activeLat, activeLng);
+
+                  return AlertDialog(
+                    title: Row(
+                      children: [
+                        const Icon(
+                          Icons.add_location_alt,
+                          color: AppTheme.accentTeal,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            initialLat != null
+                                ? 'Nova Marcação no Mapa'
+                                : 'Novo Ponto de Referência',
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      initialLat != null
-                          ? 'Nova Marcação no Mapa'
-                          : 'Novo Ponto de Referência',
-                    ),
-                  ],
-                ),
-                content: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Crie marcos úteis para localizar endereços com facilidade ou orientar outros publicadores.',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: dialogIsDark
-                              ? const Color(0xFFCBD5E1)
-                              : AppTheme.textMuted,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: nameController,
-                        decoration: const InputDecoration(
-                          labelText: 'Nome do Ponto de Referência *',
-                          hintText: 'Ex: Padaria do Porto, Escola Municipal...',
-                        ),
-                        autofocus: true,
-                      ),
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
-                        initialValue: selectedCategory,
-                        decoration: const InputDecoration(
-                          labelText: 'Categoria / Tipo de Marco',
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'padaria',
-                            child: Text('🥖 Padaria / Comércio'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'escola',
-                            child: Text('🏫 Escola / Colégio'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'saude',
-                            child: Text('🏥 Posto de Saúde / Hospital'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'transporte',
-                            child: Text('🚌 Ponto de Ônibus / Terminal'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'mercado',
-                            child: Text('🛒 Supermercado'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'praca',
-                            child: Text('🌳 Praça / Parque'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'religioso',
-                            child: Text('⛪ Salão do Reino / Igreja'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'combustivel',
-                            child: Text('⛽ Posto de Combustível'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'outro',
-                            child: Text('📍 Outro Marco'),
-                          ),
-                        ],
-                        onChanged: (val) {
-                          if (val != null) {
-                            setDialogState(() => selectedCategory = val);
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: addressController,
-                        decoration: const InputDecoration(
-                          labelText: 'Endereço ou Localização',
-                          hintText: 'Ex: Av. Beira Rio com Travessa 2 - Centro',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
+                    content: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(
-                            child: TextField(
-                              controller: latController,
-                              decoration: const InputDecoration(
-                                labelText: 'Latitude GPS (opcional)',
-                              ),
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    decimal: true,
-                                    signed: true,
-                                  ),
+                          Text(
+                            'Crie marcos úteis para localizar endereços com facilidade ou orientar outros publicadores.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: dialogIsDark
+                                  ? const Color(0xFFCBD5E1)
+                                  : AppTheme.textMuted,
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: lngController,
-                              decoration: const InputDecoration(
-                                labelText: 'Longitude GPS (opcional)',
-                              ),
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    decimal: true,
-                                    signed: true,
-                                  ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          TextButton.icon(
-                            icon: const Icon(Icons.my_location, size: 16),
-                            label: const Text(
-                              'Capturar GPS Atual',
-                              style: TextStyle(fontSize: 12),
-                            ),
-                            onPressed: () async {
-                              final pos =
-                                  await GeolocationHelper.getCurrentLocation();
-                              if (pos != null) {
-                                _saveLastKnownLocation(
-                                  pos.latitude,
-                                  pos.longitude,
-                                );
-                                setDialogState(() {
-                                  latController.text = pos.latitude
-                                      .toStringAsFixed(6);
-                                  lngController.text = pos.longitude
-                                      .toStringAsFixed(6);
-                                });
-                                final geo =
-                                    await GeocodingService.reverseGeocode(
-                                      pos.latitude,
-                                      pos.longitude,
-                                      db: ref.read(databaseProvider),
-                                    );
-                                if (geo != null &&
-                                    addressController.text.trim().isEmpty) {
-                                  setDialogState(() {
-                                    addressController.text =
-                                        geo.formattedSummary;
-                                  });
-                                }
-                              } else {
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                        'Não foi possível obter sinal GPS. Toque em "🗺️ Escolher no Mapa" para posicionar.',
-                                      ),
-                                    ),
-                                  );
-                                }
-                              }
-                            },
-                          ),
-                          OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppTheme.accentTeal,
-                              side: const BorderSide(
-                                color: AppTheme.accentTeal,
-                              ),
+                          if (formError != null) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              width: double.infinity,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 10,
-                                vertical: 6,
+                                vertical: 8,
                               ),
-                            ),
-                            icon: const Icon(Icons.map, size: 16),
-                            label: const Text(
-                              '🗺️ Escolher no Mapa',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
+                              decoration: BoxDecoration(
+                                color: Colors.red.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: Colors.red.withValues(alpha: 0.45),
+                                ),
                               ),
-                            ),
-                            onPressed: () async {
-                              final initialLat = double.tryParse(
-                                latController.text.trim(),
-                              );
-                              final initialLng = double.tryParse(
-                                lngController.text.trim(),
-                              );
-                              final res =
-                                  await showDialog<ReverseGeocodingResult>(
-                                    context: context,
-                                    builder: (_) => MapLocationPickerDialog(
-                                      initialLat: initialLat,
-                                      initialLng: initialLng,
-                                      initialAddress: addressController.text
-                                          .trim(),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.error_outline,
+                                    color: Colors.redAccent,
+                                    size: 18,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      formError!,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: dialogIsDark
+                                            ? Colors.red.shade200
+                                            : Colors.red.shade900,
+                                      ),
                                     ),
-                                  );
-                              if (res != null) {
-                                setDialogState(() {
-                                  latController.text = res.latitude
-                                      .toStringAsFixed(6);
-                                  lngController.text = res.longitude
-                                      .toStringAsFixed(6);
-                                  if (addressController.text.trim().isEmpty &&
-                                      res.streetAndNumber.isNotEmpty) {
-                                    addressController.text =
-                                        res.formattedSummary;
-                                  }
-                                });
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: nameController,
+                            onChanged: (_) {
+                              if (formError != null) {
+                                setDialogState(() => formError = null);
+                              }
+                            },
+                            decoration: const InputDecoration(
+                              labelText: 'Nome do Ponto de Referência *',
+                              hintText:
+                                  'Ex: Padaria do Porto, Escola Municipal...',
+                            ),
+                            autofocus: true,
+                          ),
+                          const SizedBox(height: 12),
+                          SearchableDropdownFormField<String>(
+                            initialValue: selectedCategory,
+                            decoration: const InputDecoration(
+                              labelText: 'Categoria / Tipo de Marco',
+                            ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: 'padaria',
+                                child: Text('🥖 Padaria / Comércio'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'escola',
+                                child: Text('🏫 Escola / Colégio'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'saude',
+                                child: Text('🏥 Posto de Saúde / Hospital'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'transporte',
+                                child: Text('🚌 Ponto de Ônibus / Terminal'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'mercado',
+                                child: Text('🛒 Supermercado'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'praca',
+                                child: Text('🌳 Praça / Parque'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'religioso',
+                                child: Text('⛪ Salão do Reino / Igreja'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'combustivel',
+                                child: Text('⛽ Posto de Combustível'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'outro',
+                                child: Text('📍 Outro Marco'),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) {
+                                setDialogState(() => selectedCategory = val);
                               }
                             },
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      RichMarkdownToolbar(
-                        controller: notesController,
-                        enableHighlightPalette: false,
-                        enableImagePicker: false,
-                        enableCrossReferences: true,
-                      ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: notesController,
-                        decoration: const InputDecoration(
-                          labelText: 'Observações / Instruções para encontrar',
-                          hintText: 'Ex: Ponto de encontro da saída de campo no sábado às 9:00',
-                        ),
-                        maxLines: 3,
-                      ),
-                    ],
-                  ),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Cancelar'),
-                  ),
-                  ElevatedButton(
-                    onPressed: () async {
-                      final name = nameController.text.trim();
-                      if (name.isEmpty) return;
-
-                      final mgr = ref.read(landmarkManagerProvider);
-                      final lat = double.tryParse(latController.text.trim());
-                      final lng = double.tryParse(lngController.text.trim());
-
-                      final notesMarkup =
-                          RichFormattedEditingController.readMarkup(
-                            notesController,
-                          ).trim();
-                      await mgr.addLandmark(
-                        name: name,
-                        category: selectedCategory,
-                        address: addressController.text.trim().isEmpty
-                            ? null
-                            : addressController.text.trim(),
-                        latitude: lat,
-                        longitude: lng,
-                        notes: notesMarkup.isEmpty ? null : notesMarkup,
-                      );
-
-                      if (ctx.mounted) Navigator.pop(ctx);
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Ponto de referência cadastrado no mapa!',
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: addressController,
+                            decoration: const InputDecoration(
+                              labelText: 'Endereço ou Localização',
+                              hintText:
+                                  'Ex: Av. Beira Rio com Travessa 2 - Centro',
                             ),
                           ),
-                        );
-                      }
-                    },
-                    child: const Text('Salvar Marco'),
-                  ),
-                ],
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: latController,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Latitude GPS (opcional)',
+                                  ),
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                        signed: true,
+                                      ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextField(
+                                  controller: lngController,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Longitude GPS (opcional)',
+                                  ),
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                        signed: true,
+                                      ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              TextButton.icon(
+                                icon: const Icon(Icons.my_location, size: 16),
+                                label: const Text(
+                                  'Capturar GPS Atual',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                                onPressed: () async {
+                                  final pos =
+                                      await GeolocationHelper.getCurrentLocation();
+                                  if (pos != null) {
+                                    _saveLastKnownLocation(
+                                      pos.latitude,
+                                      pos.longitude,
+                                    );
+                                    setDialogState(() {
+                                      latController.text = pos.latitude
+                                          .toStringAsFixed(6);
+                                      lngController.text = pos.longitude
+                                          .toStringAsFixed(6);
+                                    });
+                                    final geo =
+                                        await GeocodingService.reverseGeocode(
+                                          pos.latitude,
+                                          pos.longitude,
+                                          db: ref.read(databaseProvider),
+                                        );
+                                    if (geo != null &&
+                                        addressController.text.trim().isEmpty) {
+                                      setDialogState(() {
+                                        addressController.text =
+                                            geo.formattedSummary;
+                                      });
+                                    }
+                                  } else {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Não foi possível obter sinal GPS. Toque em "🗺️ Escolher no Mapa" para posicionar.',
+                                              ),
+                                            ),
+                                          );
+                                    }
+                                  }
+                                },
+                              ),
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: AppTheme.accentTeal,
+                                  side: const BorderSide(
+                                    color: AppTheme.accentTeal,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                ),
+                                icon: const Icon(Icons.map, size: 16),
+                                label: const Text(
+                                  '🗺️ Escolher no Mapa',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                onPressed: isSaving
+                                    ? null
+                                    : () async {
+                                        final parsedInitial =
+                                            TerritoryLandmark.parseCoordinateInputs(
+                                              latController.text,
+                                              lngController.text,
+                                            );
+                                        final res =
+                                            await showDialog<
+                                              ReverseGeocodingResult
+                                            >(
+                                              context: ctx,
+                                              builder: (_) =>
+                                                  MapLocationPickerDialog(
+                                                    initialLat:
+                                                        parsedInitial
+                                                            .latitude ??
+                                                        activeLat,
+                                                    initialLng:
+                                                        parsedInitial
+                                                            .longitude ??
+                                                        activeLng,
+                                                    initialAddress:
+                                                        addressController.text
+                                                            .trim(),
+                                                  ),
+                                            );
+                                        if (res != null && ctx.mounted) {
+                                          setDialogState(() {
+                                            formError = null;
+                                            latController.text = res.latitude
+                                                .toStringAsFixed(6);
+                                            lngController.text = res.longitude
+                                                .toStringAsFixed(6);
+                                            if (addressController.text
+                                                    .trim()
+                                                    .isEmpty &&
+                                                res
+                                                    .streetAndNumber
+                                                    .isNotEmpty) {
+                                              addressController.text =
+                                                  res.formattedSummary;
+                                            }
+                                          });
+                                        }
+                                      },
+                              ),
+                              if (canUseMapCenter)
+                                TextButton.icon(
+                                  icon: const Icon(
+                                    Icons.center_focus_strong,
+                                    size: 16,
+                                  ),
+                                  label: const Text(
+                                    'Usar Centro do Mapa',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
+                                  onPressed: isSaving
+                                      ? null
+                                      : () async {
+                                          setDialogState(() {
+                                            formError = null;
+                                            latController.text = activeLat
+                                                .toStringAsFixed(6);
+                                            lngController.text = activeLng
+                                                .toStringAsFixed(6);
+                                          });
+                                          final geo =
+                                              await GeocodingService.reverseGeocode(
+                                                activeLat,
+                                                activeLng,
+                                                db: ref.read(databaseProvider),
+                                              );
+                                          if (geo != null &&
+                                              ctx.mounted &&
+                                              addressController.text
+                                                  .trim()
+                                                  .isEmpty) {
+                                            setDialogState(() {
+                                              addressController.text =
+                                                  geo.formattedSummary;
+                                            });
+                                          }
+                                        },
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          RichMarkdownToolbar(
+                            controller: notesController,
+                            enableHighlightPalette: false,
+                            enableImagePicker: false,
+                            enableCrossReferences: true,
+                          ),
+                          const SizedBox(height: 6),
+                          TextField(
+                            controller: notesController,
+                            decoration: const InputDecoration(
+                              labelText:
+                                  'Observações / Instruções para encontrar',
+                              hintText: 'Ex: Ponto de encontro da saída de campo no sábado às 9:00',
+                            ),
+                            maxLines: 3,
+                          ),
+                        ],
+                      ),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: isSaving ? null : () => Navigator.pop(ctx),
+                        child: const Text('Cancelar'),
+                      ),
+                      ElevatedButton(
+                        onPressed: isSaving
+                            ? null
+                            : () async {
+                                final name = nameController.text.trim();
+                                if (name.isEmpty) {
+                                  setDialogState(() {
+                                    formError = 'Informe o nome do ponto de referência para salvar.';
+                                  });
+                                  return;
+                                }
+
+                                final parsedCoords =
+                                    TerritoryLandmark.parseCoordinateInputs(
+                                      latController.text,
+                                      lngController.text,
+                                    );
+                                if (parsedCoords.error != null) {
+                                  setDialogState(() {
+                                    formError = parsedCoords.error;
+                                  });
+                                  return;
+                                }
+
+                                setDialogState(() {
+                                  formError = null;
+                                  isSaving = true;
+                                });
+
+                                try {
+                                  final mgr = ref.read(landmarkManagerProvider);
+                                  final notesMarkup =
+                                      RichFormattedEditingController.readMarkup(
+                                        notesController,
+                                      ).trim();
+                                  await mgr.addLandmark(
+                                    name: name,
+                                    category: selectedCategory,
+                                    address:
+                                        addressController.text.trim().isEmpty
+                                        ? null
+                                        : addressController.text.trim(),
+                                    latitude: parsedCoords.latitude,
+                                    longitude: parsedCoords.longitude,
+                                    notes: notesMarkup.isEmpty
+                                        ? null
+                                        : notesMarkup,
+                                  );
+
+                                  if (ctx.mounted) {
+                                    Navigator.pop(ctx);
+                                  }
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Ponto de referência cadastrado no mapa!',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                } catch (e, st) {
+                                  AppLogger.error(
+                                    'Erro ao salvar ponto de referência no mapa',
+                                    e,
+                                    st,
+                                  );
+                                  if (ctx.mounted) {
+                                    setDialogState(() {
+                                      isSaving = false;
+                                      formError =
+                                          'Não foi possível salvar o marco: $e';
+                                    });
+                                  }
+                                }
+                              },
+                        child: Text(isSaving ? 'Salvando...' : 'Salvar Marco'),
+                      ),
+                    ],
+                  );
+                },
               );
             },
-          );
-        },
-      ),
+          ),
+        );
+      }),
     );
   }
 
@@ -1021,7 +1180,7 @@ extension _ContactsMapTerritoryModals on _ContactsMapScreenState {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        DropdownButtonFormField<String>(
+                        SearchableDropdownFormField<String>(
                           initialValue: detectedFormat,
                           decoration: const InputDecoration(
                             labelText: 'Formato do Arquivo',

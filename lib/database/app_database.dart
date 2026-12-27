@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 
 import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
+import '../core/tag_normalization_service.dart';
 import 'tables.dart';
 import 'connection/connection.dart' as impl;
 
@@ -47,6 +48,8 @@ part 'app_database.g.dart';
     EmailAccounts,
     KnowledgeAreas,
     KnowledgeLinks,
+    EmailRemoteActions,
+    SyncedKvEntries,
   ],
 )
 class AppDatabase extends _$AppDatabase {
@@ -55,7 +58,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.e);
 
   @override
-  int get schemaVersion => 9;
+  int get schemaVersion => 11;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -152,13 +155,269 @@ class AppDatabase extends _$AppDatabase {
         await _migrateLegacyEmailAccountsToTable();
         await _ensurePerformanceIndexes();
       }
+      if (from < 10) {
+        // Migração incremental da versão 9 para a versão 10:
+        // - Adiciona cover_json em knowledge_areas para herança de capa por Área
+        await _ensureKnowledgeAreasCoverJsonColumn();
+      }
+      if (from < 11) {
+        // Migração incremental da versão 10 para a versão 11:
+        // - Colunas de série recorrente e blocos de horário em appointments
+        // - Tabelas de relay E2EE entre dispositivos (email_remote_actions, synced_kv_entries)
+        // - Colunas de soft-delete/revisão em app_languages e ticuna_tags
+        await _ensureV11SchemaColumnsAndTables(m);
+      }
+      // Garante que colunas legadas e valores NULL em campos NOT NULL sejam corrigidos
+      // ANTES de qualquer select/insert tipado Drift (especialmente em upgrades < 10 -> 11).
+      await _ensureAppKvStoreUpdatedAt();
+      await _migrateTicunaLegacyColumns();
+      await _repairLegacyNullDefaults();
+      if (from < 10) {
+        await TagNormalizationService.normalizeAllStoredTags(this, force: true);
+      }
     },
     beforeOpen: (details) async {
       await _ensureAppKvStoreUpdatedAt();
+      await _ensureKnowledgeAreasCoverJsonColumn();
+      await _ensureV11SchemaColumnsAndTables(null);
+      await _migrateTicunaLegacyColumns();
+      await _repairLegacyNullDefaults();
       await _ensurePerformanceIndexes();
       await _seedDefaultLanguage();
+      if (!details.wasCreated) {
+        await TagNormalizationService.normalizeAllStoredTags(this);
+      }
     },
   );
+
+  Future<void> _ensureV11SchemaColumnsAndTables(Migrator? m) async {
+    Future<void> ensureCols(
+      String tableName,
+      List<(String col, String sqlTypeAndDefault)> defs,
+    ) async {
+      final exists = await customSelect(
+        "SELECT count(*) as count FROM sqlite_master WHERE type='table' AND name=?",
+        variables: [Variable.withString(tableName)],
+      ).getSingle();
+      if (exists.read<int>('count') == 0) return;
+      final cols = await customSelect('PRAGMA table_info($tableName)').get();
+      final colNames = cols.map((c) => c.read<String>('name')).toSet();
+      for (final (col, ddl) in defs) {
+        if (!colNames.contains(col)) {
+          await customStatement('ALTER TABLE $tableName ADD COLUMN $col $ddl;');
+        }
+      }
+    }
+
+    await ensureCols('appointments', const [
+      ('recurrence_series_id', 'TEXT'),
+      ('recurrence_rule', 'TEXT'),
+      ('parent_block_id', 'TEXT'),
+      ('block_category', 'TEXT'),
+    ]);
+    await ensureCols('app_languages', const [
+      ('deleted_at', 'INTEGER'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('ticuna_tags', const [
+      ('updated_at', 'TEXT'),
+      ('deleted_at', 'INTEGER'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('student_manual_order', const [
+      ('updated_at', 'INTEGER'),
+      ('deleted_at', 'INTEGER'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('ticuna_words', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('is_favorite', 'INTEGER NOT NULL DEFAULT 0'),
+      ('review_level', 'INTEGER NOT NULL DEFAULT 0'),
+      ('review_count', 'INTEGER NOT NULL DEFAULT 0'),
+    ]);
+    await ensureCols('ticuna_phrases', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('is_favorite', 'INTEGER NOT NULL DEFAULT 0'),
+    ]);
+    await ensureCols('research_tags', const [
+      ('updated_at', 'INTEGER'),
+      ('deleted_at', 'INTEGER'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('knowledge_notes', const [
+      ('category', "TEXT NOT NULL DEFAULT 'geral'"),
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('attachments', "TEXT NOT NULL DEFAULT '[]'"),
+      ('sources', "TEXT NOT NULL DEFAULT '[]'"),
+      ('is_pinned', 'INTEGER NOT NULL DEFAULT 0'),
+      ('properties_json', "TEXT NOT NULL DEFAULT '{}'"),
+      ('is_favorite', 'INTEGER NOT NULL DEFAULT 0'),
+      ('review_level', 'INTEGER NOT NULL DEFAULT 0'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('knowledge_documents', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('is_favorite', 'INTEGER NOT NULL DEFAULT 0'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('knowledge_resources', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('is_favorite', 'INTEGER NOT NULL DEFAULT 0'),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('people', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('phone_contacts', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('ministry_experiences', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+    await ensureCols('research_articles', const [
+      ('tags', "TEXT NOT NULL DEFAULT '[]'"),
+      ('revision', 'INTEGER NOT NULL DEFAULT 1'),
+    ]);
+
+    if (m != null) {
+      await _createTableIfNotExists(m, emailRemoteActions);
+      await _createTableIfNotExists(m, syncedKvEntries);
+    } else {
+      final mFallback = createMigrator();
+      await _createTableIfNotExists(mFallback, emailRemoteActions);
+      await _createTableIfNotExists(mFallback, syncedKvEntries);
+    }
+
+    final apptsExists = await customSelect(
+      "SELECT count(*) as count FROM sqlite_master WHERE type='table' AND name='appointments'",
+    ).getSingle();
+    if (apptsExists.read<int>('count') > 0) {
+      await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_appointments_series_id ON appointments(recurrence_series_id);',
+      );
+      await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_appointments_parent_block_id ON appointments(parent_block_id);',
+      );
+    }
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_email_remote_actions_status ON email_remote_actions(status, created_at);',
+    );
+  }
+
+  Future<void> _ensureKnowledgeAreasCoverJsonColumn() async {
+    final exists = await customSelect(
+      "SELECT count(*) as count FROM sqlite_master WHERE type='table' AND name='knowledge_areas'",
+    ).getSingle();
+    if (exists.read<int>('count') == 0) return;
+    final cols = await customSelect('PRAGMA table_info(knowledge_areas)').get();
+    final colNames = cols.map((c) => c.read<String>('name')).toSet();
+    if (!colNames.contains('cover_json')) {
+      await customStatement(
+        'ALTER TABLE knowledge_areas ADD COLUMN cover_json TEXT;',
+      );
+    }
+  }
+
+  /// Repara valores `NULL` herdados em colunas declaradas `NOT NULL` no Drift,
+  /// evitando falhas `Null check operator used on a null value` em migrações antigas.
+  Future<void> _repairLegacyNullDefaults() async {
+    const repairSpecs = <String, List<(String col, String sqlExpr)>>{
+      'ticuna_tags': [
+        ('id', "lower(hex(randomblob(16)))"),
+        ('name', "''"),
+        ('created_at', "strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        ('revision', '1'),
+      ],
+      'ticuna_words': [
+        ('tags', "'[]'"),
+        ('is_favorite', '0'),
+        ('review_level', '0'),
+        ('review_count', '0'),
+        ('language_id', "'tca'"),
+        ('created_at', "strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        ('updated_at', "strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+      ],
+      'ticuna_phrases': [
+        ('tags', "'[]'"),
+        ('is_favorite', '0'),
+        ('language_id', "'tca'"),
+        ('created_at', "strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        ('updated_at', "strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+      ],
+      'app_languages': [
+        ('diacritics', "'[]'"),
+        ('is_default', '0'),
+        ('revision', '1'),
+      ],
+      'research_tags': [('revision', '1')],
+      'student_manual_order': [('revision', '1')],
+      'people': [
+        ('status', "'interessado'"),
+        ('tags', "'[]'"),
+        ('revision', '1'),
+      ],
+      'phone_contacts': [('tags', "'[]'"), ('revision', '1')],
+      'ministry_experiences': [('tags', "'[]'"), ('revision', '1')],
+      'research_articles': [
+        ('tags', "'[]'"),
+        ('status', "'aberta'"),
+        ('revision', '1'),
+      ],
+      'knowledge_notes': [
+        ('category', "'geral'"),
+        ('tags', "'[]'"),
+        ('attachments', "'[]'"),
+        ('sources', "'[]'"),
+        ('is_pinned', '0'),
+        ('properties_json', "'{}'"),
+        ('is_favorite', '0'),
+        ('review_level', '0'),
+        ('revision', '1'),
+      ],
+      'knowledge_documents': [
+        ('tags', "'[]'"),
+        ('is_favorite', '0'),
+        ('revision', '1'),
+      ],
+      'knowledge_resources': [
+        ('tags', "'[]'"),
+        ('is_favorite', '0'),
+        ('revision', '1'),
+      ],
+      'knowledge_areas': [
+        ('sort_order', '0'),
+        ('is_archived', '0'),
+        ('revision', '1'),
+      ],
+      'appointments': [
+        ('duration_minutes', '30'),
+        ('status', "'planejado'"),
+        ('is_provisional', '0'),
+        ('revision', '1'),
+      ],
+    };
+
+    for (final entry in repairSpecs.entries) {
+      final table = entry.key;
+      final exists = await customSelect(
+        "SELECT count(*) as count FROM sqlite_master WHERE type='table' AND name=?",
+        variables: [Variable.withString(table)],
+      ).getSingle();
+      if (exists.read<int>('count') == 0) continue;
+
+      final cols = await customSelect('PRAGMA table_info($table)').get();
+      final colNames = cols.map((c) => c.read<String>('name')).toSet();
+      for (final (col, expr) in entry.value) {
+        if (!colNames.contains(col)) continue;
+        await customStatement(
+          'UPDATE $table SET $col = $expr WHERE $col IS NULL;',
+        );
+      }
+    }
+  }
 
   Future<void> _migrateV9Columns(Migrator m) async {
     Future<void> addCols(

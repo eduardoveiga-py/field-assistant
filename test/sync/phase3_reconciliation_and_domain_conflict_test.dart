@@ -11,9 +11,9 @@ void main() {
   group(
     'FA-SYNC-01: Reconciliação Drift vs Supabase (mapEntityToRemoteTable)',
     () {
-      test('mapeia todas as 29 tabelas em snake_case, camelCase, PascalCase, singular e plural', () {
+      test('mapeia todas as 36 tabelas em snake_case, camelCase, PascalCase, singular e plural', () {
         final expectedTables = SupabaseSyncService.syncTables;
-        expect(expectedTables.length, equals(29));
+        expect(expectedTables.length, equals(36));
 
         // 1. people
         expect(SupabaseSyncService.mapEntityToRemoteTable('people'), 'people');
@@ -380,7 +380,7 @@ void main() {
           'ticuna_phrases',
         );
 
-        // 27-29. email_accounts, knowledge_areas, knowledge_links
+        // 27-36. email_accounts, knowledge_areas, knowledge_links e tabelas v11
         expect(
           SupabaseSyncService.mapEntityToRemoteTable('EmailAccount'),
           'email_accounts',
@@ -392,6 +392,34 @@ void main() {
         expect(
           SupabaseSyncService.mapEntityToRemoteTable('KnowledgeLink'),
           'knowledge_links',
+        );
+        expect(
+          SupabaseSyncService.mapEntityToRemoteTable('AppLanguage'),
+          'app_languages',
+        );
+        expect(
+          SupabaseSyncService.mapEntityToRemoteTable('TicunaTag'),
+          'ticuna_tags',
+        );
+        expect(
+          SupabaseSyncService.mapEntityToRemoteTable('StudentManualOrder'),
+          'student_manual_order',
+        );
+        expect(
+          SupabaseSyncService.mapEntityToRemoteTable('ExternalCalendarEvent'),
+          'external_calendar_events',
+        );
+        expect(
+          SupabaseSyncService.mapEntityToRemoteTable('CalendarEventLink'),
+          'calendar_event_links',
+        );
+        expect(
+          SupabaseSyncService.mapEntityToRemoteTable('EmailRemoteAction'),
+          'email_remote_actions',
+        );
+        expect(
+          SupabaseSyncService.mapEntityToRemoteTable('SyncedKvEntry'),
+          'synced_kv_entries',
         );
 
         // Valida que toda tabela do syncTables é mapeada para si mesma quando fornecida em snake_case

@@ -9,6 +9,7 @@ import '../../../database/app_database.dart';
 import '../../../sync/supabase_sync_service.dart';
 import '../../../sync/sync_engine.dart';
 import '../../providers.dart';
+import '../searchable_select.dart';
 
 /// Modal avançado para gestão da fila de sincronização (pendentes, falhas e conflitos).
 class SyncQueueManagementSheet extends ConsumerStatefulWidget {
@@ -452,7 +453,7 @@ class _SyncQueueManagementSheetState
                         icon: const Icon(Icons.auto_fix_high, size: 16),
                         label: Text('Auto-Resolver ($conflictCount)'),
                       ),
-                      PopupMenuButton<String>(
+                      SearchablePopupMenuButton<String>(
                         key: const Key('btn_batch_conflict_actions'),
                         enabled: !_busy,
                         tooltip: 'Resolver conflitos em lote',

@@ -170,8 +170,14 @@ class _ProfessionalEmailBodyViewState
       color: isDark ? const Color(0xFFF1F5F9) : const Color(0xFF1E293B),
     );
 
-    if (html != null && html.trim().isNotEmpty) {
-      final cleanHtml = EmailHtmlSanitizer.sanitizeHtmlForDisplay(html);
+    final effectiveHtml = (html != null && html.trim().isNotEmpty)
+        ? html
+        : (EmailHtmlSanitizer.looksLikeHtml(text) ? text : null);
+
+    if (effectiveHtml != null && effectiveHtml.trim().isNotEmpty) {
+      final cleanHtml = EmailHtmlSanitizer.sanitizeHtmlForDisplay(
+        effectiveHtml,
+      );
       if (cleanHtml.isNotEmpty) {
         final db = widget.db;
         final offlineId = widget.offlineEntryId;
@@ -180,18 +186,18 @@ class _ProfessionalEmailBodyViewState
             future: EmailOfflineCacheService.resolveOfflineHtmlWithCachedImages(
               db: db,
               entryId: offlineId,
-              html: html,
+              html: effectiveHtml,
             ),
-            initialData: html,
+            initialData: effectiveHtml,
             builder: (context, snapshot) {
               return EmailHtmlFrame(
-                html: snapshot.data ?? html,
+                html: snapshot.data ?? effectiveHtml,
                 attachments: attachments,
               );
             },
           );
         }
-        return EmailHtmlFrame(html: html, attachments: attachments);
+        return EmailHtmlFrame(html: effectiveHtml, attachments: attachments);
       }
     }
 

@@ -3,6 +3,9 @@ part of '../inbox_screen.dart';
 extension _InboxEmailMutations on _InboxScreenState {
   Future<void> _convertEmailToTask(JwEmailMessage msg) async {
     try {
+      final safeAttachments = JwEmailMessage.sanitizeAttachmentsForPersistence(
+        msg.attachments,
+      );
       await ref
           .read(taskManagerProvider)
           .createTask(
@@ -11,7 +14,9 @@ extension _InboxEmailMutations on _InboxScreenState {
                 'E-mail de ${msg.from}:\n\n${EmailHtmlSanitizer.stripMarkdown(msg.bodyText)}',
             priority: 'normal',
             category: 'ministry',
+            originInboxId: _resolveEmailEntryId(msg),
             tags: msg.tags,
+            attachments: safeAttachments.isNotEmpty ? safeAttachments : null,
           );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -120,8 +125,18 @@ extension _InboxEmailMutations on _InboxScreenState {
       final db = ref.read(repositoryProvider).db;
       OAuthTokenBundle? newBundle;
       if (acc.isGmailApi) {
-        final res = await GmailOAuthService().authenticateUser();
-        newBundle = res?.tokenBundle;
+        final primary =
+            await GoogleMasterAccountService.resolvePrimaryGoogleAccount(
+              db,
+              persistAutoSelection: false,
+            );
+        final useUnified = primary == null || primary.id == acc.id;
+        newBundle = await GmailOAuthService().reauthorizeAccountScopes(
+          accountId: acc.id,
+          scopes: useUnified
+              ? GoogleMasterAccountService.unifiedPrimaryScopes
+              : GmailOAuthService.defaultScopes,
+        );
       } else if (acc.isMicrosoftGraph) {
         final res = await connectMicrosoftAccountWithFlow(
           context,
@@ -131,6 +146,12 @@ extension _InboxEmailMutations on _InboxScreenState {
       }
       if (newBundle == null) return;
       await const OAuthTokenStore().saveTokenBundle(acc.id, newBundle);
+      if (acc.isGmailApi) {
+        await GoogleMasterAccountService.mirrorPrimaryBundleToCalendarIfPermitted(
+          account: acc,
+          bundle: newBundle,
+        );
+      }
       _lastAuthWarnAt.remove(acc.id);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -174,6 +195,9 @@ extension _InboxEmailMutations on _InboxScreenState {
         lower.contains('expirad') ||
         lower.contains('autentica') ||
         lower.contains('reconectar') ||
+        lower.contains('reautorizar') ||
+        lower.contains('escopo') ||
+        lower.contains('403') ||
         lower.contains('401') ||
         lower.contains('token');
 
@@ -217,7 +241,12 @@ extension _InboxEmailMutations on _InboxScreenState {
         duration: duration,
         action: matchedOAuthAcc != null
             ? SnackBarAction(
-                label: 'Reconectar',
+                label:
+                    (lower.contains('403') ||
+                        lower.contains('escopo') ||
+                        lower.contains('reautorizar'))
+                    ? 'Reautorizar'
+                    : 'Reconectar',
                 textColor: Colors.white,
                 onPressed: () => _reconnectAccountFromInbox(matchedOAuthAcc!),
               )
@@ -244,6 +273,13 @@ extension _InboxEmailMutations on _InboxScreenState {
         interactive: showFeedback,
       );
       if (!mounted) return;
+      unawaited(() async {
+        try {
+          await ref.read(supabaseSyncServiceProvider).sync();
+        } catch (e, st) {
+          AppLogger.debug('Sync pós-leitura de e-mail adiado: $e', st);
+        }
+      }());
       if (showFeedback) {
         _updateState(() {
           _isEmailSelectionMode = false;
@@ -259,8 +295,8 @@ extension _InboxEmailMutations on _InboxScreenState {
         final label = isRead ? 'lida(s)' : 'não lida(s)';
         final syncSuffix = res.remoteSynced > 0
             ? ' e sincronizada(s) com o servidor.'
-            : (res.hasReadOnlyAccountNotice
-                  ? ' (conta Exchange/Hub permanece somente leitura no servidor).'
+            : (res.delegatedRelay > 0
+                  ? ' (sincronizado via E2EE — aguardando dispositivo autenticado).'
                   : '.');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -331,6 +367,13 @@ extension _InboxEmailMutations on _InboxScreenState {
         interactive: true,
       );
       if (!mounted) return;
+      unawaited(() async {
+        try {
+          await ref.read(supabaseSyncServiceProvider).sync();
+        } catch (e, st) {
+          AppLogger.debug('Sync pós-movimentação de e-mail adiado: $e', st);
+        }
+      }());
       _updateState(() {
         _isEmailSelectionMode = false;
         _selectedEmailIds.clear();
@@ -347,8 +390,8 @@ extension _InboxEmailMutations on _InboxScreenState {
       } else {
         final syncNote = res.remoteSynced > 0
             ? ' e atualizado no servidor.'
-            : (res.hasReadOnlyAccountNotice
-                  ? ' (movido localmente; servidor Exchange/Hub somente leitura).'
+            : (res.delegatedRelay > 0
+                  ? ' (enviado via E2EE — aguardando dispositivo autenticado).'
                   : '.');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -416,6 +459,13 @@ extension _InboxEmailMutations on _InboxScreenState {
       );
       final res = await coordinator.deleteMessages(targets, interactive: true);
       if (!mounted) return;
+      unawaited(() async {
+        try {
+          await ref.read(supabaseSyncServiceProvider).sync();
+        } catch (e, st) {
+          AppLogger.debug('Sync pós-exclusão de e-mail adiado: $e', st);
+        }
+      }());
       _updateState(() {
         _isEmailSelectionMode = false;
         _selectedEmailIds.clear();
@@ -424,9 +474,12 @@ extension _InboxEmailMutations on _InboxScreenState {
           _stickyOpenedEmailId = null;
         }
       });
+      final relaySuffix = res.delegatedRelay > 0
+          ? ' Sincronizado via E2EE para efetivação no servidor.'
+          : '';
       final msg = allInTrash
-          ? '${targets.length} e-mail(s) excluído(s) definitivamente.'
-          : '${targets.length} e-mail(s) movido(s) para a Lixeira.';
+          ? '${targets.length} e-mail(s) excluído(s) definitivamente.$relaySuffix'
+          : '${targets.length} e-mail(s) movido(s) para a Lixeira.$relaySuffix';
       if (res.warnings.isNotEmpty) {
         await _showSyncOrMutationErrorSnackBar(
           warnings: res.warnings,

@@ -249,6 +249,64 @@ mixin _SupabaseSyncLocalStore on _SupabaseSyncServiceBase {
           ],
         );
         break;
+      default:
+        await _upsertAdditionalSyncTable(table, map);
+        break;
+    }
+  }
+
+  Future<void> _upsertAdditionalSyncTable(
+    String table,
+    Map<String, dynamic> map,
+  ) async {
+    switch (table) {
+      case 'app_languages':
+        await db
+            .into(db.appLanguages)
+            .insertOnConflictUpdate(AppLanguageEntry.fromJson(map));
+        break;
+      case 'ticuna_tags':
+        final tagEntry = TicunaTagDbEntry.fromJson(map);
+        await db.customUpdate(
+          'DELETE FROM ticuna_tags WHERE name = ? AND id != ?',
+          variables: [
+            drift.Variable.withString(tagEntry.name),
+            drift.Variable.withString(tagEntry.id),
+          ],
+        );
+        await db.into(db.ticunaTags).insertOnConflictUpdate(tagEntry);
+        break;
+      case 'student_manual_order':
+        await db
+            .into(db.studentManualOrder)
+            .insertOnConflictUpdate(StudentManualOrderEntry.fromJson(map));
+        break;
+      case 'external_calendar_events':
+        await db
+            .into(db.externalCalendarEvents)
+            .insertOnConflictUpdate(ExternalCalendarEventEntry.fromJson(map));
+        break;
+      case 'calendar_event_links':
+        await db
+            .into(db.calendarEventLinks)
+            .insertOnConflictUpdate(CalendarEventLinkEntry.fromJson(map));
+        break;
+      case 'email_remote_actions':
+        await db
+            .into(db.emailRemoteActions)
+            .insertOnConflictUpdate(EmailRemoteActionEntry.fromJson(map));
+        break;
+      case 'synced_kv_entries':
+        final kv = SyncedKvEntry.fromJson(map);
+        await SyncedKvBridge.applyRemoteEntry(
+          db,
+          key: kv.id,
+          remoteValueJson: kv.valueJson,
+          remoteUpdatedAt: kv.updatedAt,
+          remoteDeletedAt: kv.deletedAt,
+          remoteRevision: kv.revision,
+        );
+        break;
     }
   }
 
@@ -510,6 +568,9 @@ mixin _SupabaseSyncLocalStore on _SupabaseSyncServiceBase {
           ],
         );
         break;
+      default:
+        await _upsertAdditionalSyncTable(table, map);
+        break;
     }
   }
 
@@ -674,6 +735,54 @@ mixin _SupabaseSyncLocalStore on _SupabaseSyncServiceBase {
         await db.customStatement('DELETE FROM ticuna_phrases WHERE id = ?', [
           id,
         ]);
+        break;
+      case 'app_languages':
+        await (db.update(db.appLanguages)..where((t) => t.id.equals(id))).write(
+          AppLanguagesCompanion(deletedAt: drift.Value(deletedAt)),
+        );
+        break;
+      case 'ticuna_tags':
+        await (db.update(db.ticunaTags)..where((t) => t.id.equals(id))).write(
+          TicunaTagsCompanion(deletedAt: drift.Value(deletedAt)),
+        );
+        break;
+      case 'student_manual_order':
+        await (db.update(
+          db.studentManualOrder,
+        )..where((t) => t.studyId.equals(id))).write(
+          StudentManualOrderCompanion(deletedAt: drift.Value(deletedAt)),
+        );
+        break;
+      case 'external_calendar_events':
+        await (db.update(
+          db.externalCalendarEvents,
+        )..where((t) => t.id.equals(id))).write(
+          ExternalCalendarEventsCompanion(deletedAt: drift.Value(deletedAt)),
+        );
+        break;
+      case 'calendar_event_links':
+        await (db.update(
+          db.calendarEventLinks,
+        )..where((t) => t.id.equals(id))).write(
+          CalendarEventLinksCompanion(deletedAt: drift.Value(deletedAt)),
+        );
+        break;
+      case 'email_remote_actions':
+        await (db.update(
+          db.emailRemoteActions,
+        )..where((t) => t.id.equals(id))).write(
+          EmailRemoteActionsCompanion(deletedAt: drift.Value(deletedAt)),
+        );
+        break;
+      case 'synced_kv_entries':
+        await SyncedKvBridge.applyRemoteEntry(
+          db,
+          key: id,
+          remoteValueJson: '',
+          remoteUpdatedAt: deletedAt,
+          remoteDeletedAt: deletedAt,
+          remoteRevision: 1,
+        );
         break;
     }
   }
@@ -859,6 +968,44 @@ mixin _SupabaseSyncLocalStore on _SupabaseSyncServiceBase {
           );
           return null;
         }
+      case 'app_languages':
+        final row = await (db.select(
+          db.appLanguages,
+        )..where((t) => t.id.equals(id))).getSingleOrNull();
+        return row?.toJson();
+      case 'ticuna_tags':
+        final row = await (db.select(
+          db.ticunaTags,
+        )..where((t) => t.id.equals(id))).getSingleOrNull();
+        return row?.toJson();
+      case 'student_manual_order':
+        final row = await (db.select(
+          db.studentManualOrder,
+        )..where((t) => t.studyId.equals(id))).getSingleOrNull();
+        if (row == null) return null;
+        final map = row.toJson();
+        map['id'] = row.studyId;
+        return map;
+      case 'external_calendar_events':
+        final row = await (db.select(
+          db.externalCalendarEvents,
+        )..where((t) => t.id.equals(id))).getSingleOrNull();
+        return row?.toJson();
+      case 'calendar_event_links':
+        final row = await (db.select(
+          db.calendarEventLinks,
+        )..where((t) => t.id.equals(id))).getSingleOrNull();
+        return row?.toJson();
+      case 'email_remote_actions':
+        final row = await (db.select(
+          db.emailRemoteActions,
+        )..where((t) => t.id.equals(id))).getSingleOrNull();
+        return row?.toJson();
+      case 'synced_kv_entries':
+        final row = await (db.select(
+          db.syncedKvEntries,
+        )..where((t) => t.id.equals(id))).getSingleOrNull();
+        return row?.toJson();
       default:
         return null;
     }

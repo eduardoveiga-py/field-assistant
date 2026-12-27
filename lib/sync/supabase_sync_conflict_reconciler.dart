@@ -54,9 +54,17 @@ mixin _SupabaseSyncConflictReconciler on _SupabaseSyncServiceBase {
         (groups[key] ??= []).add(op);
       }
       for (final operations in groups.values) {
+        // Mantém a proteção estrita de attempts != 0 para tabelas relacionais
+        // (ex.: people — ver safety_regression_test.dart), mas permite consolidar
+        // cadeias estritamente 'pending' de chaves singleton synced_kv_entries
+        // (ex.: finance_ledger_v1) para não travar a fila em dezenas de pendências.
+        final isSingletonKv =
+            operations.first.entityType == 'synced_kv_entries';
         if (operations.length < 2 ||
             operations.any(
-              (op) => op.status != 'pending' || op.attempts != 0,
+              (op) =>
+                  op.status != 'pending' ||
+                  (!isSingletonKv && op.attempts != 0),
             )) {
           continue;
         }

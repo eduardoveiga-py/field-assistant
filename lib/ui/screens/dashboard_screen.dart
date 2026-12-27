@@ -6,11 +6,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_theme.dart';
 import '../../core/date_utils.dart';
+import '../../appointments/ministry_schedule_policy.dart';
 import '../../database/app_database.dart';
 import '../../dashboard/counting_rules.dart';
 import '../../reports/report_export_service.dart';
 import '../providers.dart';
 import '../widgets/managed_text_controllers.dart';
+import '../widgets/searchable_select.dart';
 import '../widgets/adaptive_app_bar_title.dart';
 import 'person_detail_screen.dart';
 
@@ -108,7 +110,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: DropdownButtonFormField<String>(
+                          child: SearchableDropdownFormField<String>(
                             initialValue: selectedModality,
                             decoration: const InputDecoration(
                               labelText: 'Modalidade',
@@ -576,13 +578,18 @@ $header
             appointments: appointments,
           );
 
-          // Cálculos de Horas Programadas vs Efetivas
+          // Cálculos de Horas Programadas vs Efetivas (mesma fonte única de verdade da Agenda:
+          // exclui reuniões congregacionais, eventos oficiais, pessoais e sub-itens encaixados)
+          final scheduledSummary =
+              MinistrySchedulePolicy.summarizeScheduledHours(
+                appointments,
+                periodStart: _periodStart,
+                periodEnd: _periodEnd,
+              );
           final scheduledAppts = appointments
               .where(
                 (a) =>
-                    a.deletedAt == null &&
-                    a.status != 'cancelado' &&
-                    a.status != 'reagendado' &&
+                    MinistrySchedulePolicy.countsTowardScheduledHours(a) &&
                     a.startTime.isAfter(
                       _periodStart.subtract(const Duration(seconds: 1)),
                     ) &&
@@ -591,12 +598,7 @@ $header
                     ),
               )
               .toList();
-          final scheduledTotalMinutes = scheduledAppts.fold(0, (acc, a) {
-            final dur = a.durationMinutes > 0
-                ? a.durationMinutes
-                : a.endTime.difference(a.startTime).inMinutes;
-            return acc + (dur > 0 ? dur : 30);
-          });
+          final scheduledTotalMinutes = scheduledSummary.totalMinutes;
           final scheduledHours = scheduledTotalMinutes / 60.0;
           final actualHours = metrics.totalActivitySeconds / 3600.0;
 
@@ -1594,11 +1596,12 @@ $header
                         color: headingColor,
                       ),
                     ),
-                    DropdownButton<int>(
+                    SearchableDropdownButton<int>(
                       value: [15, 30, 50, 100].contains(_personalHourGoal)
                           ? _personalHourGoal
                           : 50,
                       underline: const SizedBox.shrink(),
+                      menuTitle: 'Meta Pessoal de Horas',
                       items: const [
                         DropdownMenuItem(
                           value: 15,

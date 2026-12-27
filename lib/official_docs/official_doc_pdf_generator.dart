@@ -36,6 +36,9 @@ class OfficialDocPdfGenerator {
     );
     final metaFonts = await OfficialDocFonts.loadPdfBundle(fonts.metaFontId);
     final bodyFonts = await OfficialDocFonts.loadPdfBundle(fonts.bodyFontId);
+    final notoFallback = await OfficialDocFonts.loadPdfBundle('noto_sans');
+    final latoFallback = await OfficialDocFonts.loadPdfBundle('lato');
+    final caladeaFallback = await OfficialDocFonts.loadPdfBundle('caladea');
     final defaultSigFonts = await OfficialDocFonts.loadPdfBundle(
       fonts.signatureFontId,
     );
@@ -74,6 +77,14 @@ class OfficialDocPdfGenerator {
         bold: bodyFonts.bold,
         italic: bodyFonts.italic,
         boldItalic: bodyFonts.boldItalic,
+        fontFallback: [
+          notoFallback.base,
+          notoFallback.bold,
+          latoFallback.base,
+          latoFallback.bold,
+          caladeaFallback.base,
+          caladeaFallback.bold,
+        ],
       ),
     );
 
@@ -169,15 +180,16 @@ class OfficialDocPdfGenerator {
   static pw.EdgeInsets _marginsForStyle(OfficialDocLayoutStyle style) {
     switch (style) {
       case OfficialDocLayoutStyle.editorialModern:
-        return const pw.EdgeInsets.fromLTRB(56, 40, 48, 36);
+        return const pw.EdgeInsets.fromLTRB(56, 40, 48, 48);
       case OfficialDocLayoutStyle.diplomaticGold:
+        return const pw.EdgeInsets.fromLTRB(52, 54, 52, 58);
       case OfficialDocLayoutStyle.stationeryWatermark:
-        return const pw.EdgeInsets.fromLTRB(52, 42, 52, 40);
+        return const pw.EdgeInsets.fromLTRB(52, 42, 52, 50);
       case OfficialDocLayoutStyle.original:
       case OfficialDocLayoutStyle.classicRefined:
       case OfficialDocLayoutStyle.executiveMinimal:
       case OfficialDocLayoutStyle.contemporaryPanel:
-        return const pw.EdgeInsets.fromLTRB(48, 38, 48, 34);
+        return const pw.EdgeInsets.fromLTRB(48, 38, 48, 46);
     }
   }
 
@@ -189,36 +201,39 @@ class OfficialDocPdfGenerator {
   ) {
     switch (style) {
       case OfficialDocLayoutStyle.original:
-        return pw.Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: pw.Container(height: 3.5, color: primaryColor),
+        return pw.FullPage(
+          ignoreMargins: true,
+          child: pw.Align(
+            alignment: pw.Alignment.topCenter,
+            child: pw.Container(height: 3.5, color: primaryColor),
+          ),
         );
       case OfficialDocLayoutStyle.classicRefined:
-        return pw.Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: pw.Row(
-            children: [
-              pw.Expanded(
-                flex: 7,
-                child: pw.Container(height: 9, color: primaryColor),
-              ),
-              pw.Expanded(
-                flex: 3,
-                child: pw.Container(height: 9, color: accentColor),
-              ),
-            ],
+        return pw.FullPage(
+          ignoreMargins: true,
+          child: pw.Align(
+            alignment: pw.Alignment.topCenter,
+            child: pw.Row(
+              children: [
+                pw.Expanded(
+                  flex: 7,
+                  child: pw.Container(height: 9, color: primaryColor),
+                ),
+                pw.Expanded(
+                  flex: 3,
+                  child: pw.Container(height: 9, color: accentColor),
+                ),
+              ],
+            ),
           ),
         );
       case OfficialDocLayoutStyle.editorialModern:
-        return pw.Positioned(
-          top: 0,
-          bottom: 0,
-          left: 0,
-          child: pw.Container(width: 8, color: primaryColor),
+        return pw.FullPage(
+          ignoreMargins: true,
+          child: pw.Align(
+            alignment: pw.Alignment.centerLeft,
+            child: pw.Container(width: 8, color: primaryColor),
+          ),
         );
       case OfficialDocLayoutStyle.stationeryWatermark:
         final mark = header?.topSubtitle.trim().isNotEmpty == true
@@ -241,19 +256,18 @@ class OfficialDocPdfGenerator {
           ),
         );
       case OfficialDocLayoutStyle.diplomaticGold:
-        final gold = PdfColor.fromInt(0xFFB45309);
-        return pw.Positioned.fill(
+        final gold = PdfColor.fromInt(0xFFB4832E);
+        final navy = PdfColor.fromInt(0xFF0F294A);
+        return pw.FullPage(
+          ignoreMargins: true,
           child: pw.Padding(
-            padding: const pw.EdgeInsets.all(22),
+            padding: const pw.EdgeInsets.all(18),
             child: pw.Column(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
                 pw.Column(
                   children: [
-                    pw.Container(
-                      height: 2.2,
-                      color: PdfColor.fromInt(0xFF0F172A),
-                    ),
+                    pw.Container(height: 2.2, color: navy),
                     pw.SizedBox(height: 2.2),
                     pw.Container(height: 0.8, color: gold),
                   ],
@@ -262,10 +276,7 @@ class OfficialDocPdfGenerator {
                   children: [
                     pw.Container(height: 0.8, color: gold),
                     pw.SizedBox(height: 2.2),
-                    pw.Container(
-                      height: 1.8,
-                      color: PdfColor.fromInt(0xFF0F172A),
-                    ),
+                    pw.Container(height: 1.8, color: navy),
                   ],
                 ),
               ],
@@ -278,6 +289,114 @@ class OfficialDocPdfGenerator {
     }
   }
 
+  static PdfColor _mixPdfColor(PdfColor a, PdfColor b, double t) {
+    return PdfColor(
+      a.red + (b.red - a.red) * t,
+      a.green + (b.green - a.green) * t,
+      a.blue + (b.blue - a.blue) * t,
+    );
+  }
+
+  static pw.Widget? _buildHeaderLogo(
+    OfficialHeaderProfile header,
+    PdfColor primaryColor,
+    PdfColor accentColor, {
+    double size = 34,
+  }) {
+    final b64 = header.logoPngBase64.trim();
+    if (b64.isNotEmpty) {
+      try {
+        final bytes = base64Decode(b64);
+        if (bytes.isNotEmpty) {
+          return pw.Container(
+            width: size,
+            height: size,
+            alignment: pw.Alignment.center,
+            child: pw.Image(pw.MemoryImage(bytes), fit: pw.BoxFit.contain),
+          );
+        }
+      } catch (_) {}
+    }
+    final exId = header.logoExampleId.trim();
+    if (exId == 'emblema_circular') {
+      return pw.CustomPaint(
+        size: PdfPoint(size, size),
+        painter: (PdfGraphics g, PdfPoint s) {
+          final cx = s.x / 2;
+          final cy = s.y / 2;
+          final r = (s.x < s.y ? s.x : s.y) / 2;
+          g
+            ..setFillColor(primaryColor)
+            ..drawEllipse(cx, cy, r * 0.94, r * 0.94)
+            ..fillPath()
+            ..setStrokeColor(accentColor)
+            ..setLineWidth(r * 0.08)
+            ..drawEllipse(cx, cy, r * 0.80, r * 0.80)
+            ..strokePath()
+            ..setStrokeColor(PdfColors.white)
+            ..setLineWidth(r * 0.05)
+            ..drawEllipse(cx, cy, r * 0.68, r * 0.68)
+            ..strokePath()
+            ..setFillColor(PdfColors.white)
+            ..moveTo(cx, cy - r * 0.28)
+            ..lineTo(cx - r * 0.40, cy - r * 0.16)
+            ..lineTo(cx - r * 0.40, cy + r * 0.16)
+            ..lineTo(cx, cy + r * 0.04)
+            ..lineTo(cx + r * 0.40, cy + r * 0.16)
+            ..lineTo(cx + r * 0.40, cy - r * 0.16)
+            ..closePath()
+            ..fillPath()
+            ..setStrokeColor(primaryColor)
+            ..setLineWidth(r * 0.05)
+            ..drawLine(cx, cy - r * 0.28, cx, cy + r * 0.04)
+            ..strokePath()
+            ..setFillColor(accentColor)
+            ..drawEllipse(cx, cy + r * 0.32, r * 0.11, r * 0.11)
+            ..fillPath();
+        },
+      );
+    }
+    if (exId == 'monograma_moderno') {
+      return pw.CustomPaint(
+        size: PdfPoint(size, size),
+        painter: (PdfGraphics g, PdfPoint s) {
+          final w = s.x;
+          final h = s.y;
+          g
+            ..setFillColor(primaryColor)
+            ..drawRRect(
+              w * 0.04,
+              h * 0.04,
+              w * 0.92,
+              h * 0.92,
+              w * 0.14,
+              h * 0.14,
+            )
+            ..fillPath()
+            ..setFillColor(accentColor)
+            ..drawRect(w * 0.14, h * 0.14, w * 0.12, h * 0.72)
+            ..fillPath()
+            ..setFillColor(PdfColors.white)
+            ..moveTo(w * 0.36, h * 0.58)
+            ..lineTo(w * 0.62, h * 0.80)
+            ..lineTo(w * 0.88, h * 0.58)
+            ..closePath()
+            ..fillPath()
+            ..drawRect(w * 0.41, h * 0.24, w * 0.09, h * 0.28)
+            ..fillPath()
+            ..drawRect(w * 0.57, h * 0.24, w * 0.09, h * 0.28)
+            ..fillPath()
+            ..drawRect(w * 0.73, h * 0.24, w * 0.09, h * 0.28)
+            ..fillPath()
+            ..setFillColor(accentColor)
+            ..drawRect(w * 0.36, h * 0.14, w * 0.52, h * 0.07)
+            ..fillPath();
+        },
+      );
+    }
+    return null;
+  }
+
   static pw.Widget _buildHeader({
     required OfficialDocLayoutStyle style,
     required OfficialHeaderProfile header,
@@ -287,28 +406,39 @@ class OfficialDocPdfGenerator {
   }) {
     final textDark = PdfColor.fromInt(0xFF0F172A);
     final textMuted = PdfColor.fromInt(0xFF475569);
+    final logoWidget = _buildHeaderLogo(
+      header,
+      primaryColor,
+      accentColor,
+      size: 36,
+    );
 
     if (style == OfficialDocLayoutStyle.diplomaticGold) {
-      final gold = PdfColor.fromInt(0xFFB45309);
+      final gold = PdfColor.fromInt(0xFFB4832E);
+      final navy = PdfColor.fromInt(0xFF0F294A);
+      final phoneFormatted = OfficialHeaderProfile.formatBrPhone(
+        header.contactPhone,
+      );
+      final emailFormatted = header.legacyContactIsPhone
+          ? OfficialHeaderProfile.formatBrPhone(header.contactEmail)
+          : header.contactEmail.trim();
       final contactParts = [
         if (header.addressLine1.trim().isNotEmpty) header.addressLine1.trim(),
-        if (header.contactEmail.trim().isNotEmpty) header.contactEmail.trim(),
+        if (phoneFormatted.isNotEmpty) phoneFormatted,
+        if (emailFormatted.isNotEmpty) emailFormatted,
       ].join('  •  ');
       return pw.Container(
         padding: const pw.EdgeInsets.only(bottom: 10),
-        decoration: const pw.BoxDecoration(
-          border: pw.Border(
-            bottom: pw.BorderSide(
-              color: PdfColor.fromInt(0xFFCBD5E1),
-              width: 0.8,
-            ),
-          ),
+        decoration: pw.BoxDecoration(
+          border: pw.Border(bottom: pw.BorderSide(color: gold, width: 1.0)),
         ),
         child: pw.Column(
           children: [
+            if (logoWidget != null) ...[logoWidget, pw.SizedBox(height: 5)],
             if (header.topSubtitle.trim().isNotEmpty)
               pw.Text(
                 header.topSubtitle.toUpperCase(),
+                textAlign: pw.TextAlign.center,
                 style: pw.TextStyle(
                   font: headerFonts.bold,
                   fontSize: 8.8,
@@ -320,10 +450,11 @@ class OfficialDocPdfGenerator {
               pw.SizedBox(height: 3),
               pw.Text(
                 header.mainTitle,
+                textAlign: pw.TextAlign.center,
                 style: pw.TextStyle(
                   font: headerFonts.bold,
                   fontSize: 16,
-                  color: PdfColor.fromInt(0xFF0F172A),
+                  color: navy,
                 ),
               ),
             ],
@@ -331,6 +462,7 @@ class OfficialDocPdfGenerator {
               pw.SizedBox(height: 3),
               pw.Text(
                 contactParts,
+                textAlign: pw.TextAlign.center,
                 style: pw.TextStyle(
                   font: headerFonts.base,
                   fontSize: 8.2,
@@ -344,10 +476,16 @@ class OfficialDocPdfGenerator {
     }
 
     if (style == OfficialDocLayoutStyle.contemporaryPanel) {
+      final panelBg = _mixPdfColor(
+        primaryColor,
+        PdfColor.fromInt(0xFF0B192C),
+        0.58,
+      );
+      final panelAccent = _mixPdfColor(accentColor, PdfColors.white, 0.58);
       return pw.Container(
         padding: const pw.EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: pw.BoxDecoration(
-          color: PdfColor.fromInt(0xFF0F294A),
+          color: panelBg,
           borderRadius: const pw.BorderRadius.all(pw.Radius.circular(5)),
         ),
         child: pw.Row(
@@ -355,64 +493,97 @@ class OfficialDocPdfGenerator {
           crossAxisAlignment: pw.CrossAxisAlignment.center,
           children: [
             pw.Expanded(
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
+              flex: 3,
+              child: pw.Row(
                 children: [
-                  if (header.topSubtitle.trim().isNotEmpty)
-                    pw.Text(
-                      header.topSubtitle.toUpperCase(),
-                      style: pw.TextStyle(
-                        font: headerFonts.bold,
-                        fontSize: 8.3,
-                        letterSpacing: 1.1,
-                        color: PdfColor.fromInt(0xFF5EEAD4),
-                      ),
+                  if (logoWidget != null) ...[
+                    logoWidget,
+                    pw.SizedBox(width: 10),
+                  ] else
+                    ...[],
+                  pw.Expanded(
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        if (header.topSubtitle.trim().isNotEmpty)
+                          pw.Text(
+                            header.topSubtitle.toUpperCase(),
+                            style: pw.TextStyle(
+                              font: headerFonts.bold,
+                              fontSize: 8.3,
+                              letterSpacing: 1.0,
+                              color: panelAccent,
+                            ),
+                          ),
+                        if (header.mainTitle.trim().isNotEmpty) ...[
+                          pw.SizedBox(height: 3),
+                          pw.Text(
+                            header.mainTitle,
+                            style: pw.TextStyle(
+                              font: headerFonts.bold,
+                              fontSize: 15.5,
+                              color: PdfColors.white,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                  if (header.mainTitle.trim().isNotEmpty) ...[
-                    pw.SizedBox(height: 3),
-                    pw.Text(
-                      header.mainTitle,
-                      style: pw.TextStyle(
-                        font: headerFonts.bold,
-                        fontSize: 15.5,
-                        color: PdfColors.white,
-                      ),
-                    ),
-                  ],
+                  ),
                 ],
               ),
             ),
-            pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.end,
-              children: [
-                if (header.addressLine1.trim().isNotEmpty)
-                  pw.Text(
-                    header.addressLine1,
-                    style: pw.TextStyle(
-                      font: headerFonts.base,
-                      fontSize: 8,
-                      color: PdfColor.fromInt(0xFFE2E8F0),
+            pw.SizedBox(width: 12),
+            pw.Flexible(
+              flex: 2,
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.end,
+                children: [
+                  if (header.addressLine1.trim().isNotEmpty)
+                    pw.Text(
+                      header.addressLine1,
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(
+                        font: headerFonts.base,
+                        fontSize: 8,
+                        color: PdfColor.fromInt(0xFFE2E8F0),
+                      ),
                     ),
-                  ),
-                if (header.addressLine2.trim().isNotEmpty)
-                  pw.Text(
-                    header.addressLine2,
-                    style: pw.TextStyle(
-                      font: headerFonts.base,
-                      fontSize: 8,
-                      color: PdfColor.fromInt(0xFFE2E8F0),
+                  if (header.addressLine2.trim().isNotEmpty)
+                    pw.Text(
+                      header.addressLine2,
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(
+                        font: headerFonts.base,
+                        fontSize: 8,
+                        color: PdfColor.fromInt(0xFFE2E8F0),
+                      ),
                     ),
-                  ),
-                if (header.contactEmail.trim().isNotEmpty)
-                  pw.Text(
-                    header.contactEmail,
-                    style: pw.TextStyle(
-                      font: headerFonts.bold,
-                      fontSize: 8,
-                      color: PdfColor.fromInt(0xFF99F6E4),
+                  if (header.contactPhone.trim().isNotEmpty)
+                    pw.Text(
+                      OfficialHeaderProfile.formatBrPhone(header.contactPhone),
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(
+                        font: headerFonts.bold,
+                        fontSize: 8,
+                        color: panelAccent,
+                      ),
                     ),
-                  ),
-              ],
+                  if (header.contactEmail.trim().isNotEmpty)
+                    pw.Text(
+                      header.legacyContactIsPhone
+                          ? OfficialHeaderProfile.formatBrPhone(
+                              header.contactEmail,
+                            )
+                          : header.contactEmail.trim(),
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(
+                        font: headerFonts.bold,
+                        fontSize: 8,
+                        color: panelAccent,
+                      ),
+                    ),
+                ],
+              ),
             ),
           ],
         ),
@@ -450,7 +621,7 @@ class OfficialDocPdfGenerator {
           border: pw.Border(
             bottom: pw.BorderSide(
               color: PdfColor.fromInt(0xFF1E293B),
-              width: 1.5,
+              width: 1.2,
             ),
           ),
         ),
@@ -458,72 +629,95 @@ class OfficialDocPdfGenerator {
           mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
           crossAxisAlignment: pw.CrossAxisAlignment.center,
           children: [
-            pw.Row(
-              children: [
-                pw.Container(
-                  width: 34,
-                  height: 34,
-                  decoration: pw.BoxDecoration(
-                    color: PdfColor.fromInt(0xFF1E3A5F),
-                    borderRadius: const pw.BorderRadius.all(
-                      pw.Radius.circular(2),
+            pw.Expanded(
+              flex: 3,
+              child: pw.Row(
+                children: [
+                  if (logoWidget != null) ...[
+                    logoWidget,
+                    pw.SizedBox(width: 8),
+                  ],
+                  pw.ConstrainedBox(
+                    constraints: const pw.BoxConstraints(
+                      minWidth: 38,
+                      minHeight: 34,
+                    ),
+                    child: pw.Container(
+                      padding: const pw.EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      decoration: pw.BoxDecoration(
+                        color: primaryColor,
+                        borderRadius: const pw.BorderRadius.all(
+                          pw.Radius.circular(3),
+                        ),
+                      ),
+                      alignment: pw.Alignment.center,
+                      child: pw.Column(
+                        mainAxisAlignment: pw.MainAxisAlignment.center,
+                        children: [
+                          if (header.badgeTitle.trim().isNotEmpty)
+                            pw.Text(
+                              header.badgeTitle.trim(),
+                              style: pw.TextStyle(
+                                font: headerFonts.base,
+                                fontSize: 6.0,
+                                color: PdfColor.fromInt(0xFFE2E8F0),
+                              ),
+                            ),
+                          if (header.extractedCode.isNotEmpty)
+                            pw.Text(
+                              header.extractedCode,
+                              style: pw.TextStyle(
+                                font: headerFonts.bold,
+                                fontSize: 7.8,
+                                color: PdfColors.white,
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
-                  alignment: pw.Alignment.center,
-                  child: pw.Column(
-                    mainAxisAlignment: pw.MainAxisAlignment.center,
-                    children: [
-                      pw.Text(
-                        'CONG.',
-                        style: pw.TextStyle(
-                          font: headerFonts.base,
-                          fontSize: 6.2,
-                          color: PdfColor.fromInt(0xFFE2E8F0),
-                        ),
-                      ),
-                      pw.Text(
-                        header.extractedCode,
-                        style: pw.TextStyle(
-                          font: headerFonts.bold,
-                          fontSize: 8.2,
-                          color: PdfColors.white,
-                        ),
-                      ),
-                    ],
+                  pw.SizedBox(width: 10),
+                  pw.Expanded(
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        if (header.topSubtitle.trim().isNotEmpty)
+                          pw.Text(
+                            header.topSubtitle.toUpperCase(),
+                            style: pw.TextStyle(
+                              font: headerFonts.bold,
+                              fontSize: 8.2,
+                              letterSpacing: 0.7,
+                              color: primaryColor,
+                            ),
+                          ),
+                        if (header.mainTitle.trim().isNotEmpty)
+                          pw.Text(
+                            header.mainTitle,
+                            style: pw.TextStyle(
+                              font: headerFonts.bold,
+                              fontSize: 14.5,
+                              color: textDark,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                pw.SizedBox(width: 10),
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    if (header.topSubtitle.trim().isNotEmpty)
-                      pw.Text(
-                        header.topSubtitle.toUpperCase(),
-                        style: pw.TextStyle(
-                          font: headerFonts.bold,
-                          fontSize: 8.5,
-                          letterSpacing: 0.9,
-                          color: textMuted,
-                        ),
-                      ),
-                    if (header.mainTitle.trim().isNotEmpty)
-                      pw.Text(
-                        header.mainTitle,
-                        style: pw.TextStyle(
-                          font: headerFonts.bold,
-                          fontSize: 15,
-                          color: textDark,
-                        ),
-                      ),
-                  ],
-                ),
-              ],
+                ],
+              ),
             ),
-            _headerRightAddress(
-              header: header,
-              headerFonts: headerFonts,
-              rightColor: textMuted,
-              emailColor: primaryColor,
+            pw.SizedBox(width: 10),
+            pw.Flexible(
+              flex: 2,
+              child: _headerRightAddress(
+                header: header,
+                headerFonts: headerFonts,
+                rightColor: textMuted,
+                emailColor: primaryColor,
+              ),
             ),
           ],
         ),
@@ -545,43 +739,60 @@ class OfficialDocPdfGenerator {
           mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
           crossAxisAlignment: pw.CrossAxisAlignment.center,
           children: [
-            pw.Container(
-              padding: const pw.EdgeInsets.only(left: 9),
-              decoration: pw.BoxDecoration(
-                border: pw.Border(
-                  left: pw.BorderSide(color: accentColor, width: 3),
-                ),
-              ),
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
+            pw.Expanded(
+              flex: 3,
+              child: pw.Row(
                 children: [
-                  if (header.topSubtitle.trim().isNotEmpty)
-                    pw.Text(
-                      header.topSubtitle.toUpperCase(),
-                      style: pw.TextStyle(
-                        font: headerFonts.bold,
-                        fontSize: 8.5,
-                        letterSpacing: 0.9,
-                        color: accentColor,
+                  if (logoWidget != null) ...[
+                    logoWidget,
+                    pw.SizedBox(width: 8),
+                  ],
+                  pw.Expanded(
+                    child: pw.Container(
+                      padding: const pw.EdgeInsets.only(left: 9),
+                      decoration: pw.BoxDecoration(
+                        border: pw.Border(
+                          left: pw.BorderSide(color: accentColor, width: 3),
+                        ),
+                      ),
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          if (header.topSubtitle.trim().isNotEmpty)
+                            pw.Text(
+                              header.topSubtitle.toUpperCase(),
+                              style: pw.TextStyle(
+                                font: headerFonts.bold,
+                                fontSize: 8.3,
+                                letterSpacing: 0.8,
+                                color: accentColor,
+                              ),
+                            ),
+                          if (header.mainTitle.trim().isNotEmpty)
+                            pw.Text(
+                              header.mainTitle,
+                              style: pw.TextStyle(
+                                font: headerFonts.bold,
+                                fontSize: 15.5,
+                                color: textDark,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                  if (header.mainTitle.trim().isNotEmpty)
-                    pw.Text(
-                      header.mainTitle,
-                      style: pw.TextStyle(
-                        font: headerFonts.bold,
-                        fontSize: 16,
-                        color: textDark,
-                      ),
-                    ),
+                  ),
                 ],
               ),
             ),
-            _headerRightAddress(
-              header: header,
-              headerFonts: headerFonts,
-              rightColor: textMuted,
-              emailColor: primaryColor,
+            pw.SizedBox(width: 10),
+            pw.Flexible(
+              flex: 2,
+              child: _headerRightAddress(
+                header: header,
+                headerFonts: headerFonts,
+                rightColor: textMuted,
+                emailColor: primaryColor,
+              ),
             ),
           ],
         ),
@@ -595,11 +806,11 @@ class OfficialDocPdfGenerator {
           header: header,
           headerFonts: headerFonts,
           titleColor: textDark,
-          subColor: accentColor,
+          subColor: style == OfficialDocLayoutStyle.original
+              ? primaryColor
+              : accentColor,
           rightColor: textMuted,
-          emailColor: style == OfficialDocLayoutStyle.original
-              ? textMuted
-              : primaryColor,
+          emailColor: primaryColor,
         ),
         pw.SizedBox(height: 8),
         pw.Container(height: 1.6, color: primaryColor),
@@ -617,43 +828,57 @@ class OfficialDocPdfGenerator {
     required PdfColor rightColor,
     required PdfColor emailColor,
   }) {
+    final logoWidget = _buildHeaderLogo(header, emailColor, subColor, size: 36);
     return pw.Row(
       mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
       crossAxisAlignment: pw.CrossAxisAlignment.end,
       children: [
         pw.Expanded(
-          child: pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
+          flex: 3,
+          child: pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              if (header.topSubtitle.trim().isNotEmpty)
-                pw.Text(
-                  header.topSubtitle.toUpperCase(),
-                  style: pw.TextStyle(
-                    font: headerFonts.bold,
-                    fontSize: 9,
-                    letterSpacing: 0.4,
-                    color: subColor,
-                  ),
+              if (logoWidget != null) ...[logoWidget, pw.SizedBox(width: 10)],
+              pw.Expanded(
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    if (header.topSubtitle.trim().isNotEmpty)
+                      pw.Text(
+                        header.topSubtitle.toUpperCase(),
+                        style: pw.TextStyle(
+                          font: headerFonts.bold,
+                          fontSize: 9,
+                          letterSpacing: 0.4,
+                          color: subColor,
+                        ),
+                      ),
+                    if (header.mainTitle.trim().isNotEmpty) ...[
+                      pw.SizedBox(height: 2),
+                      pw.Text(
+                        header.mainTitle,
+                        style: pw.TextStyle(
+                          font: headerFonts.bold,
+                          fontSize: 15.5,
+                          color: titleColor,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              if (header.mainTitle.trim().isNotEmpty) ...[
-                pw.SizedBox(height: 2),
-                pw.Text(
-                  header.mainTitle,
-                  style: pw.TextStyle(
-                    font: headerFonts.bold,
-                    fontSize: 16,
-                    color: titleColor,
-                  ),
-                ),
-              ],
+              ),
             ],
           ),
         ),
-        _headerRightAddress(
-          header: header,
-          headerFonts: headerFonts,
-          rightColor: rightColor,
-          emailColor: emailColor,
+        pw.SizedBox(width: 10),
+        pw.Flexible(
+          flex: 2,
+          child: _headerRightAddress(
+            header: header,
+            headerFonts: headerFonts,
+            rightColor: rightColor,
+            emailColor: emailColor,
+          ),
         ),
       ],
     );
@@ -665,12 +890,20 @@ class OfficialDocPdfGenerator {
     required PdfColor rightColor,
     required PdfColor emailColor,
   }) {
+    final phoneFormatted = OfficialHeaderProfile.formatBrPhone(
+      header.contactPhone,
+    );
+    final rawEmail = header.contactEmail.trim();
+    final emailFormatted = header.legacyContactIsPhone
+        ? OfficialHeaderProfile.formatBrPhone(rawEmail)
+        : rawEmail;
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.end,
       children: [
         if (header.addressLine1.trim().isNotEmpty)
           pw.Text(
             header.addressLine1,
+            textAlign: pw.TextAlign.right,
             style: pw.TextStyle(
               font: headerFonts.base,
               fontSize: 8.5,
@@ -680,15 +913,27 @@ class OfficialDocPdfGenerator {
         if (header.addressLine2.trim().isNotEmpty)
           pw.Text(
             header.addressLine2,
+            textAlign: pw.TextAlign.right,
             style: pw.TextStyle(
               font: headerFonts.base,
               fontSize: 8.5,
               color: rightColor,
             ),
           ),
-        if (header.contactEmail.trim().isNotEmpty)
+        if (phoneFormatted.isNotEmpty)
           pw.Text(
-            header.contactEmail,
+            phoneFormatted,
+            textAlign: pw.TextAlign.right,
+            style: pw.TextStyle(
+              font: headerFonts.bold,
+              fontSize: 8.5,
+              color: emailColor,
+            ),
+          ),
+        if (emailFormatted.isNotEmpty)
+          pw.Text(
+            emailFormatted,
+            textAlign: pw.TextAlign.right,
             style: pw.TextStyle(
               font: headerFonts.bold,
               fontSize: 8.5,
@@ -822,23 +1067,32 @@ class OfficialDocPdfGenerator {
           children: [
             pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
-                pw.Text(
-                  'Ref: ${doc.referenceSubject}',
-                  style: pw.TextStyle(
-                    font: metaFonts.bold,
-                    fontSize: 10,
-                    color: primaryColor,
+                pw.Expanded(
+                  child: pw.Text(
+                    'Ref: ${doc.referenceSubject}',
+                    style: pw.TextStyle(
+                      font: metaFonts.bold,
+                      fontSize: 10,
+                      color: primaryColor,
+                    ),
                   ),
                 ),
-                pw.Text(
-                  doc.locationDate,
-                  style: pw.TextStyle(
-                    font: metaFonts.base,
-                    fontSize: 8.8,
-                    color: textMuted,
+                if (doc.locationDate.trim().isNotEmpty) ...[
+                  pw.SizedBox(width: 12),
+                  pw.Flexible(
+                    child: pw.Text(
+                      doc.locationDate,
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(
+                        font: metaFonts.base,
+                        fontSize: 8.8,
+                        color: textMuted,
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
             if (doc.recipientLine.trim().isNotEmpty) ...[
@@ -1013,26 +1267,37 @@ class OfficialDocPdfGenerator {
             ),
             if (doc.referenceSubject.trim().isNotEmpty) ...[
               pw.SizedBox(width: 12),
-              pw.Container(
-                padding: style == OfficialDocLayoutStyle.classicRefined
-                    ? const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 3)
-                    : pw.EdgeInsets.zero,
-                decoration: style == OfficialDocLayoutStyle.classicRefined
-                    ? pw.BoxDecoration(
-                        color: PdfColor.fromInt(0xFFF1F5F9),
-                        border: pw.Border(
-                          right: pw.BorderSide(color: accentColor, width: 2.2),
-                        ),
-                      )
-                    : null,
-                child: pw.Text(
-                  'Ref: ${doc.referenceSubject}',
-                  style: pw.TextStyle(
-                    font: metaFonts.bold,
-                    fontSize: 9.8,
-                    color: style == OfficialDocLayoutStyle.diplomaticGold
-                        ? PdfColor.fromInt(0xFF92400E)
-                        : textDark,
+              pw.Flexible(
+                child: pw.Container(
+                  padding: style == OfficialDocLayoutStyle.classicRefined
+                      ? const pw.EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        )
+                      : pw.EdgeInsets.zero,
+                  decoration: style == OfficialDocLayoutStyle.classicRefined
+                      ? pw.BoxDecoration(
+                          color: PdfColor.fromInt(0xFFF1F5F9),
+                          border: pw.Border(
+                            right: pw.BorderSide(
+                              color: accentColor,
+                              width: 2.2,
+                            ),
+                          ),
+                        )
+                      : null,
+                  child: pw.Text(
+                    'Ref: ${doc.referenceSubject}',
+                    textAlign: pw.TextAlign.right,
+                    style: pw.TextStyle(
+                      font: metaFonts.bold,
+                      fontSize: 9.8,
+                      color: style == OfficialDocLayoutStyle.diplomaticGold
+                          ? PdfColor.fromInt(0xFFB4832E)
+                          : (style == OfficialDocLayoutStyle.original
+                                ? primaryColor
+                                : textDark),
+                    ),
                   ),
                 ),
               ),
@@ -1181,6 +1446,16 @@ class OfficialDocPdfGenerator {
               ),
             ),
           );
+        case OfficialBlockKind.divider:
+          out.add(
+            pw.Padding(
+              padding: const pw.EdgeInsets.symmetric(vertical: 6),
+              child: pw.Divider(
+                thickness: 0.6,
+                color: PdfColor.fromInt(0xFFCBD5E1),
+              ),
+            ),
+          );
         case OfficialBlockKind.paragraph:
           out.add(
             pw.Padding(
@@ -1300,9 +1575,9 @@ class OfficialDocPdfGenerator {
                     textDark: textDark,
                     textMuted: textMuted,
                     lineColor: style == OfficialDocLayoutStyle.diplomaticGold
-                        ? PdfColor.fromInt(0xFFB45309)
+                        ? PdfColor.fromInt(0xFFB4832E)
                         : PdfColor.fromInt(0xFF94A3B8),
-                    sigColor: PdfColor.fromInt(0xFF1E3A5F),
+                    sigColor: PdfColor.fromInt(0xFF0F294A),
                     roleColor: boxed ? accentColor : textMuted,
                     boxed: boxed,
                   ),
@@ -1327,13 +1602,18 @@ class OfficialDocPdfGenerator {
     required PdfColor roleColor,
     required bool boxed,
   }) {
+    final scale = slot.signatureScale.clamp(0.4, 3.5).toDouble();
+    final offsetY = slot.signatureOffsetY.clamp(-24.0, 24.0).toDouble();
     pw.Widget signatureVisual;
     final b64 = slot.signaturePngBase64Override;
-    if (b64 != null && b64.trim().isNotEmpty) {
+    if (b64 == 'BLANK') {
+      // Linha em branco limpa para assinatura manual/arrastável no editor PDF.
+      signatureVisual = pw.SizedBox(height: 32 * scale);
+    } else if (b64 != null && b64.trim().isNotEmpty) {
       try {
         final imgBytes = base64Decode(b64.trim());
         signatureVisual = pw.SizedBox(
-          height: 30,
+          height: 32 * scale,
           child: pw.Image(pw.MemoryImage(imgBytes), fit: pw.BoxFit.contain),
         );
       } catch (_) {
@@ -1341,7 +1621,7 @@ class OfficialDocPdfGenerator {
           slot.name,
           style: pw.TextStyle(
             font: sigFonts.base,
-            fontSize: 20,
+            fontSize: 20 * scale,
             color: sigColor,
           ),
         );
@@ -1350,17 +1630,28 @@ class OfficialDocPdfGenerator {
       signatureVisual = pw.Text(
         slot.name,
         textAlign: pw.TextAlign.center,
-        style: pw.TextStyle(font: sigFonts.base, fontSize: 20, color: sigColor),
+        style: pw.TextStyle(
+          font: sigFonts.base,
+          fontSize: 20 * scale,
+          color: sigColor,
+        ),
       );
     }
 
+    final slotBoxHeight = (42.0 * (scale > 1.0 ? scale : 1.0))
+        .clamp(40.0, 88.0)
+        .toDouble();
     final inner = pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.center,
       children: [
         pw.Container(
-          height: 32,
+          height: slotBoxHeight,
           alignment: pw.Alignment.bottomCenter,
-          child: signatureVisual,
+          padding: pw.EdgeInsets.only(
+            bottom: (offsetY < 0 ? 0.0 : offsetY),
+            top: (offsetY > 0 ? 0.0 : -offsetY),
+          ),
+          child: pw.FittedBox(fit: pw.BoxFit.scaleDown, child: signatureVisual),
         ),
         pw.SizedBox(height: 2),
         pw.Container(height: 0.75, color: lineColor),
@@ -1412,33 +1703,40 @@ class OfficialDocPdfGenerator {
     if (!showPages && note.isEmpty) return pw.SizedBox();
 
     return pw.Container(
-      margin: const pw.EdgeInsets.only(top: 6),
-      padding: const pw.EdgeInsets.only(top: 5),
+      margin: const pw.EdgeInsets.only(top: 10),
+      padding: const pw.EdgeInsets.only(top: 6),
       decoration: const pw.BoxDecoration(
         border: pw.Border(
           top: pw.BorderSide(color: PdfColor.fromInt(0xFFE2E8F0), width: 0.5),
         ),
       ),
       child: pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
-          pw.Text(
-            note.isNotEmpty ? note : (header?.topSubtitle ?? ''),
-            style: pw.TextStyle(
-              font: metaFonts.base,
-              fontSize: 7.2,
-              color: PdfColor.fromInt(0xFF94A3B8),
+          pw.Expanded(
+            child: pw.Text(
+              note.isNotEmpty ? note : (header?.topSubtitle ?? ''),
+              softWrap: true,
+              textAlign: pw.TextAlign.left,
+              style: pw.TextStyle(
+                font: metaFonts.base,
+                fontSize: 7.4,
+                lineSpacing: 1.5,
+                color: PdfColor.fromInt(0xFF64748B),
+              ),
             ),
           ),
-          if (showPages)
+          if (showPages) ...[
+            pw.SizedBox(width: 14),
             pw.Text(
               'Página ${context.pageNumber} de ${context.pagesCount}',
               style: pw.TextStyle(
                 font: metaFonts.base,
-                fontSize: 7.2,
-                color: PdfColor.fromInt(0xFF94A3B8),
+                fontSize: 7.4,
+                color: PdfColor.fromInt(0xFF64748B),
               ),
             ),
+          ],
         ],
       ),
     );

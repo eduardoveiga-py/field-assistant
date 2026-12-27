@@ -29,6 +29,16 @@ class KnowledgeSearchResult {
 class KnowledgeSearchCommon {
   static final RegExp _combiningMarks = RegExp(r'[\u0300-\u036f]');
 
+  /// Categorias internas de armazenamento JSON estruturado (perfis, templates,
+  /// programações de campo e slices Hourglass) que nunca devem vazar na pesquisa/revisão
+  /// de notas pessoais do usuário.
+  static bool isInternalSystemCategory(String category) {
+    return category == 'official_profile_bundle' ||
+        category == 'official_template' ||
+        category.startsWith('official_field_') ||
+        category.startsWith('hourglass_');
+  }
+
   static const Map<String, String> _foldMap = {
     'á': 'a',
     'à': 'a',
@@ -214,8 +224,7 @@ class KnowledgeSearchCommon {
     }
     final notes = await notesQuery.get();
     for (final n in notes) {
-      if (n.category == 'official_profile_bundle' ||
-          n.category == 'official_template') {
+      if (KnowledgeSearchCommon.isInternalSystemCategory(n.category)) {
         continue;
       }
       final body = extractNoteBody(n);
