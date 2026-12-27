@@ -33,6 +33,9 @@ Estas regras são de cumprimento obrigatório para o assistente em **toda e qual
 
 7. **Validação Pré-Push / Pré-PR:**
    - Nunca fazer `git push` nem abrir PR sem antes executar `.\tool\pre_push.ps1` e `flutter test` do módulo alterado com exit code 0.
+   - **Testes de regressão cruzada (UI compartilhada):** Sempre que alterar uma tela existente com abas, menus ou `SegmentedButton` (ex.: `HourglassTerritoriesTab`, `InboxScreen`, `CongregationAccountsTab`), procurar todos os testes em `test/` que citam a tela ou rótulo alterado (`Select-String -Path "test\**\*.dart" -Pattern "<ClasseOuRótulo>"`) e executá-los localmente antes do push.
+   - **Prevenção de corte horizontal em `800×600`:** Ao adicionar segmentos a um `SegmentedButton` ou `TabBar` dentro de `SingleChildScrollView`, manter layout compacto (`showSelectedIcon: false`, `VisualDensity.compact`) para evitar empurrar abas vizinhas para fora da área clicável.
+   - Em widget tests que tocam abas/botões dentro de barra rolável, sempre chamar `await tester.ensureVisible(finder)` antes de `tester.tap(finder)` e **nunca** ignorar avisos de `warnIfMissed`.
 
 8. **Governança de Branches, PRs e `.github/**` (`github-pr-guardian`):**
    - Consultar a skill `github-pr-guardian` antes de criar qualquer branch, alterar `.github/**` ou abrir PR.

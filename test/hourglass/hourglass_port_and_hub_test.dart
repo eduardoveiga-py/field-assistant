@@ -448,15 +448,24 @@ void main() {
         await tester.tap(find.text('Todas Regiões (2)'));
         await tester.pumpAndSettle();
 
-        // Alterna para Folha S-13 & Fechamento e Mapa Geral sem overflows
-        await tester.tap(find.text('Folha S-13 & Fechamento'));
+        // Alterna para Endereços, Folha S-13 & Fechamento e Mapa Geral sem overflows
+        final addressesSeg = find.text('Endereços');
+        await tester.ensureVisible(addressesSeg);
+        await tester.tap(addressesSeg);
+        await tester.pumpAndSettle();
+
+        final s13Seg = find.text('Folha S-13 & Fechamento');
+        await tester.ensureVisible(s13Seg);
+        await tester.tap(s13Seg);
         await tester.pumpAndSettle();
         expect(
           find.text('Fechamento de Territórios por Região'),
           findsOneWidget,
         );
 
-        await tester.tap(find.text('Mapa Geral'));
+        final mapSeg = find.text('Mapa Geral');
+        await tester.ensureVisible(mapSeg);
+        await tester.tap(mapSeg);
         await tester.pumpAndSettle();
         expect(find.byType(HourglassSlippyMapWidget), findsOneWidget);
 

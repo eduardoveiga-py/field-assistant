@@ -2553,6 +2553,11 @@ class _HourglassTerritoriesTabState
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
                     segments: const [
                       ButtonSegment(value: 'cards', label: Text('Cartões')),
                       ButtonSegment(
