@@ -48,6 +48,39 @@ class HourglassMapPdfService {
     };
   }
 
+  /// Calcula o zoom contínuo ideal para o PDF do cartão de território:
+  /// - Respeita `targetDistanceMeters` quando escolhido manualmente pelo usuário.
+  /// - Em territórios **somente com endereços** (sem polígono), aplica margem ampla
+  ///   (`paddingFactor: 0.62`) e teto `maxZoom: 16.9` para exibir ruas vizinhas,
+  ///   cruzamentos e vias de acesso sem colar pinos nas bordas.
+  /// - Em territórios **com polígono**, mantém folga confortável (`paddingFactor: 0.74`,
+  ///   `maxZoom: 17.5`) para destacar divisas e acessos.
+  static double computeEffectivePdfZoom({
+    required HourglassGeoBounds bounds,
+    required double viewportWidth,
+    required double viewportHeight,
+    required bool hasPolygons,
+    int? targetDistanceMeters,
+  }) {
+    if (targetDistanceMeters != null) {
+      return HourglassMapProjection.zoomForScaleDistance(
+        latitude: bounds.center.latitude,
+        distanceMeters: targetDistanceMeters,
+        minZoom: 10.5,
+        maxZoom: 18.5,
+      );
+    }
+    return HourglassMapProjection.chooseContinuousFitZoom(
+      bounds: bounds,
+      viewportWidth: viewportWidth,
+      viewportHeight: viewportHeight,
+      minZoom: 11.5,
+      maxZoom: hasPolygons ? 17.5 : 16.9,
+      singlePointZoom: hasPolygons ? 16.8 : 16.5,
+      paddingFactor: hasPolygons ? 0.74 : 0.62,
+    );
+  }
+
   /// Gera PDF completo com o mapa visual (tiles + polígonos GeoJSON + anotações + pinos numerados)
   /// e a tabela de endereços / DNC de um território ou de um caderno filtrado de territórios.
   static Future<Uint8List> generateTerritoryMapPdfBytes(
@@ -120,7 +153,7 @@ class HourglassMapPdfService {
         ));
 
     const mapW = 539.0;
-    const mapH = 344.0;
+    const mapH = 332.0;
 
     // Pré-computa polígonos regionais para minimapa de localização contextual
     final allAddressesByTid = <int, List<HourglassTerritoryAddress>>{};
@@ -159,22 +192,13 @@ class HourglassMapPdfService {
       var anyTileLoaded = false;
 
       if (bounds != null) {
-        final effectiveZoom = targetDistanceMeters != null
-            ? HourglassMapProjection.zoomForScaleDistance(
-                latitude: bounds.center.latitude,
-                distanceMeters: targetDistanceMeters,
-                minZoom: 10.5,
-                maxZoom: 18.5,
-              )
-            : HourglassMapProjection.chooseContinuousFitZoom(
-                bounds: bounds,
-                viewportWidth: mapW,
-                viewportHeight: mapH,
-                minZoom: 11.5,
-                maxZoom: 18.0,
-                singlePointZoom: 17.5,
-                paddingFactor: 0.86,
-              );
+        final effectiveZoom = computeEffectivePdfZoom(
+          bounds: bounds,
+          viewportWidth: mapW,
+          viewportHeight: mapH,
+          hasPolygons: polygons.isNotEmpty,
+          targetDistanceMeters: targetDistanceMeters,
+        );
         chosenEffectiveZoom = effectiveZoom;
         final center = bounds.center;
         final cPx = HourglassMapProjection.lon2pixelX(
@@ -330,6 +354,33 @@ class HourglassMapPdfService {
             null;
       }).toList();
 
+      HourglassGeoBounds? regionBounds;
+      if (regionPeers.length >= 2) {
+        double? minLat, maxLat, minLon, maxLon;
+        for (final p in regionPeers) {
+          final b = p.computeBoundingBox(
+            linkedAddresses: allAddressesByTid[p.id] ?? const [],
+          );
+          if (b == null) continue;
+          minLat = minLat == null ? b.minLat : math.min(minLat, b.minLat);
+          maxLat = maxLat == null ? b.maxLat : math.max(maxLat, b.maxLat);
+          minLon = minLon == null ? b.minLon : math.min(minLon, b.minLon);
+          maxLon = maxLon == null ? b.maxLon : math.max(maxLon, b.maxLon);
+        }
+        if (minLat != null &&
+            maxLat != null &&
+            minLon != null &&
+            maxLon != null &&
+            (maxLat - minLat > 1e-4 || maxLon - minLon > 1e-4)) {
+          regionBounds = HourglassGeoBounds(
+            minLat: minLat,
+            maxLat: maxLat,
+            minLon: minLon,
+            maxLon: maxLon,
+          );
+        }
+      }
+
       final externalNavUrl = territory.url.trim().isNotEmpty
           ? territory.url.trim()
           : (centroid != null
@@ -436,9 +487,6 @@ class HourglassMapPdfService {
                 polygons: polygons,
                 annotations: annotations,
                 allSortedAddresses: addrs,
-                currentTerritory: territory,
-                regionPeers: regionPeers,
-                allAddressesByTid: allAddressesByTid,
                 backdropPolygons: ws.effectiveBackdropPolygons,
                 backdropFillOpacity: ws.backdropSettings.fillOpacity,
               )
@@ -457,7 +505,7 @@ class HourglassMapPdfService {
                   style: pw.TextStyle(fontSize: 10, color: slate),
                 ),
               ),
-            pw.SizedBox(height: 8),
+            pw.SizedBox(height: 6),
             pw.Container(
               padding: const pw.EdgeInsets.symmetric(
                 horizontal: 10,
@@ -472,6 +520,109 @@ class HourglassMapPdfService {
                 crossAxisAlignment: pw.CrossAxisAlignment.center,
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
+                  if (regionBounds != null) ...[
+                    pw.Column(
+                      mainAxisSize: pw.MainAxisSize.min,
+                      children: [
+                        pw.Container(
+                          width: 66,
+                          height: 40,
+                          padding: const pw.EdgeInsets.all(2.5),
+                          decoration: pw.BoxDecoration(
+                            color: PdfColors.white,
+                            border: pw.Border.all(
+                              color: PdfColor.fromInt(0xFF94A3B8),
+                              width: 0.65,
+                            ),
+                            borderRadius: pw.BorderRadius.circular(3.5),
+                          ),
+                          child: pw.CustomPaint(
+                            size: const PdfPoint(61, 35),
+                            painter: (canvas, size) {
+                              final rb = regionBounds!;
+                              final spanLon = math.max(
+                                1e-5,
+                                rb.maxLon - rb.minLon,
+                              );
+                              final spanLat = math.max(
+                                1e-5,
+                                rb.maxLat - rb.minLat,
+                              );
+                              PdfPoint toMini(double lat, double lon) {
+                                final nx = ((lon - rb.minLon) / spanLon).clamp(
+                                  0.0,
+                                  1.0,
+                                );
+                                final ny = ((lat - rb.minLat) / spanLat).clamp(
+                                  0.0,
+                                  1.0,
+                                );
+                                return PdfPoint(
+                                  3.0 + nx * (size.x - 6.0),
+                                  3.0 + ny * (size.y - 6.0),
+                                );
+                              }
+
+                              for (final peer in regionPeers) {
+                                final isCur = peer.id == territory.id;
+                                final pPolys = peer.extractPolygons();
+                                if (pPolys.isNotEmpty) {
+                                  for (final ring in pPolys) {
+                                    if (ring.length < 3) continue;
+                                    canvas.setFillColor(
+                                      isCur
+                                          ? PdfColor.fromInt(0xFFDC2626)
+                                          : PdfColor.fromInt(0xFFCBD5E1),
+                                    );
+                                    final f = toMini(
+                                      ring.first.latitude,
+                                      ring.first.longitude,
+                                    );
+                                    canvas.moveTo(f.x, f.y);
+                                    for (var k = 1; k < ring.length; k++) {
+                                      final pt = toMini(
+                                        ring[k].latitude,
+                                        ring[k].longitude,
+                                      );
+                                      canvas.lineTo(pt.x, pt.y);
+                                    }
+                                    canvas.closePath();
+                                    canvas.fillPath();
+                                  }
+                                } else {
+                                  final c = peer.centroidPoint(
+                                    linkedAddresses:
+                                        allAddressesByTid[peer.id] ?? const [],
+                                  );
+                                  if (c != null) {
+                                    final mp = toMini(c.latitude, c.longitude);
+                                    canvas.setFillColor(
+                                      isCur
+                                          ? PdfColor.fromInt(0xFFDC2626)
+                                          : PdfColor.fromInt(0xFF94A3B8),
+                                    );
+                                    canvas.drawEllipse(
+                                      mp.x,
+                                      mp.y,
+                                      isCur ? 3.0 : 1.5,
+                                      isCur ? 3.0 : 1.5,
+                                    );
+                                    canvas.fillPath();
+                                  }
+                                }
+                              }
+                            },
+                          ),
+                        ),
+                        pw.SizedBox(height: 1.5),
+                        pw.Text(
+                          'Localização',
+                          style: pw.TextStyle(fontSize: 6.0, color: slate),
+                        ),
+                      ],
+                    ),
+                    pw.SizedBox(width: 10),
+                  ],
                   pw.Expanded(
                     child: pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -731,9 +882,6 @@ class HourglassMapPdfService {
     required List<List<GeoPointLatLng>> polygons,
     required List<HourglassMapAnnotation> annotations,
     required List<HourglassTerritoryAddress> allSortedAddresses,
-    required HourglassTerritory currentTerritory,
-    required List<HourglassTerritory> regionPeers,
-    required Map<int, List<HourglassTerritoryAddress>> allAddressesByTid,
     List<HourglassBackdropPolygon> backdropPolygons = const [],
     double backdropFillOpacity = 0.16,
   }) {
@@ -753,539 +901,540 @@ class HourglassMapPdfService {
     final placedPins = HourglassMapProjection.layoutAddressPins(
       allSortedAddresses: allSortedAddresses,
       project: projectScreen,
-      minSpacing: 15.0,
+      minSpacing: 16.0,
       maxX: mapW,
       maxY: mapH,
-      edgeMargin: 9.0,
+      edgeMargin: 18.0,
     );
 
-    // Prepara minimapa contextual regional quando houver >= 2 territórios na região
-    HourglassGeoBounds? regionBounds;
-    if (regionPeers.length >= 2) {
-      double? minLat, maxLat, minLon, maxLon;
-      for (final p in regionPeers) {
-        final b = p.computeBoundingBox(
-          linkedAddresses: allAddressesByTid[p.id] ?? const [],
+    // Posiciona rótulos de Pontos de Referência em 4 lados candidatos evitando pinos e bordas.
+    bool rectsOverlap(
+      ({double l, double t, double r, double b}) a,
+      ({double l, double t, double r, double b}) b, {
+      double gap = 2.0,
+    }) {
+      return a.l - gap < b.r &&
+          a.r + gap > b.l &&
+          a.t - gap < b.b &&
+          a.b + gap > b.t;
+    }
+
+    bool hitsAnyPin(({double l, double t, double r, double b}) rect) {
+      const pinClear = 10.5;
+      for (final p in placedPins) {
+        final pRect = (
+          l: p.pinX - pinClear,
+          t: p.pinY - pinClear,
+          r: p.pinX + pinClear,
+          b: p.pinY + pinClear,
         );
-        if (b == null) continue;
-        minLat = minLat == null ? b.minLat : math.min(minLat, b.minLat);
-        maxLat = maxLat == null ? b.maxLat : math.max(maxLat, b.maxLat);
-        minLon = minLon == null ? b.minLon : math.min(minLon, b.minLon);
-        maxLon = maxLon == null ? b.maxLon : math.max(maxLon, b.maxLon);
+        if (rectsOverlap(rect, pRect, gap: 1.5)) return true;
       }
-      if (minLat != null &&
-          maxLat != null &&
-          minLon != null &&
-          maxLon != null &&
-          (maxLat - minLat > 1e-4 || maxLon - minLon > 1e-4)) {
-        regionBounds = HourglassGeoBounds(
-          minLat: minLat,
-          maxLat: maxLat,
-          minLon: minLon,
-          maxLon: maxLon,
-        );
+      return false;
+    }
+
+    final placedAnnBadges =
+        <
+          ({
+            HourglassMapAnnotation ann,
+            double left,
+            double top,
+            double width,
+            double height,
+          })
+        >[];
+    final blockedRects = <({double l, double t, double r, double b})>[];
+
+    for (final ann in annotations) {
+      final pos = projectScreen(ann.point.latitude, ann.point.longitude);
+      final gx = pos.x.clamp(10.0, mapW - 10.0);
+      final gy = pos.y.clamp(10.0, mapH - 10.0);
+      blockedRects.add((l: gx - 9, t: gy - 9, r: gx + 9, b: gy + 9));
+
+      final text = ann.label.isNotEmpty ? ann.label : ann.category.label;
+      final bw = math.min(120.0, math.max(30.0, text.length * 4.0 + 10.0));
+      const bh = 12.5;
+      final candidates = <(double, double)>[
+        (gx + 9.0, gy - bh / 2.0), // direita
+        (gx - 9.0 - bw, gy - bh / 2.0), // esquerda
+        (gx - bw / 2.0, gy - 9.5 - bh), // acima
+        (gx - bw / 2.0, gy + 9.5), // abaixo
+      ];
+      double chosenL = (gx + 9.0).clamp(4.0, math.max(4.0, mapW - bw - 4.0));
+      double chosenT = (gy - bh / 2.0).clamp(
+        4.0,
+        math.max(4.0, mapH - bh - 4.0),
+      );
+      bool foundClean = false;
+      for (final (cl, ct) in candidates) {
+        final rect = (l: cl, t: ct, r: cl + bw, b: ct + bh);
+        if (rect.l < 4.0 ||
+            rect.t < 4.0 ||
+            rect.r > mapW - 4.0 ||
+            rect.b > mapH - 4.0) {
+          continue;
+        }
+        if (hitsAnyPin(rect)) continue;
+        if (blockedRects.any((o) => rectsOverlap(rect, o, gap: 2.0))) continue;
+        chosenL = cl;
+        chosenT = ct;
+        foundClean = true;
+        break;
+      }
+      if (foundClean ||
+          !hitsAnyPin((
+            l: chosenL,
+            t: chosenT,
+            r: chosenL + bw,
+            b: chosenT + bh,
+          ))) {
+        placedAnnBadges.add((
+          ann: ann,
+          left: chosenL,
+          top: chosenT,
+          width: bw,
+          height: bh,
+        ));
+        blockedRects.add((
+          l: chosenL,
+          t: chosenT,
+          r: chosenL + bw,
+          b: chosenT + bh,
+        ));
       }
     }
 
-    final streetLabels = _computeStreetLabelOverlays(
+    final streetLabels = computeStreetLabelOverlays(
       placedPins,
       mapW: mapW,
       mapH: mapH,
+      blockedRects: blockedRects,
     );
 
-    return pw.Container(
-      width: mapW,
-      height: mapH,
-      decoration: pw.BoxDecoration(
-        color: PdfColor.fromInt(0xFFEFF4F9),
-        border: pw.Border.all(color: PdfColor.fromInt(0xFF94A3B8), width: 1.0),
-        borderRadius: pw.BorderRadius.circular(4),
-      ),
-      child: pw.ClipRect(
-        child: pw.SizedBox(
+    final chromeBorder = PdfColor.fromInt(0xFFCBD5E1);
+    final chromeBg = PdfColor.fromInt(0xFFF8FAFC);
+    final textDark = PdfColor.fromInt(0xFF0F172A);
+    final textMuted = PdfColor.fromInt(0xFF334155);
+
+    pw.Widget legendDot(int argb, String label) => pw.Row(
+      mainAxisSize: pw.MainAxisSize.min,
+      children: [
+        pw.Container(
+          width: 6.2,
+          height: 6.2,
+          decoration: pw.BoxDecoration(
+            color: PdfColor.fromInt(argb),
+            shape: pw.BoxShape.circle,
+          ),
+        ),
+        pw.SizedBox(width: 3),
+        pw.Text(
+          label,
+          style: pw.TextStyle(
+            fontSize: 6.6,
+            fontWeight: pw.FontWeight.bold,
+            color: textMuted,
+          ),
+        ),
+      ],
+    );
+
+    return pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+      children: [
+        // Faixa superior EXTERNA ao mapa: Escala (esq.) + Norte/Zoom (dir.)
+        pw.Container(
           width: mapW,
-          height: mapH,
-          child: pw.Stack(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+          decoration: pw.BoxDecoration(
+            color: chromeBg,
+            border: pw.Border(
+              top: pw.BorderSide(color: chromeBorder, width: 0.8),
+              left: pw.BorderSide(color: chromeBorder, width: 0.8),
+              right: pw.BorderSide(color: chromeBorder, width: 0.8),
+            ),
+          ),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              // Camada 1: Mosaico de alta resolução (Z17/Z18 escalado ou recorte de ancestral offline)
-              for (final tile in loadedTiles)
-                if (tile.parentLevels == 0)
-                  pw.Positioned(
-                    left: tile.tx * tileDrawSize - originPx,
-                    top: tile.ty * tileDrawSize - originPy,
-                    child: pw.Image(
-                      tile.img,
-                      width: tileDrawSize,
-                      height: tileDrawSize,
-                      fit: pw.BoxFit.fill,
-                    ),
-                  )
-                else
-                  pw.Positioned(
-                    left: tile.tx * tileDrawSize - originPx,
-                    top: tile.ty * tileDrawSize - originPy,
-                    child: pw.SizedBox(
-                      width: tileDrawSize,
-                      height: tileDrawSize,
-                      child: pw.ClipRect(
-                        child: pw.Stack(
-                          children: [
-                            pw.Positioned(
-                              left: -tile.offsetX * tileDrawSize,
-                              top: -tile.offsetY * tileDrawSize,
-                              child: pw.Image(
-                                tile.img,
-                                width: tileDrawSize * (1 << tile.parentLevels),
-                                height: tileDrawSize * (1 << tile.parentLevels),
-                                fit: pw.BoxFit.fill,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-
-              // Camada 2: Grade de fallback + Polígonos vetoriais GeoJSON + hastes de pinos agrupados
-              pw.CustomPaint(
-                size: PdfPoint(mapW, mapH),
-                painter: (canvas, size) {
-                  if (!anyTileLoaded) {
-                    canvas.setStrokeColor(PdfColor.fromInt(0xFFDCE4EE));
-                    canvas.setLineWidth(0.5);
-                    for (var x = 45.0; x < size.x; x += 45.0) {
-                      canvas.drawLine(x, 0, x, size.y);
-                      canvas.strokePath();
-                    }
-                    for (var y = 45.0; y < size.y; y += 45.0) {
-                      canvas.drawLine(0, y, size.x, y);
-                      canvas.strokePath();
-                    }
-                  }
-
-                  // 1B. Camada de fundo (bairros/zonas) abaixo da divisa do cartão
-                  for (final bg in backdropPolygons) {
-                    final bgColor = PdfColor.fromInt(bg.colorValue);
-                    final bgOpacity = backdropFillOpacity.clamp(0.05, 0.50);
-                    for (final ring in bg.rings) {
-                      if (ring.length < 3) continue;
-                      canvas.saveContext();
-                      canvas.setGraphicState(
-                        PdfGraphicState(fillOpacity: bgOpacity),
-                      );
-                      canvas.setFillColor(bgColor);
-                      final first = projectScreen(
-                        ring.first.latitude,
-                        ring.first.longitude,
-                      );
-                      canvas.moveTo(first.x, size.y - first.y);
-                      for (var i = 1; i < ring.length; i++) {
-                        final p = projectScreen(
-                          ring[i].latitude,
-                          ring[i].longitude,
-                        );
-                        canvas.lineTo(p.x, size.y - p.y);
-                      }
-                      canvas.closePath();
-                      canvas.fillPath();
-                      canvas.restoreContext();
-
-                      canvas.saveContext();
-                      canvas.setGraphicState(
-                        const PdfGraphicState(strokeOpacity: 0.65),
-                      );
-                      canvas.setStrokeColor(bgColor);
-                      canvas.setLineWidth(1.2);
-                      canvas.moveTo(first.x, size.y - first.y);
-                      for (var i = 1; i < ring.length; i++) {
-                        final p = projectScreen(
-                          ring[i].latitude,
-                          ring[i].longitude,
-                        );
-                        canvas.lineTo(p.x, size.y - p.y);
-                      }
-                      canvas.closePath();
-                      canvas.strokePath();
-                      canvas.restoreContext();
-                    }
-                  }
-
-                  for (final ring in polygons) {
-                    if (ring.length < 3) continue;
-                    canvas.saveContext();
-                    canvas.setGraphicState(
-                      const PdfGraphicState(opacity: 0.22),
-                    );
-                    canvas.setFillColor(PdfColor.fromInt(0xFF0284C7));
-                    final first = projectScreen(
-                      ring.first.latitude,
-                      ring.first.longitude,
-                    );
-                    canvas.moveTo(first.x, size.y - first.y);
-                    for (var i = 1; i < ring.length; i++) {
-                      final p = projectScreen(
-                        ring[i].latitude,
-                        ring[i].longitude,
-                      );
-                      canvas.lineTo(p.x, size.y - p.y);
-                    }
-                    canvas.closePath();
-                    canvas.fillPath();
-                    canvas.restoreContext();
-
-                    // Contorno nítido + vértices
-                    canvas.setStrokeColor(PdfColor.fromInt(0xFF0369A1));
-                    canvas.setLineWidth(2.2);
-                    canvas.moveTo(first.x, size.y - first.y);
-                    for (var i = 1; i < ring.length; i++) {
-                      final p = projectScreen(
-                        ring[i].latitude,
-                        ring[i].longitude,
-                      );
-                      canvas.lineTo(p.x, size.y - p.y);
-                    }
-                    canvas.closePath();
-                    canvas.strokePath();
-
-                    for (final pt in ring) {
-                      final sp = projectScreen(pt.latitude, pt.longitude);
-                      final cy = size.y - sp.y;
-                      canvas.setFillColor(PdfColors.white);
-                      canvas.drawEllipse(sp.x, cy, 2.3, 2.3);
-                      canvas.fillPath();
-                      canvas.setStrokeColor(PdfColor.fromInt(0xFF0369A1));
-                      canvas.setLineWidth(1.0);
-                      canvas.drawEllipse(sp.x, cy, 2.3, 2.3);
-                      canvas.strokePath();
-                    }
-                  }
-
-                  // Hastes guias para pinos sobrepostos (preserva ponto GPS exato)
-                  for (final pin in placedPins) {
-                    if (!pin.isDisplaced) continue;
-                    final gx = pin.x;
-                    final gy = size.y - pin.y;
-                    final px = pin.pinX;
-                    final py = size.y - pin.pinY;
-                    canvas.setStrokeColor(PdfColor.fromInt(0xFF0F172A));
-                    canvas.setLineWidth(1.0);
-                    canvas.drawLine(gx, gy, px, py);
-                    canvas.strokePath();
-                    canvas.setFillColor(PdfColor.fromInt(0xFF0F172A));
-                    canvas.drawEllipse(gx, gy, 2.0, 2.0);
-                    canvas.fillPath();
-                  }
-                },
-              ),
-
-              // Camada 2B: Ícones vetoriais coloridos por categoria para Pontos de Referência
-              if (annotations.isNotEmpty)
-                pw.CustomPaint(
-                  size: PdfPoint(mapW, mapH),
-                  painter: (canvas, size) {
-                    for (final ann in annotations) {
-                      final pos = projectScreen(
-                        ann.point.latitude,
-                        ann.point.longitude,
-                      );
-                      final cx = pos.x.clamp(8.0, mapW - 8.0);
-                      final cy = size.y - pos.y.clamp(8.0, mapH - 8.0);
-                      _paintPdfAnnotationGlyph(canvas, cx, cy, ann.category);
-                    }
-                  },
-                ),
-
-              // Camada 2C: Rótulos vetoriais de logradouros extraídos dos endereços (garante nomes mesmo se o tile OSM omitir ruas locais)
-              for (final sl in streetLabels)
-                pw.Positioned(
-                  left: sl.left,
-                  top: sl.top,
-                  child: pw.Container(
-                    padding: const pw.EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 1.2,
-                    ),
-                    decoration: pw.BoxDecoration(
-                      color: PdfColor.fromInt(0xECFFFFFF),
-                      border: pw.Border.all(
-                        color: PdfColor.fromInt(0xFF94A3B8),
-                        width: 0.45,
-                      ),
-                      borderRadius: pw.BorderRadius.circular(3),
-                    ),
-                    child: pw.Text(
-                      sl.label,
-                      style: pw.TextStyle(
-                        fontSize: 6.1,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColor.fromInt(0xFF0F172A),
-                      ),
-                    ),
-                  ),
-                ),
-
-              // Camada 3: Anotações GeoJSON / Pontos de Referência com cores por categoria
-              for (final ann in annotations)
-                () {
-                  final pos = projectScreen(
-                    ann.point.latitude,
-                    ann.point.longitude,
-                  );
-                  final cat = ann.category;
-                  final left = (pos.x + 8).clamp(4.0, mapW - 76.0);
-                  final top = (pos.y - 7).clamp(4.0, mapH - 18.0);
-                  final col = PdfColor.fromInt(cat.argbColor);
-                  return pw.Positioned(
-                    left: left,
-                    top: top,
-                    child: pw.Container(
-                      padding: const pw.EdgeInsets.symmetric(
-                        horizontal: 4.5,
-                        vertical: 1.5,
-                      ),
-                      decoration: pw.BoxDecoration(
-                        color: col,
-                        border: pw.Border.all(
-                          color: PdfColors.white,
-                          width: 0.9,
-                        ),
-                        borderRadius: pw.BorderRadius.circular(4),
-                      ),
-                      child: pw.Text(
-                        ann.label.isNotEmpty ? ann.label : cat.label,
-                        style: pw.TextStyle(
-                          color: PdfColors.white,
-                          fontSize: 7.0,
-                          fontWeight: pw.FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  );
-                }(),
-
-              // Camada 4: Pinos numerados de endereço / DNC (numeração idêntica à tabela)
-              for (final pin in placedPins)
-                pw.Positioned(
-                  left: (pin.pinX - 7.5).clamp(2.0, mapW - 17.0),
-                  top: (pin.pinY - 7.5).clamp(2.0, mapH - 17.0),
-                  child: pw.Container(
-                    width: 15,
-                    height: 15,
-                    alignment: pw.Alignment.center,
-                    decoration: pw.BoxDecoration(
-                      color: pin.address.dnc
-                          ? PdfColor.fromInt(0xFFDC2626)
-                          : PdfColor.fromInt(0xFF16A34A),
-                      shape: pw.BoxShape.circle,
-                      border: pw.Border.all(color: PdfColors.white, width: 1.2),
-                    ),
-                    child: pw.Text(
-                      '${pin.displayNumber}',
-                      style: pw.TextStyle(
-                        color: PdfColors.white,
-                        fontSize: pin.displayNumber >= 10 ? 6.0 : 6.8,
-                        fontWeight: pw.FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ),
-
-              // Minimapa localizador regional (canto superior esquerdo)
-              if (regionBounds != null)
-                pw.Positioned(
-                  left: 8,
-                  top: 8,
-                  child: pw.Container(
-                    width: 66,
-                    height: 46,
-                    padding: const pw.EdgeInsets.all(3),
-                    decoration: pw.BoxDecoration(
-                      color: PdfColors.white,
-                      border: pw.Border.all(
-                        color: PdfColor.fromInt(0xFF94A3B8),
-                        width: 0.7,
-                      ),
-                      borderRadius: pw.BorderRadius.circular(4),
-                    ),
-                    child: pw.CustomPaint(
-                      size: const PdfPoint(60, 40),
-                      painter: (canvas, size) {
-                        final rb = regionBounds!;
-                        final spanLon = math.max(1e-5, rb.maxLon - rb.minLon);
-                        final spanLat = math.max(1e-5, rb.maxLat - rb.minLat);
-                        PdfPoint toMini(double lat, double lon) {
-                          final nx = ((lon - rb.minLon) / spanLon).clamp(
-                            0.0,
-                            1.0,
-                          );
-                          final ny = ((lat - rb.minLat) / spanLat).clamp(
-                            0.0,
-                            1.0,
-                          );
-                          return PdfPoint(
-                            3.0 + nx * (size.x - 6.0),
-                            3.0 + ny * (size.y - 6.0),
-                          );
-                        }
-
-                        for (final peer in regionPeers) {
-                          final isCur = peer.id == currentTerritory.id;
-                          final pPolys = peer.extractPolygons();
-                          if (pPolys.isNotEmpty) {
-                            for (final ring in pPolys) {
-                              if (ring.length < 3) continue;
-                              canvas.setFillColor(
-                                isCur
-                                    ? PdfColor.fromInt(0xFFDC2626)
-                                    : PdfColor.fromInt(0xFFCBD5E1),
-                              );
-                              final f = toMini(
-                                ring.first.latitude,
-                                ring.first.longitude,
-                              );
-                              canvas.moveTo(f.x, f.y);
-                              for (var k = 1; k < ring.length; k++) {
-                                final pt = toMini(
-                                  ring[k].latitude,
-                                  ring[k].longitude,
-                                );
-                                canvas.lineTo(pt.x, pt.y);
-                              }
-                              canvas.closePath();
-                              canvas.fillPath();
-                            }
-                          } else {
-                            final c = peer.centroidPoint(
-                              linkedAddresses:
-                                  allAddressesByTid[peer.id] ?? const [],
-                            );
-                            if (c != null) {
-                              final mp = toMini(c.latitude, c.longitude);
-                              canvas.setFillColor(
-                                isCur
-                                    ? PdfColor.fromInt(0xFFDC2626)
-                                    : PdfColor.fromInt(0xFF94A3B8),
-                              );
-                              canvas.drawEllipse(
-                                mp.x,
-                                mp.y,
-                                isCur ? 3.2 : 1.6,
-                                isCur ? 3.2 : 1.6,
-                              );
-                              canvas.fillPath();
-                            }
-                          }
-                        }
-                      },
-                    ),
-                  ),
-                ),
-
-              // Norte + zoom
-              pw.Positioned(
-                right: 8,
-                top: 8,
-                child: pw.Container(
-                  padding: const pw.EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
-                  ),
-                  decoration: pw.BoxDecoration(
-                    color: PdfColors.white,
-                    border: pw.Border.all(
-                      color: PdfColor.fromInt(0xFF94A3B8),
-                      width: 0.6,
-                    ),
-                    borderRadius: pw.BorderRadius.circular(4),
-                  ),
-                  child: pw.Text(
-                    'N ↑ · Z${effectiveZoom.toStringAsFixed(1)} (T$tileZoom)',
+              pw.Row(
+                mainAxisSize: pw.MainAxisSize.min,
+                children: [
+                  pw.Text(
+                    'Escala: ${scaleInfo.label}',
                     style: pw.TextStyle(
-                      fontSize: 7.2,
+                      fontSize: 6.8,
                       fontWeight: pw.FontWeight.bold,
-                      color: PdfColor.fromInt(0xFF0F172A),
+                      color: textDark,
                     ),
                   ),
-                ),
-              ),
-
-              // Barra de escala (inferior esquerda)
-              pw.Positioned(
-                left: 8,
-                bottom: 8,
-                child: pw.Container(
-                  padding: const pw.EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
-                  ),
-                  decoration: pw.BoxDecoration(
-                    color: PdfColors.white,
-                    border: pw.Border.all(
-                      color: PdfColor.fromInt(0xFF94A3B8),
-                      width: 0.6,
-                    ),
-                    borderRadius: pw.BorderRadius.circular(3),
-                  ),
-                  child: pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.start,
-                    children: [
-                      pw.Text(
-                        scaleInfo.label,
-                        style: pw.TextStyle(
-                          fontSize: 7,
-                          fontWeight: pw.FontWeight.bold,
-                          color: PdfColor.fromInt(0xFF0F172A),
-                        ),
+                  pw.SizedBox(width: 6),
+                  pw.Container(
+                    width: scaleInfo.pixelWidth,
+                    height: 3.5,
+                    decoration: const pw.BoxDecoration(
+                      border: pw.Border(
+                        left: pw.BorderSide(width: 1.4),
+                        right: pw.BorderSide(width: 1.4),
+                        bottom: pw.BorderSide(width: 1.4),
                       ),
-                      pw.SizedBox(height: 1.5),
-                      pw.Container(
-                        width: scaleInfo.pixelWidth,
-                        height: 3,
-                        decoration: const pw.BoxDecoration(
-                          border: pw.Border(
-                            left: pw.BorderSide(width: 1.5),
-                            right: pw.BorderSide(width: 1.5),
-                            bottom: pw.BorderSide(width: 1.5),
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
+                ],
               ),
-
-              // Legenda & Atribuição (inferior direita)
-              pw.Positioned(
-                right: 8,
-                bottom: 8,
-                child: pw.Container(
-                  padding: const pw.EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
-                  ),
-                  decoration: pw.BoxDecoration(
-                    color: PdfColors.white,
-                    border: pw.Border.all(
-                      color: PdfColor.fromInt(0xFF94A3B8),
-                      width: 0.6,
-                    ),
-                    borderRadius: pw.BorderRadius.circular(3),
-                  ),
-                  child: pw.Text(
-                    anyTileLoaded
-                        ? 'Azul: Divisa · Verde: Endereço · Vermelho: DNC · Colorido: Referência · ${attributionForStyle(tileStyle)}'
-                        : 'Azul: Divisa · Verde: Endereço · Vermelho: DNC · Colorido: Referência · Vetorial',
-                    style: pw.TextStyle(
-                      fontSize: 6.5,
-                      color: PdfColor.fromInt(0xFF334155),
-                    ),
-                  ),
+              pw.Text(
+                'N ↑ · Z${effectiveZoom.toStringAsFixed(1)} (T$tileZoom)',
+                style: pw.TextStyle(
+                  fontSize: 7.0,
+                  fontWeight: pw.FontWeight.bold,
+                  color: textDark,
                 ),
               ),
             ],
           ),
         ),
-      ),
+
+        // Área útil do mapa 100% LIVRE de minimapa, legenda, escala ou selo de zoom!
+        pw.Container(
+          width: mapW,
+          height: mapH,
+          decoration: pw.BoxDecoration(
+            color: PdfColor.fromInt(0xFFEFF4F9),
+            border: pw.Border.all(
+              color: PdfColor.fromInt(0xFF94A3B8),
+              width: 1.0,
+            ),
+          ),
+          child: pw.ClipRect(
+            child: pw.SizedBox(
+              width: mapW,
+              height: mapH,
+              child: pw.Stack(
+                children: [
+                  // Camada 1: Mosaico de alta resolução (Z17/Z18 escalado ou recorte de ancestral offline)
+                  for (final tile in loadedTiles)
+                    if (tile.parentLevels == 0)
+                      pw.Positioned(
+                        left: tile.tx * tileDrawSize - originPx,
+                        top: tile.ty * tileDrawSize - originPy,
+                        child: pw.Image(
+                          tile.img,
+                          width: tileDrawSize,
+                          height: tileDrawSize,
+                          fit: pw.BoxFit.fill,
+                        ),
+                      )
+                    else
+                      pw.Positioned(
+                        left: tile.tx * tileDrawSize - originPx,
+                        top: tile.ty * tileDrawSize - originPy,
+                        child: pw.SizedBox(
+                          width: tileDrawSize,
+                          height: tileDrawSize,
+                          child: pw.ClipRect(
+                            child: pw.Stack(
+                              children: [
+                                pw.Positioned(
+                                  left: -tile.offsetX * tileDrawSize,
+                                  top: -tile.offsetY * tileDrawSize,
+                                  child: pw.Image(
+                                    tile.img,
+                                    width:
+                                        tileDrawSize * (1 << tile.parentLevels),
+                                    height:
+                                        tileDrawSize * (1 << tile.parentLevels),
+                                    fit: pw.BoxFit.fill,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+
+                  // Camada 2: Grade de fallback + Polígonos vetoriais GeoJSON + hastes de pinos agrupados
+                  pw.CustomPaint(
+                    size: PdfPoint(mapW, mapH),
+                    painter: (canvas, size) {
+                      if (!anyTileLoaded) {
+                        canvas.setStrokeColor(PdfColor.fromInt(0xFFDCE4EE));
+                        canvas.setLineWidth(0.5);
+                        for (var x = 45.0; x < size.x; x += 45.0) {
+                          canvas.drawLine(x, 0, x, size.y);
+                          canvas.strokePath();
+                        }
+                        for (var y = 45.0; y < size.y; y += 45.0) {
+                          canvas.drawLine(0, y, size.x, y);
+                          canvas.strokePath();
+                        }
+                      }
+
+                      // Camada de fundo (bairros/zonas) abaixo da divisa do cartão
+                      for (final bg in backdropPolygons) {
+                        final bgColor = PdfColor.fromInt(bg.colorValue);
+                        final bgOpacity = backdropFillOpacity.clamp(0.05, 0.50);
+                        for (final ring in bg.rings) {
+                          if (ring.length < 3) continue;
+                          canvas.saveContext();
+                          canvas.setGraphicState(
+                            PdfGraphicState(fillOpacity: bgOpacity),
+                          );
+                          canvas.setFillColor(bgColor);
+                          final first = projectScreen(
+                            ring.first.latitude,
+                            ring.first.longitude,
+                          );
+                          canvas.moveTo(first.x, size.y - first.y);
+                          for (var i = 1; i < ring.length; i++) {
+                            final p = projectScreen(
+                              ring[i].latitude,
+                              ring[i].longitude,
+                            );
+                            canvas.lineTo(p.x, size.y - p.y);
+                          }
+                          canvas.closePath();
+                          canvas.fillPath();
+                          canvas.restoreContext();
+
+                          canvas.saveContext();
+                          canvas.setGraphicState(
+                            const PdfGraphicState(strokeOpacity: 0.65),
+                          );
+                          canvas.setStrokeColor(bgColor);
+                          canvas.setLineWidth(1.2);
+                          canvas.moveTo(first.x, size.y - first.y);
+                          for (var i = 1; i < ring.length; i++) {
+                            final p = projectScreen(
+                              ring[i].latitude,
+                              ring[i].longitude,
+                            );
+                            canvas.lineTo(p.x, size.y - p.y);
+                          }
+                          canvas.closePath();
+                          canvas.strokePath();
+                          canvas.restoreContext();
+                        }
+                      }
+
+                      for (final ring in polygons) {
+                        if (ring.length < 3) continue;
+                        canvas.saveContext();
+                        canvas.setGraphicState(
+                          const PdfGraphicState(opacity: 0.22),
+                        );
+                        canvas.setFillColor(PdfColor.fromInt(0xFF0284C7));
+                        final first = projectScreen(
+                          ring.first.latitude,
+                          ring.first.longitude,
+                        );
+                        canvas.moveTo(first.x, size.y - first.y);
+                        for (var i = 1; i < ring.length; i++) {
+                          final p = projectScreen(
+                            ring[i].latitude,
+                            ring[i].longitude,
+                          );
+                          canvas.lineTo(p.x, size.y - p.y);
+                        }
+                        canvas.closePath();
+                        canvas.fillPath();
+                        canvas.restoreContext();
+
+                        canvas.setStrokeColor(PdfColor.fromInt(0xFF0369A1));
+                        canvas.setLineWidth(2.2);
+                        canvas.moveTo(first.x, size.y - first.y);
+                        for (var i = 1; i < ring.length; i++) {
+                          final p = projectScreen(
+                            ring[i].latitude,
+                            ring[i].longitude,
+                          );
+                          canvas.lineTo(p.x, size.y - p.y);
+                        }
+                        canvas.closePath();
+                        canvas.strokePath();
+
+                        for (final pt in ring) {
+                          final sp = projectScreen(pt.latitude, pt.longitude);
+                          final cy = size.y - sp.y;
+                          canvas.setFillColor(PdfColors.white);
+                          canvas.drawEllipse(sp.x, cy, 2.3, 2.3);
+                          canvas.fillPath();
+                          canvas.setStrokeColor(PdfColor.fromInt(0xFF0369A1));
+                          canvas.setLineWidth(1.0);
+                          canvas.drawEllipse(sp.x, cy, 2.3, 2.3);
+                          canvas.strokePath();
+                        }
+                      }
+
+                      // Hastes guias para pinos sobrepostos (preserva ponto GPS exato)
+                      for (final pin in placedPins) {
+                        if (!pin.isDisplaced) continue;
+                        final gx = pin.x;
+                        final gy = size.y - pin.y;
+                        final px = pin.pinX;
+                        final py = size.y - pin.pinY;
+                        canvas.setStrokeColor(PdfColor.fromInt(0xFF0F172A));
+                        canvas.setLineWidth(1.0);
+                        canvas.drawLine(gx, gy, px, py);
+                        canvas.strokePath();
+                        canvas.setFillColor(PdfColor.fromInt(0xFF0F172A));
+                        canvas.drawEllipse(gx, gy, 2.0, 2.0);
+                        canvas.fillPath();
+                      }
+                    },
+                  ),
+
+                  // Camada 2B: Ícones vetoriais coloridos por categoria para Pontos de Referência
+                  if (annotations.isNotEmpty)
+                    pw.CustomPaint(
+                      size: PdfPoint(mapW, mapH),
+                      painter: (canvas, size) {
+                        for (final ann in annotations) {
+                          final pos = projectScreen(
+                            ann.point.latitude,
+                            ann.point.longitude,
+                          );
+                          final cx = pos.x.clamp(10.0, mapW - 10.0);
+                          final cy = size.y - pos.y.clamp(10.0, mapH - 10.0);
+                          _paintPdfAnnotationGlyph(
+                            canvas,
+                            cx,
+                            cy,
+                            ann.category,
+                          );
+                        }
+                      },
+                    ),
+
+                  // Camada 2C: Rótulos vetoriais de logradouros sem colisão com pinos/referências/bordas
+                  for (final sl in streetLabels)
+                    pw.Positioned(
+                      left: sl.left,
+                      top: sl.top,
+                      child: pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1.2,
+                        ),
+                        decoration: pw.BoxDecoration(
+                          color: PdfColor.fromInt(0xECFFFFFF),
+                          border: pw.Border.all(
+                            color: PdfColor.fromInt(0xFF94A3B8),
+                            width: 0.45,
+                          ),
+                          borderRadius: pw.BorderRadius.circular(3),
+                        ),
+                        child: pw.Text(
+                          sl.label,
+                          style: pw.TextStyle(
+                            fontSize: 6.1,
+                            fontWeight: pw.FontWeight.bold,
+                            color: textDark,
+                          ),
+                        ),
+                      ),
+                    ),
+
+                  // Camada 3: Etiquetas de Pontos de Referência (posicionamento sem colisão)
+                  for (final b in placedAnnBadges)
+                    pw.Positioned(
+                      left: b.left,
+                      top: b.top,
+                      child: pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(
+                          horizontal: 4.5,
+                          vertical: 1.5,
+                        ),
+                        decoration: pw.BoxDecoration(
+                          color: PdfColor.fromInt(b.ann.category.argbColor),
+                          border: pw.Border.all(
+                            color: PdfColors.white,
+                            width: 0.9,
+                          ),
+                          borderRadius: pw.BorderRadius.circular(4),
+                        ),
+                        child: pw.Text(
+                          b.ann.label.isNotEmpty
+                              ? b.ann.label
+                              : b.ann.category.label,
+                          style: pw.TextStyle(
+                            color: PdfColors.white,
+                            fontSize: 7.0,
+                            fontWeight: pw.FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+
+                  // Camada 4: Pinos numerados de endereço / DNC (numeração idêntica à tabela)
+                  for (final pin in placedPins)
+                    pw.Positioned(
+                      left: (pin.pinX - 7.5).clamp(2.0, mapW - 17.0),
+                      top: (pin.pinY - 7.5).clamp(2.0, mapH - 17.0),
+                      child: pw.Container(
+                        width: 15,
+                        height: 15,
+                        alignment: pw.Alignment.center,
+                        decoration: pw.BoxDecoration(
+                          color: pin.address.dnc
+                              ? PdfColor.fromInt(0xFFDC2626)
+                              : PdfColor.fromInt(0xFF16A34A),
+                          shape: pw.BoxShape.circle,
+                          border: pw.Border.all(
+                            color: PdfColors.white,
+                            width: 1.2,
+                          ),
+                        ),
+                        child: pw.Text(
+                          '${pin.displayNumber}',
+                          style: pw.TextStyle(
+                            color: PdfColors.white,
+                            fontSize: pin.displayNumber >= 10 ? 6.0 : 6.8,
+                            fontWeight: pw.FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+
+        // Faixa inferior EXTERNA ao mapa: Legenda (esq.) + Atribuição (dir.)
+        pw.Container(
+          width: mapW,
+          padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+          decoration: pw.BoxDecoration(
+            color: chromeBg,
+            border: pw.Border(
+              left: pw.BorderSide(color: chromeBorder, width: 0.8),
+              right: pw.BorderSide(color: chromeBorder, width: 0.8),
+              bottom: pw.BorderSide(color: chromeBorder, width: 0.8),
+            ),
+          ),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
+            children: [
+              pw.Wrap(
+                spacing: 8,
+                crossAxisAlignment: pw.WrapCrossAlignment.center,
+                children: [
+                  legendDot(0xFF0284C7, 'Divisa'),
+                  legendDot(0xFF16A34A, 'Endereço'),
+                  legendDot(0xFFDC2626, 'DNC'),
+                  legendDot(0xFFD97706, 'Referência'),
+                ],
+              ),
+              pw.Text(
+                anyTileLoaded ? attributionForStyle(tileStyle) : 'Vetorial',
+                style: pw.TextStyle(fontSize: 6.4, color: textMuted),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -2305,8 +2454,16 @@ class HourglassMapPdfService {
     );
   }
 
+  /// Estima a largura/altura da pílula de rótulo de logradouro (usada pelo
+  /// algoritmo anti-colisão e verificada em testes de regressão).
+  static ({double width, double height}) estimateStreetLabelBox(String label) {
+    return (width: math.max(38.0, label.length * 3.8 + 10.0), height: 11.5);
+  }
+
+  /// Posiciona rótulos vetoriais de logradouros evitando bordas do mapa, pinos,
+  /// caixas bloqueadas (ex.: marcadores/etiquetas de referência) e outros rótulos.
   static List<({String label, double left, double top})>
-  _computeStreetLabelOverlays(
+  computeStreetLabelOverlays(
     List<
       ({
         HourglassTerritoryAddress address,
@@ -2321,6 +2478,7 @@ class HourglassMapPdfService {
     pins, {
     required double mapW,
     required double mapH,
+    List<({double l, double t, double r, double b})> blockedRects = const [],
   }) {
     final buckets =
         <String, ({String display, List<({double x, double y})> pts})>{};
@@ -2334,36 +2492,89 @@ class HourglassMapPdfService {
           .replaceFirst(RegExp(r'\s+n?[°º]?\s*\d+[A-Za-z]?$'), '')
           .trim();
       if (street.length < 4) continue;
+      if (street.length > 32) {
+        street = '${street.substring(0, 31).trimRight()}…';
+      }
       final key = street.toLowerCase();
       buckets.putIfAbsent(key, () => (display: street, pts: []));
       buckets[key]!.pts.add((x: p.pinX, y: p.pinY));
     }
 
+    const edgeMargin = 6.0;
+    const pinHalfBox = 13.5;
+    const blockedGap = 2.0;
+    const labelGap = 4.0;
+
+    bool overlaps(
+      ({double l, double t, double r, double b}) a,
+      ({double l, double t, double r, double b}) b,
+      double gap,
+    ) {
+      return a.l - gap < b.r &&
+          a.r + gap > b.l &&
+          a.t - gap < b.b &&
+          a.b + gap > b.t;
+    }
+
     final placed = <({String label, double left, double top})>[];
+    final placedRects = <({double l, double t, double r, double b})>[];
     final sortedEntries = buckets.values.toList()
       ..sort((a, b) => b.pts.length.compareTo(a.pts.length));
+
     for (final b in sortedEntries) {
-      if (placed.length >= 7) break;
+      if (placed.length >= 8) break;
       final avgX = b.pts.fold<double>(0, (s, p) => s + p.x) / b.pts.length;
       final avgY = b.pts.fold<double>(0, (s, p) => s + p.y) / b.pts.length;
-      final estW = math.min(110.0, math.max(38.0, b.display.length * 3.4 + 10));
-      final left = (avgX - estW / 2.0)
-          .clamp(6.0, math.max(6.0, mapW - estW - 8.0))
-          .toDouble();
-      final top = (avgY - 21.0)
-          .clamp(54.0, math.max(54.0, mapH - 26.0))
-          .toDouble();
-      final collidesLabel = placed.any(
-        (o) => (o.left - left).abs() < 64 && (o.top - top).abs() < 15,
-      );
-      if (collidesLabel) continue;
-      final collidesPin = pins.any(
-        (p) =>
-            (p.pinX - (left + estW / 2.0)).abs() < 24 &&
-            (p.pinY - (top + 6)).abs() < 12,
-      );
-      if (collidesPin) continue;
-      placed.add((label: b.display, left: left, top: top));
+      final box = estimateStreetLabelBox(b.display);
+      final estW = box.width;
+      final estH = box.height;
+
+      // Testa centróide primeiro e, se congestionado, cada pino do logradouro.
+      final anchors = <({double x, double y})>[(x: avgX, y: avgY), ...b.pts];
+
+      ({double l, double t, double r, double b})? chosen;
+      for (final a in anchors) {
+        final candidates = <(double, double)>[
+          (a.x - estW / 2.0, a.y - 11.0 - estH), // acima
+          (a.x - estW / 2.0, a.y + 11.0), // abaixo
+          (a.x + 12.0, a.y - estH / 2.0), // direita
+          (a.x - 12.0 - estW, a.y - estH / 2.0), // esquerda
+          (a.x + 6.0, a.y - 14.0 - estH), // diagonal superior direita
+          (a.x - estW - 6.0, a.y - 14.0 - estH), // diagonal superior esquerda
+          (a.x + 6.0, a.y + 14.0), // diagonal inferior direita
+          (a.x - estW - 6.0, a.y + 14.0), // diagonal inferior esquerda
+          (a.x - estW / 2.0, a.y - 25.0 - estH), // mais acima
+          (a.x - estW / 2.0, a.y + 25.0), // mais abaixo
+        ];
+        for (final (cl, ct) in candidates) {
+          final rect = (l: cl, t: ct, r: cl + estW, b: ct + estH);
+          if (rect.l < edgeMargin ||
+              rect.t < edgeMargin ||
+              rect.r > mapW - edgeMargin ||
+              rect.b > mapH - edgeMargin) {
+            continue;
+          }
+          final hitsPin = pins.any(
+            (p) => overlaps(rect, (
+              l: p.pinX - pinHalfBox,
+              t: p.pinY - pinHalfBox,
+              r: p.pinX + pinHalfBox,
+              b: p.pinY + pinHalfBox,
+            ), 0.0),
+          );
+          if (hitsPin) continue;
+          if (blockedRects.any((o) => overlaps(rect, o, blockedGap))) continue;
+          if (placedRects.any((o) => overlaps(rect, o, labelGap))) continue;
+          chosen = rect;
+          break;
+        }
+        if (chosen != null) break;
+      }
+
+      if (chosen != null) {
+        placed.add((label: b.display, left: chosen.l, top: chosen.t));
+        placedRects.add(chosen);
+      }
     }
     return placed;
   }
