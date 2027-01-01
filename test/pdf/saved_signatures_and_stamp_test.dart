@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:drift/native.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
+import 'package:ministerio_pessoal/hourglass/pdf_text_extractor.dart';
 import 'package:ministerio_pessoal/pdf/pdf_annotation_service.dart';
 import 'package:ministerio_pessoal/pdf/saved_signatures_store.dart';
 import 'package:ministerio_pessoal/sync/synced_kv_bridge.dart';
@@ -240,5 +241,171 @@ void main() {
       ascii.decode(res.pdfBytes.sublist(0, 5), allowInvalid: true),
       '%PDF-',
     );
+  });
+
+  test('buildConfrontoAnnotationsFromLayout stamps Dec/2026+ split pages, legacy single column, and falls back safely', () async {
+    final pages = [
+      RasterizedPdfPage(
+        pageIndex: 0,
+        pngBytes: _tinyPng,
+        widthPx: 1240,
+        heightPx: 1754,
+      ),
+      RasterizedPdfPage(
+        pageIndex: 1,
+        pngBytes: _tinyPng,
+        widthPx: 1240,
+        heightPx: 1754,
+      ),
+      RasterizedPdfPage(
+        pageIndex: 2,
+        pngBytes: _tinyPng,
+        widthPx: 1240,
+        heightPx: 1754,
+      ),
+    ];
+
+    final splitLayout = PdfConfrontoLayout(
+      hasOtherAccount: true,
+      detectedByStructure: true,
+      pageCount: 3,
+      mainAccount: const PdfConfrontoSectionLayout(
+        dateSlot: PdfConfrontoFieldSlot(
+          pageIndex: 1,
+          x0: 0.25,
+          x1: 0.45,
+          lineY: 0.345,
+        ),
+        itemSlots: {
+          1: PdfConfrontoFieldSlot(
+            pageIndex: 1,
+            x0: 0.33,
+            x1: 0.45,
+            lineY: 0.386,
+          ),
+          4: PdfConfrontoFieldSlot(
+            pageIndex: 1,
+            x0: 0.33,
+            x1: 0.45,
+            lineY: 0.487,
+          ),
+          6: PdfConfrontoFieldSlot(
+            pageIndex: 1,
+            x0: 0.33,
+            x1: 0.45,
+            lineY: 0.875,
+          ),
+          7: PdfConfrontoFieldSlot(
+            pageIndex: 2,
+            x0: 0.33,
+            x1: 0.45,
+            lineY: 0.074,
+          ),
+          9: PdfConfrontoFieldSlot(
+            pageIndex: 2,
+            x0: 0.33,
+            x1: 0.45,
+            lineY: 0.168,
+          ),
+        },
+        item5Rows: [
+          PdfConfrontoRowSlot(
+            pageIndex: 1,
+            refX0: 0.11,
+            refX1: 0.29,
+            valX0: 0.31,
+            valX1: 0.42,
+            lineY: 0.637,
+          ),
+        ],
+      ),
+      otherAccount: const PdfConfrontoSectionLayout(
+        dateSlot: PdfConfrontoFieldSlot(
+          pageIndex: 1,
+          x0: 0.72,
+          x1: 0.88,
+          lineY: 0.343,
+        ),
+        itemSlots: {
+          1: PdfConfrontoFieldSlot(
+            pageIndex: 1,
+            x0: 0.78,
+            x1: 0.90,
+            lineY: 0.386,
+          ),
+          8: PdfConfrontoFieldSlot(
+            pageIndex: 1,
+            x0: 0.78,
+            x1: 0.90,
+            lineY: 0.861,
+          ),
+        },
+      ),
+      summary: 'split test',
+    );
+
+    final anns = PdfAnnotationService.buildConfrontoAnnotationsFromLayout(
+      layout: splitLayout,
+      filledDate: '31/12/2026',
+      item1Formatted: 'R\$ 1.096,20',
+      item2Formatted: 'R\$ 0,00',
+      item3Formatted: 'R\$ 0,00',
+      item4Formatted: 'R\$ 1.096,20',
+      item5Rows: const [(reference: 'Ref 1', amountFormatted: 'R\$ 50,00')],
+      item6Formatted: 'R\$ 50,00',
+      item7Formatted: 'R\$ 0,00',
+      item8Formatted: 'R\$ 0,00',
+      item9Formatted: 'R\$ 1.096,20',
+      otherFilledDate: '31/12/2026',
+      otherItem1Formatted: 'R\$ 135,00',
+      otherItem8Formatted: 'R\$ 135,00',
+    );
+    expect(anns.any((a) => a.id == 's26_i9' && a.pageIndex == 2), isTrue);
+    expect(anns.any((a) => a.id == 's26_other_i8' && a.pageIndex == 1), isTrue);
+    expect(anns.firstWhere((a) => a.id == 's26_i1').alignRight, isTrue);
+    expect(anns.firstWhere((a) => a.id == 's26_date').alignRight, isFalse);
+
+    final stamped = await PdfAnnotationService.stampConfrontoOnS26WithLayout(
+      pages: pages,
+      layout: splitLayout,
+      filledDate: '31/12/2026',
+      item1Formatted: 'R\$ 1.096,20',
+      item2Formatted: 'R\$ 0,00',
+      item3Formatted: 'R\$ 0,00',
+      item4Formatted: 'R\$ 1.096,20',
+      item5Rows: const [(reference: 'Ref 1', amountFormatted: 'R\$ 50,00')],
+      item6Formatted: 'R\$ 50,00',
+      item7Formatted: 'R\$ 0,00',
+      item8Formatted: 'R\$ 0,00',
+      item9Formatted: 'R\$ 1.096,20',
+      otherFilledDate: '31/12/2026',
+      otherItem1Formatted: 'R\$ 135,00',
+      otherItem8Formatted: 'R\$ 135,00',
+    );
+    expect(ascii.decode(stamped.sublist(0, 5), allowInvalid: true), '%PDF-');
+
+    // Fallback when detectedByStructure == false uses fallbackPageIndex
+    const fallbackLayout = PdfConfrontoLayout(
+      hasOtherAccount: false,
+      detectedByStructure: false,
+      pageCount: 3,
+      mainAccount: PdfConfrontoSectionLayout(),
+      summary: 'fallback',
+    );
+    final fbAnns = PdfAnnotationService.buildConfrontoAnnotationsFromLayout(
+      layout: fallbackLayout,
+      filledDate: '30/11/2026',
+      item1Formatted: 'R\$ 500,00',
+      item2Formatted: 'R\$ 0,00',
+      item3Formatted: 'R\$ 0,00',
+      item4Formatted: 'R\$ 500,00',
+      item5Rows: const [],
+      item6Formatted: 'R\$ 0,00',
+      item7Formatted: 'R\$ 0,00',
+      item8Formatted: 'R\$ 0,00',
+      item9Formatted: 'R\$ 500,00',
+      fallbackPageIndex: 2,
+    );
+    expect(fbAnns.every((a) => a.pageIndex == 2), isTrue);
   });
 }

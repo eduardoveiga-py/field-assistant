@@ -65,9 +65,115 @@ class PendingReconciliationItem {
       );
 }
 
+/// **Confronto de Outra Conta — Fundos Mantidos em Betel** (Folha 2 da `S-26` a partir de Dez/2026, itens 1 a 8).
+/// O item 8 deve ser igual ao campo "Total" da categoria "OUTRA CONTA" no quadro "RESUMO".
+class CongregationOtherAccountReconciliation {
+  final String filledDate; // DD/MM/AAAA
+  final int item1EndingBalanceCents;
+  final int item2DepositsNotInStatementCents;
+  final int item3UnrecordedFeesCents;
+  final List<PendingReconciliationItem> item5UnrecordedWithdrawals;
+  final int item7UnrecordedInterestCents;
+  final bool confirmed;
+
+  const CongregationOtherAccountReconciliation({
+    this.filledDate = '',
+    this.item1EndingBalanceCents = 0,
+    this.item2DepositsNotInStatementCents = 0,
+    this.item3UnrecordedFeesCents = 0,
+    this.item5UnrecordedWithdrawals = const [],
+    this.item7UnrecordedInterestCents = 0,
+    this.confirmed = false,
+  });
+
+  /// 4. Total dos itens 1 a 3.
+  int get item4Total1To3Cents =>
+      item1EndingBalanceCents +
+      item2DepositsNotInStatementCents +
+      item3UnrecordedFeesCents;
+
+  /// 6. Total dos saques que não aparecem no extrato (-).
+  int get item6TotalWithdrawalsCents =>
+      item5UnrecordedWithdrawals.fold(0, (s, e) => s + e.amountCents);
+
+  /// 8. Saldo após confronto = Item 4 - Item 6 - Item 7.
+  int get item8ReconciledBalanceCents =>
+      item4Total1To3Cents -
+      item6TotalWithdrawalsCents -
+      item7UnrecordedInterestCents;
+
+  CongregationOtherAccountReconciliation copyWith({
+    String? filledDate,
+    int? item1EndingBalanceCents,
+    int? item2DepositsNotInStatementCents,
+    int? item3UnrecordedFeesCents,
+    List<PendingReconciliationItem>? item5UnrecordedWithdrawals,
+    int? item7UnrecordedInterestCents,
+    bool? confirmed,
+  }) {
+    return CongregationOtherAccountReconciliation(
+      filledDate: filledDate ?? this.filledDate,
+      item1EndingBalanceCents:
+          item1EndingBalanceCents ?? this.item1EndingBalanceCents,
+      item2DepositsNotInStatementCents:
+          item2DepositsNotInStatementCents ??
+          this.item2DepositsNotInStatementCents,
+      item3UnrecordedFeesCents:
+          item3UnrecordedFeesCents ?? this.item3UnrecordedFeesCents,
+      item5UnrecordedWithdrawals:
+          item5UnrecordedWithdrawals ?? this.item5UnrecordedWithdrawals,
+      item7UnrecordedInterestCents:
+          item7UnrecordedInterestCents ?? this.item7UnrecordedInterestCents,
+      confirmed: confirmed ?? this.confirmed,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'filledDate': filledDate,
+    'item1EndingBalanceCents': item1EndingBalanceCents,
+    'item2DepositsNotInStatementCents': item2DepositsNotInStatementCents,
+    'item3UnrecordedFeesCents': item3UnrecordedFeesCents,
+    'item5UnrecordedWithdrawals': item5UnrecordedWithdrawals
+        .map((e) => e.toJson())
+        .toList(),
+    'item7UnrecordedInterestCents': item7UnrecordedInterestCents,
+    'confirmed': confirmed,
+  };
+
+  factory CongregationOtherAccountReconciliation.fromJson(
+    Map<String, dynamic> json,
+  ) {
+    final items = json['item5UnrecordedWithdrawals'];
+    return CongregationOtherAccountReconciliation(
+      filledDate: json['filledDate']?.toString() ?? '',
+      item1EndingBalanceCents:
+          (json['item1EndingBalanceCents'] as num?)?.toInt() ?? 0,
+      item2DepositsNotInStatementCents:
+          (json['item2DepositsNotInStatementCents'] as num?)?.toInt() ?? 0,
+      item3UnrecordedFeesCents:
+          (json['item3UnrecordedFeesCents'] as num?)?.toInt() ?? 0,
+      item5UnrecordedWithdrawals: items is List
+          ? items
+                .whereType<Map>()
+                .map(
+                  (e) => PendingReconciliationItem.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList()
+          : const [],
+      item7UnrecordedInterestCents:
+          (json['item7UnrecordedInterestCents'] as num?)?.toInt() ?? 0,
+      confirmed: json['confirmed'] == true,
+    );
+  }
+}
+
 /// **Confronto — Conta Bancária** (Folha 2 da `S-26`, itens 1 a 9).
-/// A partir de **Dezembro/2026**, as remessas para Betel saem automaticamente do
-/// saldo de `donate.jw.org` no JW Hub (enviando pelo banco apenas eventual diferença).
+/// A partir de **Dezembro/2026**, o S-26 também inclui o quadro lado a lado
+/// **Confronto de Outra Conta — Fundos Mantidos em Betel** (itens 1 a 8), e as
+/// remessas para Betel usam primeiro o saldo mantido em Betel / `donate.jw.org`,
+/// enviando da conta bancária apenas eventual diferença.
 class CongregationBankReconciliation {
   final String filledDate; // DD/MM/AAAA
   final int item1BankEndingBalanceCents;
@@ -77,6 +183,7 @@ class CongregationBankReconciliation {
   final int item7UnrecordedInterestCents;
   final int item8UnrecordedElectronicDonationsCents;
   final bool confirmed;
+  final CongregationOtherAccountReconciliation? otherAccount;
 
   const CongregationBankReconciliation({
     this.filledDate = '',
@@ -87,6 +194,7 @@ class CongregationBankReconciliation {
     this.item7UnrecordedInterestCents = 0,
     this.item8UnrecordedElectronicDonationsCents = 0,
     this.confirmed = false,
+    this.otherAccount,
   });
 
   /// 4. Total dos itens 1 a 3.
@@ -106,9 +214,15 @@ class CongregationBankReconciliation {
       item7UnrecordedInterestCents -
       item8UnrecordedElectronicDonationsCents;
 
-  /// Regra organizacional: a partir de Dez/2026, remessas saem direto do saldo `donate.jw.org`.
+  /// Regra organizacional: a partir de Dez/2026, remessas usam primeiro o saldo
+  /// mantido em Betel / `donate.jw.org` (completando com o banco se necessário),
+  /// e o S-26 inclui o quadro "CONFRONTO DE OUTRA CONTA".
   static bool usesHubBalanceRemittanceRule(String monthKey) =>
       monthKey.compareTo('2026-12') >= 0;
+
+  /// Alias explícito para indicar o layout S-26 de duas colunas (Dez/2026+).
+  static bool usesOtherAccountReconciliationLayout(String monthKey) =>
+      usesHubBalanceRemittanceRule(monthKey);
 
   /// Retorna o **último dia do mês** no formato `DD/MM/AAAA` (ex.: `'2026-10'` → `'31/10/2026'`).
   static String lastDayOfMonthBr(String monthKey) {
@@ -136,6 +250,8 @@ class CongregationBankReconciliation {
     int? item7UnrecordedInterestCents,
     int? item8UnrecordedElectronicDonationsCents,
     bool? confirmed,
+    CongregationOtherAccountReconciliation? otherAccount,
+    bool clearOtherAccount = false,
   }) {
     return CongregationBankReconciliation(
       filledDate: filledDate ?? this.filledDate,
@@ -154,6 +270,9 @@ class CongregationBankReconciliation {
           item8UnrecordedElectronicDonationsCents ??
           this.item8UnrecordedElectronicDonationsCents,
       confirmed: confirmed ?? this.confirmed,
+      otherAccount: clearOtherAccount
+          ? null
+          : (otherAccount ?? this.otherAccount),
     );
   }
 
@@ -169,10 +288,12 @@ class CongregationBankReconciliation {
     'item8UnrecordedElectronicDonationsCents':
         item8UnrecordedElectronicDonationsCents,
     'confirmed': confirmed,
+    if (otherAccount != null) 'otherAccount': otherAccount!.toJson(),
   };
 
   factory CongregationBankReconciliation.fromJson(Map<String, dynamic> json) {
     final items = json['item5PendingTransfers'];
+    final otherRaw = json['otherAccount'];
     return CongregationBankReconciliation(
       filledDate: json['filledDate']?.toString() ?? '',
       item1BankEndingBalanceCents:
@@ -197,6 +318,11 @@ class CongregationBankReconciliation {
           (json['item8UnrecordedElectronicDonationsCents'] as num?)?.toInt() ??
           0,
       confirmed: json['confirmed'] == true,
+      otherAccount: otherRaw is Map
+          ? CongregationOtherAccountReconciliation.fromJson(
+              Map<String, dynamic>.from(otherRaw),
+            )
+          : null,
     );
   }
 }
@@ -210,16 +336,22 @@ class CongregationMonthlyLedger {
   final int resolucaoMensalCents; // Resolução mensal para a obra mundial
   final int donativosCongregacaoCents; // C
   final int donativosEletronicosCents; // CE
-  final int fundosBetelCents; // F
+  final int fundosBetelCents; // F / depósito em Betel
   final int jurosRendimentosCents; // J
   final int despesasGeraisCents; // D
   final int assembleiaEventosCents; // G
   final int grandesDespesasPrevistasCents; // GP (não infla Saldo Limite § 10)
-  final int transferenciaBetelTo62Cents; // TO-62
+  final int transferenciaBetelTo62Cents; // TO-62 (total ou envio bancário)
+  final int remessaViaBetelCents; // Dez/2026+: coberto por saldo em Betel / CE
+  final int remessaViaBancoCents; // Dez/2026+: complemento da conta bancária
   final int depositosEspecieCents;
   final int maiorDonativoEspecieCents; // alerta > R$ 30.000 (Ap. C § 5)
   final int saldoExtratoBancarioCents;
-  final int saldoS26Cents;
+  final int saldoExtratoBetelCents; // Dez/2026+: extrato Fundos em Betel
+  final int saldoS26Cents; // Saldo disponível final no S-26 (total)
+  final int saldoContaS26Cents; // Dez/2026+: Resumo -> CONTA -> Total
+  final int
+  saldoOutraContaS26Cents; // Dez/2026+: Resumo -> OUTRA CONTA -> Total
   final int saldoS30Cents;
   final int diferencaDonativosS26Cents; // ideal = 0 (§ 37)
   final bool to62EnviadoNoPrazo;
@@ -243,10 +375,15 @@ class CongregationMonthlyLedger {
     this.assembleiaEventosCents = 0,
     this.grandesDespesasPrevistasCents = 0,
     this.transferenciaBetelTo62Cents = 0,
+    this.remessaViaBetelCents = 0,
+    this.remessaViaBancoCents = 0,
     this.depositosEspecieCents = 0,
     this.maiorDonativoEspecieCents = 0,
     this.saldoExtratoBancarioCents = 0,
+    this.saldoExtratoBetelCents = 0,
     this.saldoS26Cents = 0,
+    this.saldoContaS26Cents = 0,
+    this.saldoOutraContaS26Cents = 0,
     this.saldoS30Cents = 0,
     this.diferencaDonativosS26Cents = 0,
     this.to62EnviadoNoPrazo = false,
@@ -257,6 +394,17 @@ class CongregationMonthlyLedger {
     this.reconciliation,
     this.notas = '',
   });
+
+  /// Alvo do Confronto — Conta Bancária (item 9):
+  /// em Dez/2026+, usa `Resumo -> CONTA -> Total`; em meses anteriores usa `saldoS26Cents`.
+  int get effectiveSaldoContaS26Cents =>
+      saldoContaS26Cents > 0 ? saldoContaS26Cents : saldoS26Cents;
+
+  /// Total da remessa enviada/aplicada a Betel (considerando a regra Dez/2026+).
+  int get totalRemessaCents =>
+      (remessaViaBetelCents > 0 || remessaViaBancoCents > 0)
+      ? (remessaViaBetelCents + remessaViaBancoCents)
+      : transferenciaBetelTo62Cents;
 
   /// Total de recebimentos do mês (`O + C + CE + J`).
   int get totalRecebimentosCents =>
@@ -279,10 +427,15 @@ class CongregationMonthlyLedger {
       resolucaoMensalCents != 0 ||
       totalDespesasCents != 0 ||
       transferenciaBetelTo62Cents != 0 ||
+      remessaViaBetelCents != 0 ||
+      remessaViaBancoCents != 0 ||
       fundosBetelCents != 0 ||
       depositosEspecieCents != 0 ||
       saldoExtratoBancarioCents != 0 ||
+      saldoExtratoBetelCents != 0 ||
       saldoS26Cents != 0 ||
+      saldoContaS26Cents != 0 ||
+      saldoOutraContaS26Cents != 0 ||
       saldoS30Cents != 0;
 
   /// Alertas automáticos conforme S-27b-T Ba 2/26.
@@ -291,19 +444,43 @@ class CongregationMonthlyLedger {
     bool hasSignedBankStatement = false,
   }) {
     final out = <String>[];
+    final isNewRule =
+        CongregationBankReconciliation.usesHubBalanceRemittanceRule(monthKey);
+    final targetContaS26 = effectiveSaldoContaS26Cents;
     final reconciledOk =
         reconciliation != null &&
-        reconciliation!.item9ReconciledBalanceCents == saldoS26Cents &&
-        saldoS26Cents > 0;
+        reconciliation!.item9ReconciledBalanceCents == targetContaS26 &&
+        targetContaS26 > 0;
     if (hasAnyValue &&
         !reconciledOk &&
-        (saldoExtratoBancarioCents != saldoS26Cents ||
-            saldoS26Cents != saldoS30Cents)) {
+        (saldoExtratoBancarioCents != targetContaS26 ||
+            (saldoS30Cents > 0 && saldoS26Cents != saldoS30Cents))) {
       out.add(
-        'Divergência na conciliação: Extrato (${CongregationAccountsState.formatBrl(saldoExtratoBancarioCents)}), '
-        'S-26 (${CongregationAccountsState.formatBrl(saldoS26Cents)}) e '
-        'S-30 (${CongregationAccountsState.formatBrl(saldoS30Cents)}) devem fechar iguais — use o Confronto (S-26 pág. 2) (§§ 38, 44).',
+        isNewRule
+            ? 'Divergência na conciliação da Conta Bancária: Extrato (${CongregationAccountsState.formatBrl(saldoExtratoBancarioCents)}) vs. '
+                  'S-26 CONTA (${CongregationAccountsState.formatBrl(targetContaS26)}) — use o Confronto (itens 1–9) (§§ 38, 44).'
+            : 'Divergência na conciliação: Extrato (${CongregationAccountsState.formatBrl(saldoExtratoBancarioCents)}), '
+                  'S-26 (${CongregationAccountsState.formatBrl(saldoS26Cents)}) e '
+                  'S-30 (${CongregationAccountsState.formatBrl(saldoS30Cents)}) devem fechar iguais — use o Confronto (S-26 pág. 2) (§§ 38, 44).',
       );
+    }
+    if (isNewRule &&
+        (saldoOutraContaS26Cents > 0 || reconciliation?.otherAccount != null)) {
+      final otherRec = reconciliation?.otherAccount;
+      final otherOk =
+          otherRec != null &&
+          otherRec.item8ReconciledBalanceCents == saldoOutraContaS26Cents;
+      if (!otherOk) {
+        final actualText = otherRec != null
+            ? CongregationAccountsState.formatBrl(
+                otherRec.item8ReconciledBalanceCents,
+              )
+            : 'pendente';
+        out.add(
+          'Divergência no Confronto de Outra Conta (Betel): apurado $actualText vs. '
+          'S-26 OUTRA CONTA (${CongregationAccountsState.formatBrl(saldoOutraContaS26Cents)}) — item 8 deve fechar igual ao Resumo.',
+        );
+      }
     }
     if (diferencaDonativosS26Cents != 0) {
       out.add(
@@ -346,10 +523,15 @@ class CongregationMonthlyLedger {
     int? assembleiaEventosCents,
     int? grandesDespesasPrevistasCents,
     int? transferenciaBetelTo62Cents,
+    int? remessaViaBetelCents,
+    int? remessaViaBancoCents,
     int? depositosEspecieCents,
     int? maiorDonativoEspecieCents,
     int? saldoExtratoBancarioCents,
+    int? saldoExtratoBetelCents,
     int? saldoS26Cents,
+    int? saldoContaS26Cents,
+    int? saldoOutraContaS26Cents,
     int? saldoS30Cents,
     int? diferencaDonativosS26Cents,
     bool? to62EnviadoNoPrazo,
@@ -379,13 +561,20 @@ class CongregationMonthlyLedger {
           grandesDespesasPrevistasCents ?? this.grandesDespesasPrevistasCents,
       transferenciaBetelTo62Cents:
           transferenciaBetelTo62Cents ?? this.transferenciaBetelTo62Cents,
+      remessaViaBetelCents: remessaViaBetelCents ?? this.remessaViaBetelCents,
+      remessaViaBancoCents: remessaViaBancoCents ?? this.remessaViaBancoCents,
       depositosEspecieCents:
           depositosEspecieCents ?? this.depositosEspecieCents,
       maiorDonativoEspecieCents:
           maiorDonativoEspecieCents ?? this.maiorDonativoEspecieCents,
       saldoExtratoBancarioCents:
           saldoExtratoBancarioCents ?? this.saldoExtratoBancarioCents,
+      saldoExtratoBetelCents:
+          saldoExtratoBetelCents ?? this.saldoExtratoBetelCents,
       saldoS26Cents: saldoS26Cents ?? this.saldoS26Cents,
+      saldoContaS26Cents: saldoContaS26Cents ?? this.saldoContaS26Cents,
+      saldoOutraContaS26Cents:
+          saldoOutraContaS26Cents ?? this.saldoOutraContaS26Cents,
       saldoS30Cents: saldoS30Cents ?? this.saldoS30Cents,
       diferencaDonativosS26Cents:
           diferencaDonativosS26Cents ?? this.diferencaDonativosS26Cents,
@@ -412,10 +601,17 @@ class CongregationMonthlyLedger {
     'assembleiaEventosCents': assembleiaEventosCents,
     'grandesDespesasPrevistasCents': grandesDespesasPrevistasCents,
     'transferenciaBetelTo62Cents': transferenciaBetelTo62Cents,
+    if (remessaViaBetelCents != 0) 'remessaViaBetelCents': remessaViaBetelCents,
+    if (remessaViaBancoCents != 0) 'remessaViaBancoCents': remessaViaBancoCents,
     'depositosEspecieCents': depositosEspecieCents,
     'maiorDonativoEspecieCents': maiorDonativoEspecieCents,
     'saldoExtratoBancarioCents': saldoExtratoBancarioCents,
+    if (saldoExtratoBetelCents != 0)
+      'saldoExtratoBetelCents': saldoExtratoBetelCents,
     'saldoS26Cents': saldoS26Cents,
+    if (saldoContaS26Cents != 0) 'saldoContaS26Cents': saldoContaS26Cents,
+    if (saldoOutraContaS26Cents != 0)
+      'saldoOutraContaS26Cents': saldoOutraContaS26Cents,
     'saldoS30Cents': saldoS30Cents,
     'diferencaDonativosS26Cents': diferencaDonativosS26Cents,
     'to62EnviadoNoPrazo': to62EnviadoNoPrazo,
@@ -449,13 +645,22 @@ class CongregationMonthlyLedger {
           (json['grandesDespesasPrevistasCents'] as num?)?.toInt() ?? 0,
       transferenciaBetelTo62Cents:
           (json['transferenciaBetelTo62Cents'] as num?)?.toInt() ?? 0,
+      remessaViaBetelCents:
+          (json['remessaViaBetelCents'] as num?)?.toInt() ?? 0,
+      remessaViaBancoCents:
+          (json['remessaViaBancoCents'] as num?)?.toInt() ?? 0,
       depositosEspecieCents:
           (json['depositosEspecieCents'] as num?)?.toInt() ?? 0,
       maiorDonativoEspecieCents:
           (json['maiorDonativoEspecieCents'] as num?)?.toInt() ?? 0,
       saldoExtratoBancarioCents:
           (json['saldoExtratoBancarioCents'] as num?)?.toInt() ?? 0,
+      saldoExtratoBetelCents:
+          (json['saldoExtratoBetelCents'] as num?)?.toInt() ?? 0,
       saldoS26Cents: (json['saldoS26Cents'] as num?)?.toInt() ?? 0,
+      saldoContaS26Cents: (json['saldoContaS26Cents'] as num?)?.toInt() ?? 0,
+      saldoOutraContaS26Cents:
+          (json['saldoOutraContaS26Cents'] as num?)?.toInt() ?? 0,
       saldoS30Cents: (json['saldoS30Cents'] as num?)?.toInt() ?? 0,
       diferencaDonativosS26Cents:
           (json['diferencaDonativosS26Cents'] as num?)?.toInt() ?? 0,

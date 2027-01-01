@@ -910,4 +910,322 @@ Congregacao Teste (99999) dezembro de 2026
     expect(roundTrip.signatureScale, 2.2);
     expect(roundTrip.signatureOffsetY, -6.0);
   });
+
+  test('CongregationOtherAccountReconciliation computes items 1..8 and Dec/2026+ ledger alerts check both accounts', () {
+    const other = CongregationOtherAccountReconciliation(
+      filledDate: '31/12/2026',
+      item1EndingBalanceCents: 13500,
+      item2DepositsNotInStatementCents: 2000,
+      item3UnrecordedFeesCents: 500,
+      item5UnrecordedWithdrawals: [
+        PendingReconciliationItem(
+          reference: 'Saque Betel #1',
+          amountCents: 1500,
+        ),
+        PendingReconciliationItem(
+          reference: 'Saque Betel #2',
+          amountCents: 500,
+        ),
+      ],
+      item7UnrecordedInterestCents: 500,
+      confirmed: true,
+    );
+    expect(other.item4Total1To3Cents, 16000);
+    expect(other.item6TotalWithdrawalsCents, 2000);
+    // 16000 - 2000 - 500 = 13500
+    expect(other.item8ReconciledBalanceCents, 13500);
+
+    final mainRec = CongregationBankReconciliation(
+      filledDate: '31/12/2026',
+      item1BankEndingBalanceCents: 109620,
+      confirmed: true,
+      otherAccount: other,
+    );
+    final roundTripRec = CongregationBankReconciliation.fromJson(
+      mainRec.toJson(),
+    );
+    expect(roundTripRec.otherAccount, isNotNull);
+    expect(roundTripRec.otherAccount!.item8ReconciledBalanceCents, 13500);
+
+    // Backward compat: JSON without otherAccount deserializes to null.
+    final legacyRec = CongregationBankReconciliation.fromJson(const {
+      'filledDate': '30/11/2026',
+      'item1BankEndingBalanceCents': 50000,
+      'confirmed': true,
+    });
+    expect(legacyRec.otherAccount, isNull);
+
+    final matchedLedger = CongregationMonthlyLedger(
+      monthKey: '2026-12',
+      saldoExtratoBancarioCents: 109620,
+      saldoExtratoBetelCents: 13500,
+      saldoContaS26Cents: 109620,
+      saldoOutraContaS26Cents: 13500,
+      saldoS26Cents: 123120,
+      remessaViaBetelCents: 23000,
+      remessaViaBancoCents: 0,
+      to62EnviadoNoPrazo: true,
+      reconciliation: mainRec,
+    );
+    expect(matchedLedger.effectiveSaldoContaS26Cents, 109620);
+    expect(matchedLedger.totalRemessaCents, 23000);
+    expect(matchedLedger.alerts(hasSignedBankStatement: true), isEmpty);
+
+    // Mismatched Outra Conta (Betel) must raise explicit alert!
+    final mismatched = matchedLedger.copyWith(saldoOutraContaS26Cents: 20000);
+    final alerts = mismatched.alerts(hasSignedBankStatement: true);
+    expect(alerts.any((a) => a.contains('Outra Conta (Betel)')), isTrue);
+  });
+
+  test('PdfTextExtractor parses Dec/2026+ S-26 with Betel deposit, remittance split and Resumo CONTA/OUTRA CONTA', () {
+    const decS26 = '''
+FOLHA DE CONTAS (S-26)
+Congregacao Modelo (12345) dezembro de 2026
+10 Obra mundial O 50,00
+10 Congregacao C 50,00
+10 Donativos depositados (caixas de donativos) D 100,00 100,00
+22 Donativo eletronico CE 180,00
+23 Electronic Contribution - 844410 (31/12/2026) CE 365,00
+26 Pagamento em loja G 76,50
+31 Electronic Contribution Applied to Remittance - 844410 (31/12/2026) 230,00
+31 Deposit to Account - 844410 (31/12/2026) D 135,00 135,00
+31 Para Betel - #844410 (01/01/2027) 230,00 0,00
+Obra mundial (50,00)
+Resolucao mensal (180,00) G
+De donativos eletronicos 230,00
+Da conta principal da congregacao 0,00
+RESUMO
+ENTRADAS
+Saldo do mes anterior 0,00
+ENTRADA 515,00 +
+SAIDA 515,00 -
+Total 0,00
+CONTA
+Saldo do mes anterior 1.213,54
+Total 1.096,20
+OUTRA CONTA
+Saldo do mes anterior 0,00
+Total 135,00
+SALDO DISPONIVEL NO FINAL DO MES
+1.231,20
+''';
+    final parsed = PdfTextExtractor.parseAccountPdf(
+      Uint8List(0),
+      fileName: 'S-26.pdf',
+      preExtractedText: decS26,
+    );
+    expect(parsed.detectedForm, 'S-26');
+    expect(parsed.detectedMonthKey, '2026-12');
+    expect(parsed.fundosBetelCents, 13500);
+    expect(parsed.remessaViaBetelCents, 23000);
+    expect(parsed.remessaViaBancoCents, 0);
+    expect(parsed.to62ConfirmationRef, '#844410');
+    expect(parsed.saldoContaS26Cents, 109620);
+    expect(parsed.saldoOutraContaS26Cents, 13500);
+    expect(parsed.saldoFinalCents, 123120);
+    expect(parsed.diferencaDonativosS26Cents, 0);
+  });
+
+  test('detectConfrontoLayout detects split 2-column Dec/2026+ layout, shifted page-3/4 layout, and legacy 1-column layout', () {
+    Uint8List buildSyntheticPdf(List<String> pageStreams) {
+      // Builds a valid minimal PDF-1.4 with /MediaBox [0 0 595.28 841.89] and uncompressed streams.
+      final buf = StringBuffer();
+      buf.writeln('%PDF-1.4');
+      final offsets = <int>[0];
+      void writeObj(int id, String body) {
+        offsets.add(buf.length);
+        buf.writeln('$id 0 obj');
+        buf.writeln(body);
+        buf.writeln('endobj');
+      }
+
+      final pageIds = <int>[];
+      int nextId = 3;
+      final pageContentPairs = <(int, int)>[];
+      for (int i = 0; i < pageStreams.length; i++) {
+        final pId = nextId++;
+        final cId = nextId++;
+        pageIds.add(pId);
+        pageContentPairs.add((pId, cId));
+      }
+
+      writeObj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+      writeObj(
+        2,
+        '<< /Type /Pages /MediaBox [0 0 595.28 841.89] /Kids [${pageIds.map((id) => '$id 0 R').join(' ')}] /Count ${pageIds.length} >>',
+      );
+      for (int i = 0; i < pageContentPairs.length; i++) {
+        final (pId, cId) = pageContentPairs[i];
+        writeObj(
+          pId,
+          '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 $nextId 0 R >> >> /Contents $cId 0 R >>',
+        );
+        final st = pageStreams[i];
+        writeObj(cId, '<< /Length ${st.length} >>\nstream\n$st\nendstream');
+      }
+      writeObj(
+        nextId,
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      );
+
+      final xrefOffset = buf.length;
+      buf.writeln('xref');
+      buf.writeln('0 ${offsets.length}');
+      buf.writeln('0000000000 65535 f ');
+      for (int i = 1; i < offsets.length; i++) {
+        buf.writeln('${offsets[i].toString().padLeft(10, '0')} 00000 n ');
+      }
+      buf.writeln('trailer << /Size ${offsets.length} /Root 1 0 R >>');
+      buf.writeln('startxref');
+      buf.writeln('$xrefOffset');
+      buf.writeln('%%EOF');
+      return Uint8List.fromList(latin1.encode(buf.toString()));
+    }
+
+    String textAt(double nx, double ny, String text) {
+      final px = (nx * 595.28).toStringAsFixed(2);
+      final py = ((1 - ny) * 841.89).toStringAsFixed(2);
+      return 'BT /F1 8 Tf 1 0 0 1 $px $py Tm ($text) Tj ET\n';
+    }
+
+    String lineAt(double nx0, double nx1, double ny) {
+      final x = (nx0 * 595.28).toStringAsFixed(2);
+      final y = ((1 - ny) * 841.89).toStringAsFixed(2);
+      final w = ((nx1 - nx0) * 595.28).toStringAsFixed(2);
+      return '$x $y $w 0.75 re f\n';
+    }
+
+    String buildTwoColStartPage(double yShift) {
+      final sb = StringBuffer();
+      sb.write(textAt(0.22, 0.25 + yShift, 'CONFRONTO'));
+      sb.write(textAt(0.20, 0.27 + yShift, 'CONTA BANCARIA'));
+      sb.write(textAt(0.58, 0.25 + yShift, 'CONFRONTO DE OUTRA CONTA'));
+      sb.write(textAt(0.60, 0.27 + yShift, 'FUNDOS MANTIDOS EM BETEL'));
+
+      sb.write(textAt(0.095, 0.30 + yShift, 'Data do preenchimento:'));
+      sb.write(lineAt(0.25, 0.45, 0.30 + yShift));
+      sb.write(textAt(0.57, 0.30 + yShift, 'Data do preenchimento:'));
+      sb.write(textAt(0.72, 0.30 + yShift, '________________________'));
+
+      for (final (num, dy) in [(1, 0.34), (2, 0.38), (3, 0.42), (4, 0.46)]) {
+        sb.write(textAt(0.095, dy + yShift, '$num. Item $num'));
+        sb.write(lineAt(0.33, 0.45, dy + yShift + 0.01));
+        sb.write(textAt(0.54, dy + yShift, '$num. Item $num'));
+        sb.write(lineAt(0.78, 0.90, dy + yShift + 0.01));
+      }
+      sb.write(textAt(0.095, 0.50 + yShift, '5. Transferencias'));
+      sb.write(textAt(0.14, 0.53 + yShift, 'Valor'));
+      sb.write(textAt(0.54, 0.50 + yShift, '5. Saques'));
+      sb.write(textAt(0.58, 0.53 + yShift, 'Descricao Valor'));
+      for (int r = 0; r < 3; r++) {
+        final ry = 0.57 + yShift + r * 0.03;
+        sb.write(lineAt(0.11, 0.29, ry));
+        sb.write(lineAt(0.31, 0.42, ry));
+        sb.write(lineAt(0.55, 0.73, ry));
+        sb.write(lineAt(0.75, 0.87, ry));
+      }
+      sb.write(textAt(0.095, 0.69 + yShift, '6. Total'));
+      sb.write(lineAt(0.33, 0.45, 0.70 + yShift));
+      sb.write(textAt(0.54, 0.69 + yShift, '6. Total'));
+      sb.write(lineAt(0.78, 0.90, 0.70 + yShift));
+      sb.write(textAt(0.54, 0.74 + yShift, '7. Juros'));
+      sb.write(lineAt(0.78, 0.90, 0.75 + yShift));
+      sb.write(textAt(0.54, 0.79 + yShift, '8. Saldo apos confronto'));
+      sb.write(lineAt(0.78, 0.90, 0.80 + yShift));
+      return sb.toString();
+    }
+
+    String buildTwoColContPage() {
+      final sb = StringBuffer();
+      sb.write(textAt(0.095, 0.06, '7. Juros bancarios'));
+      sb.write(lineAt(0.33, 0.45, 0.07));
+      sb.write(textAt(0.095, 0.10, '8. Donativos eletronicos'));
+      sb.write(lineAt(0.33, 0.45, 0.11));
+      sb.write(textAt(0.095, 0.14, '9. Saldo apos confronto [Subtraia]'));
+      sb.write(lineAt(0.33, 0.45, 0.15));
+      sb.write(
+        textAt(0.10, 0.19, '(O valor no item 9 deve ser igual a R\$ 1.096,20)'),
+      );
+      sb.write(
+        textAt(0.55, 0.06, '(O valor no item 8 deve ser igual a R\$ 135,00)'),
+      );
+      sb.write(textAt(0.20, 0.28, 'RESUMO'));
+      sb.write(textAt(0.09, 0.34, 'CONTA'));
+      sb.write(textAt(0.11, 0.38, 'Total 1.096,20'));
+      sb.write(textAt(0.09, 0.44, 'OUTRA CONTA'));
+      sb.write(textAt(0.11, 0.48, 'Total 135,00'));
+      sb.write(textAt(0.09, 0.54, 'SALDO DISPONIVEL NO FINAL DO MES 1.231,20'));
+      return sb.toString();
+    }
+
+    // Case A: Dec/2026+ split across pages 2 & 3 (indices 1 & 2)
+    final decPdf = buildSyntheticPdf([
+      textAt(0.1, 0.08, 'FOLHA DE CONTAS (S-26)'),
+      buildTwoColStartPage(0.0),
+      buildTwoColContPage(),
+    ]);
+    final decLayout = PdfTextExtractor.detectConfrontoLayout(decPdf);
+    expect(decLayout.hasOtherAccount, isTrue);
+    expect(decLayout.detectedByStructure, isTrue);
+    expect(decLayout.affectedPageIndices, [1, 2]);
+    expect(decLayout.mainAccount.itemSlots.length, 8);
+    expect(decLayout.mainAccount.itemSlots[7]!.pageIndex, 2);
+    expect(decLayout.mainAccount.itemSlots[9]!.pageIndex, 2);
+    expect(decLayout.otherAccount!.dateSlot, isNotNull);
+    expect(decLayout.otherAccount!.itemSlots.length, 7);
+    expect(decLayout.otherAccount!.item5Rows.length, 3);
+    expect(decLayout.resumoContaTotalCents, 109620);
+    expect(decLayout.resumoOutraContaTotalCents, 13500);
+
+    // Case B: Longer month shifts Confronto down by +0.08 and onto pages 3 & 4 (indices 2 & 3)
+    final shiftedPdf = buildSyntheticPdf([
+      textAt(0.1, 0.08, 'FOLHA DE CONTAS (S-26) pag 1'),
+      textAt(0.1, 0.08, 'FOLHA DE CONTAS (S-26) pag 2'),
+      buildTwoColStartPage(0.08),
+      buildTwoColContPage(),
+    ]);
+    final shiftedLayout = PdfTextExtractor.detectConfrontoLayout(shiftedPdf);
+    expect(shiftedLayout.affectedPageIndices, [2, 3]);
+    expect(
+      shiftedLayout.mainAccount.itemSlots[1]!.lineY,
+      closeTo(decLayout.mainAccount.itemSlots[1]!.lineY + 0.08, 0.005),
+    );
+
+    // Case C: Legacy pre-Dec/2026 single-column layout (no OUTRA CONTA)
+    final legacyPage2 = StringBuffer()
+      ..write(textAt(0.20, 0.14, 'CONFRONTO'))
+      ..write(textAt(0.18, 0.17, 'CONTA BANCARIA'))
+      ..write(textAt(0.095, 0.21, 'Data do preenchimento:'))
+      ..write(lineAt(0.25, 0.45, 0.21))
+      ..write(textAt(0.095, 0.25, '1. Saldo final'))
+      ..write(lineAt(0.33, 0.45, 0.26))
+      ..write(textAt(0.095, 0.30, '2. Depositos'))
+      ..write(lineAt(0.33, 0.45, 0.31))
+      ..write(textAt(0.095, 0.35, '3. Taxas'))
+      ..write(lineAt(0.33, 0.45, 0.36))
+      ..write(textAt(0.095, 0.40, '4. Total'))
+      ..write(lineAt(0.33, 0.45, 0.41))
+      ..write(textAt(0.095, 0.45, '5. Transferencias'))
+      ..write(lineAt(0.11, 0.29, 0.50))
+      ..write(lineAt(0.31, 0.42, 0.50))
+      ..write(textAt(0.095, 0.56, '6. Total'))
+      ..write(lineAt(0.33, 0.45, 0.57))
+      ..write(textAt(0.095, 0.61, '7. Juros'))
+      ..write(lineAt(0.33, 0.45, 0.62))
+      ..write(textAt(0.095, 0.66, '8. Donativos'))
+      ..write(lineAt(0.33, 0.45, 0.67))
+      ..write(textAt(0.095, 0.71, '9. Saldo apos confronto'))
+      ..write(lineAt(0.33, 0.45, 0.72));
+    final legacyPdf = buildSyntheticPdf([
+      textAt(0.1, 0.08, 'FOLHA DE CONTAS (S-26)'),
+      legacyPage2.toString(),
+    ]);
+    final legacyLayout = PdfTextExtractor.detectConfrontoLayout(legacyPdf);
+    expect(legacyLayout.hasOtherAccount, isFalse);
+    expect(legacyLayout.detectedByStructure, isTrue);
+    expect(legacyLayout.affectedPageIndices, [1]);
+    expect(legacyLayout.mainAccount.itemSlots.length, 8);
+    expect(legacyLayout.mainAccount.itemSlots[9]!.lineY, closeTo(0.72, 0.005));
+    expect(legacyLayout.otherAccount, isNull);
+  });
 }

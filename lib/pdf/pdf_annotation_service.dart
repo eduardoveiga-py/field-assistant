@@ -6,6 +6,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
+import '../hourglass/pdf_text_extractor.dart';
 import '../official_docs/official_doc_fonts.dart';
 import 'web_pdf_rasterizer.dart';
 
@@ -39,6 +40,8 @@ class PdfOverlayAnnotation {
   final double fontSizePt;
   final int colorArgb;
   final bool bold;
+  final double? boxWidthScale;
+  final bool alignRight;
 
   const PdfOverlayAnnotation({
     required this.id,
@@ -53,6 +56,8 @@ class PdfOverlayAnnotation {
     this.fontSizePt = 11,
     this.colorArgb = 0xFF0F2C59,
     this.bold = false,
+    this.boxWidthScale,
+    this.alignRight = false,
   });
 
   PdfOverlayAnnotation copyWith({
@@ -68,6 +73,8 @@ class PdfOverlayAnnotation {
     double? fontSizePt,
     int? colorArgb,
     bool? bold,
+    double? boxWidthScale,
+    bool? alignRight,
   }) {
     return PdfOverlayAnnotation(
       id: id ?? this.id,
@@ -82,6 +89,8 @@ class PdfOverlayAnnotation {
       fontSizePt: fontSizePt ?? this.fontSizePt,
       colorArgb: colorArgb ?? this.colorArgb,
       bold: bold ?? this.bold,
+      boxWidthScale: boxWidthScale ?? this.boxWidthScale,
+      alignRight: alignRight ?? this.alignRight,
     );
   }
 }
@@ -372,6 +381,262 @@ class PdfAnnotationService {
       annotations: annotations,
       targetPageIndex: resolvedPageIndex,
     );
+  }
+
+  /// Constrói todas as anotações de texto usando as **coordenadas exatas detectadas dinamicamente**
+  /// via [PdfTextExtractor.detectConfrontoLayout]:
+  /// - Funciona para **layout legado** (coluna única, até Nov/2026) e **novo** (duas colunas, Dez/2026+);
+  /// - Acompanha **deslocamento vertical** (folhas de contas maiores ou menores) e **quebras entre páginas**;
+  /// - Alinha valores monetários à direita dentro da largura exata da linha (sem invadir `+`/`–`).
+  static List<PdfOverlayAnnotation> buildConfrontoAnnotationsFromLayout({
+    required PdfConfrontoLayout layout,
+    required String filledDate,
+    required String item1Formatted,
+    required String item2Formatted,
+    required String item3Formatted,
+    required String item4Formatted,
+    required List<({String reference, String amountFormatted})> item5Rows,
+    required String item6Formatted,
+    required String item7Formatted,
+    required String item8Formatted,
+    required String item9Formatted,
+    String? otherFilledDate,
+    String? otherItem1Formatted,
+    String? otherItem2Formatted,
+    String? otherItem3Formatted,
+    String? otherItem4Formatted,
+    List<({String reference, String amountFormatted})> otherItem5Rows =
+        const [],
+    String? otherItem6Formatted,
+    String? otherItem7Formatted,
+    String? otherItem8Formatted,
+    int? fallbackPageIndex,
+    int inkColorArgb = 0xFF0F2C59,
+  }) {
+    if (!layout.detectedByStructure) {
+      return buildConfrontoAnnotationsOnS26Page2(
+        filledDate: filledDate,
+        item1Formatted: item1Formatted,
+        item2Formatted: item2Formatted,
+        item3Formatted: item3Formatted,
+        item4Formatted: item4Formatted,
+        item5Rows: item5Rows,
+        item6Formatted: item6Formatted,
+        item7Formatted: item7Formatted,
+        item8Formatted: item8Formatted,
+        item9Formatted: item9Formatted,
+        pageIndex: fallbackPageIndex ?? layout.primaryPageIndex,
+        inkColorArgb: inkColorArgb,
+      );
+    }
+
+    const double baselineOffset = 0.0128;
+
+    PdfOverlayAnnotation onSlot(
+      String id,
+      PdfConfrontoFieldSlot slot,
+      String value, {
+      double fontSize = 8.0,
+      bool bold = false,
+      bool alignRight = true,
+    }) {
+      final w = slot.width.clamp(0.05, 0.32).toDouble();
+      return PdfOverlayAnnotation(
+        id: id,
+        pageIndex: slot.pageIndex,
+        kind: PdfOverlayKind.text,
+        posX: slot.x0.clamp(0.0, 0.94).toDouble(),
+        posY: (slot.lineY - baselineOffset).clamp(0.0, 0.96).toDouble(),
+        boxWidthScale: w,
+        alignRight: alignRight,
+        text: value,
+        fontSizePt: fontSize,
+        colorArgb: inkColorArgb,
+        bold: bold,
+      );
+    }
+
+    final out = <PdfOverlayAnnotation>[];
+
+    void fillSection({
+      required String prefix,
+      required PdfConfrontoSectionLayout sec,
+      required String date,
+      required Map<int, String> values,
+      required Set<int> boldItems,
+      required List<({String reference, String amountFormatted})> rows,
+    }) {
+      if (sec.dateSlot != null && date.trim().isNotEmpty) {
+        out.add(
+          onSlot(
+            '${prefix}_date',
+            sec.dateSlot!,
+            date.trim(),
+            fontSize: 8.2,
+            alignRight: false,
+          ),
+        );
+      }
+      for (final entry in values.entries) {
+        final slot = sec.itemSlots[entry.key];
+        if (slot == null) continue;
+        out.add(
+          onSlot(
+            '${prefix}_i${entry.key}',
+            slot,
+            entry.value,
+            fontSize: 8.0,
+            bold: boldItems.contains(entry.key),
+            alignRight: true,
+          ),
+        );
+      }
+      for (int i = 0; i < rows.length && i < sec.item5Rows.length; i++) {
+        final rSlot = sec.item5Rows[i];
+        final refW = (rSlot.refX1 - rSlot.refX0).clamp(0.06, 0.28).toDouble();
+        final valW = (rSlot.valX1 - rSlot.valX0).clamp(0.05, 0.20).toDouble();
+        final y = (rSlot.lineY - 0.0118).clamp(0.0, 0.96).toDouble();
+        out.add(
+          PdfOverlayAnnotation(
+            id: '${prefix}_i5_ref_$i',
+            pageIndex: rSlot.pageIndex,
+            kind: PdfOverlayKind.text,
+            posX: rSlot.refX0.clamp(0.0, 0.92).toDouble(),
+            posY: y,
+            boxWidthScale: refW,
+            alignRight: false,
+            text: _truncate(rows[i].reference, 30),
+            fontSizePt: 7.3,
+            colorArgb: inkColorArgb,
+          ),
+        );
+        out.add(
+          PdfOverlayAnnotation(
+            id: '${prefix}_i5_val_$i',
+            pageIndex: rSlot.pageIndex,
+            kind: PdfOverlayKind.text,
+            posX: rSlot.valX0.clamp(0.0, 0.94).toDouble(),
+            posY: y,
+            boxWidthScale: valW,
+            alignRight: true,
+            text: rows[i].amountFormatted,
+            fontSizePt: 7.6,
+            colorArgb: inkColorArgb,
+          ),
+        );
+      }
+    }
+
+    // Coluna principal: CONFRONTO — CONTA BANCÁRIA (itens 1–9)
+    fillSection(
+      prefix: 's26',
+      sec: layout.mainAccount,
+      date: filledDate,
+      values: {
+        1: item1Formatted,
+        2: item2Formatted,
+        3: item3Formatted,
+        4: item4Formatted,
+        6: item6Formatted,
+        7: item7Formatted,
+        8: item8Formatted,
+        9: item9Formatted,
+      },
+      boldItems: const {1, 4, 6, 9},
+      rows: item5Rows,
+    );
+
+    // Coluna direita (Dez/2026+): CONFRONTO DE OUTRA CONTA — FUNDOS MANTIDOS EM BETEL (itens 1–8)
+    final otherSec = layout.otherAccount;
+    final hasOtherValues =
+        otherItem1Formatted != null ||
+        otherItem2Formatted != null ||
+        otherItem3Formatted != null ||
+        otherItem4Formatted != null ||
+        otherItem5Rows.isNotEmpty ||
+        otherItem6Formatted != null ||
+        otherItem7Formatted != null ||
+        otherItem8Formatted != null;
+    if (layout.hasOtherAccount && otherSec != null && hasOtherValues) {
+      fillSection(
+        prefix: 's26_other',
+        sec: otherSec,
+        date: otherFilledDate ?? filledDate,
+        values: {
+          1: ?otherItem1Formatted,
+          2: ?otherItem2Formatted,
+          3: ?otherItem3Formatted,
+          4: ?otherItem4Formatted,
+          6: ?otherItem6Formatted,
+          7: ?otherItem7Formatted,
+          8: ?otherItem8Formatted,
+        },
+        boldItems: const {1, 4, 6, 8},
+        rows: otherItem5Rows,
+      );
+    }
+
+    return out;
+  }
+
+  /// Estampa os dados de Confronto (Conta Bancária + opcional Outra Conta/Betel)
+  /// nas posições exatas detectadas em **todas as páginas afetadas** do `S-26`.
+  static Future<Uint8List> stampConfrontoOnS26WithLayout({
+    required List<RasterizedPdfPage> pages,
+    required PdfConfrontoLayout layout,
+    required String filledDate,
+    required String item1Formatted,
+    required String item2Formatted,
+    required String item3Formatted,
+    required String item4Formatted,
+    required List<({String reference, String amountFormatted})> item5Rows,
+    required String item6Formatted,
+    required String item7Formatted,
+    required String item8Formatted,
+    required String item9Formatted,
+    String? otherFilledDate,
+    String? otherItem1Formatted,
+    String? otherItem2Formatted,
+    String? otherItem3Formatted,
+    String? otherItem4Formatted,
+    List<({String reference, String amountFormatted})> otherItem5Rows =
+        const [],
+    String? otherItem6Formatted,
+    String? otherItem7Formatted,
+    String? otherItem8Formatted,
+    int? fallbackPageIndex,
+    int inkColorArgb = 0xFF0F2C59,
+  }) async {
+    if (pages.length < 2) {
+      throw StateError(
+        'O PDF do S-26 selecionado possui apenas ${pages.length} página(s); a folha de Confronto fica a partir da página 2.',
+      );
+    }
+    final annotations = buildConfrontoAnnotationsFromLayout(
+      layout: layout,
+      filledDate: filledDate,
+      item1Formatted: item1Formatted,
+      item2Formatted: item2Formatted,
+      item3Formatted: item3Formatted,
+      item4Formatted: item4Formatted,
+      item5Rows: item5Rows,
+      item6Formatted: item6Formatted,
+      item7Formatted: item7Formatted,
+      item8Formatted: item8Formatted,
+      item9Formatted: item9Formatted,
+      otherFilledDate: otherFilledDate,
+      otherItem1Formatted: otherItem1Formatted,
+      otherItem2Formatted: otherItem2Formatted,
+      otherItem3Formatted: otherItem3Formatted,
+      otherItem4Formatted: otherItem4Formatted,
+      otherItem5Rows: otherItem5Rows,
+      otherItem6Formatted: otherItem6Formatted,
+      otherItem7Formatted: otherItem7Formatted,
+      otherItem8Formatted: otherItem8Formatted,
+      fallbackPageIndex: fallbackPageIndex,
+      inkColorArgb: inkColorArgb,
+    );
+    return buildSignedPdfFromPages(pages: pages, annotations: annotations);
   }
 
   static String _truncate(String s, int maxLen) {
@@ -710,18 +975,38 @@ class PdfAnnotationService {
     if (textValue.isEmpty) return pw.SizedBox.shrink();
 
     final pdfColor = PdfColor.fromInt(ann.colorArgb);
-    return pw.Positioned(
-      left: left,
-      top: top,
-      child: pw.Text(
-        textValue,
-        style: pw.TextStyle(
-          color: pdfColor,
-          fontSize: ann.fontSizePt.clamp(6.0, 48.0).toDouble(),
-          fontWeight: ann.bold ? pw.FontWeight.bold : pw.FontWeight.normal,
-        ),
+    final textWidget = pw.Text(
+      textValue,
+      maxLines: 1,
+      style: pw.TextStyle(
+        color: pdfColor,
+        fontSize: ann.fontSizePt.clamp(6.0, 48.0).toDouble(),
+        fontWeight: ann.bold ? pw.FontWeight.bold : pw.FontWeight.normal,
       ),
     );
+    final boxW = ann.boxWidthScale;
+    if (boxW != null && boxW > 0) {
+      final wPt = (boxW.clamp(0.03, 0.90).toDouble()) * pageWidthPt;
+      final alignment = ann.alignRight
+          ? pw.Alignment.centerRight
+          : pw.Alignment.centerLeft;
+      return pw.Positioned(
+        left: left,
+        top: top,
+        child: pw.SizedBox(
+          width: wPt,
+          child: pw.Align(
+            alignment: alignment,
+            child: pw.FittedBox(
+              fit: pw.BoxFit.scaleDown,
+              alignment: alignment,
+              child: textWidget,
+            ),
+          ),
+        ),
+      );
+    }
+    return pw.Positioned(left: left, top: top, child: textWidget);
   }
 
   /// Gira uma imagem 90° no sentido horário (100% offline, via `dart:ui`).
