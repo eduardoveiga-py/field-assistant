@@ -20,6 +20,8 @@ import '../../../hourglass/hourglass_models.dart';
 import '../../../hourglass/pdf_text_extractor.dart';
 import '../../../hourglass/reliable_file_picker.dart';
 import '../../../hourglass/s24_receipt_service.dart';
+import '../../../hourglass/s27b_domain_validators.dart';
+import '../../../hourglass/statement_reconciliation_engine.dart';
 import '../../../notifications/local_reminder_service.dart';
 import '../../../official_docs/official_doc_models.dart';
 import '../../../pdf/pdf_annotation_service.dart';
@@ -293,7 +295,18 @@ class _CongregationAccountsTabState
         preExtractedText: preText,
       );
       if (parsed.hasSuggestedValues) {
-        final mk = parsed.detectedMonthKey ?? fallbackMonthKey;
+        final detected = parsed.detectedMonthKey;
+        final isStatement =
+            parsed.detectedForm == 'Extrato' || parsed.detectedForm == 'Betel';
+        final mk =
+            (isStatement && detected != null && detected != fallbackMonthKey)
+            ? fallbackMonthKey
+            : (detected ?? fallbackMonthKey);
+        if (detected != null && detected != fallbackMonthKey && isStatement) {
+          _snack(
+            'Atenção: "$fileName" indica período $detected, divergente da pasta $fallbackMonthKey. Verifique o corte do mês antes de confirmar o Confronto.',
+          );
+        }
         final state = await _repo.loadState();
         final current =
             state.monthlyLedgers[mk] ?? CongregationMonthlyLedger(monthKey: mk);
@@ -563,7 +576,7 @@ class _CongregationAccountsTabState
           );
           final targetConta = ledger.effectiveSaldoContaS26Cents;
           final diffConta = rec.item9ReconciledBalanceCents - targetConta;
-          final matchedConta = targetConta > 0 && diffConta == 0;
+          final matchedConta = diffConta == 0;
 
           final targetOutra = ledger.saldoOutraContaS26Cents;
           final diffOutra = otherRec != null
@@ -692,6 +705,10 @@ class _CongregationAccountsTabState
                     ),
                     if (isNewRule) ...[
                       SegmentedButton<int>(
+                        showSelectedIcon: false,
+                        style: const ButtonStyle(
+                          visualDensity: VisualDensity.compact,
+                        ),
                         segments: [
                           ButtonSegment(
                             value: 0,
@@ -955,18 +972,30 @@ class _CongregationAccountsTabState
       ),
     );
     if (resultAction == null || resultAction == 'cancel') return;
-    final finalOther = isNewRule
+    final otherItem1 = _parseCentsInput(other1Ctrl.text);
+    final otherItem2 = _parseCentsInput(other2Ctrl.text);
+    final otherItem3 = _parseCentsInput(other3Ctrl.text);
+    final otherItem7 = _parseCentsInput(other7Ctrl.text);
+    final otherDraft = isNewRule
         ? CongregationOtherAccountReconciliation(
             filledDate: otherDateCtrl.text.trim(),
-            item1EndingBalanceCents: _parseCentsInput(other1Ctrl.text),
-            item2DepositsNotInStatementCents: _parseCentsInput(other2Ctrl.text),
-            item3UnrecordedFeesCents: _parseCentsInput(other3Ctrl.text),
+            item1EndingBalanceCents: otherItem1,
+            item2DepositsNotInStatementCents: otherItem2,
+            item3UnrecordedFeesCents: otherItem3,
             item5UnrecordedWithdrawals: initialOtherWithdrawals,
-            item7UnrecordedInterestCents: _parseCentsInput(other7Ctrl.text),
-            confirmed: true,
+            item7UnrecordedInterestCents: otherItem7,
+            confirmed: false,
           )
         : existingOther;
-    final finalRec = CongregationBankReconciliation(
+    final otherMatched =
+        !isNewRule ||
+        (otherDraft != null &&
+            otherDraft.item8ReconciledBalanceCents ==
+                ledger.saldoOutraContaS26Cents);
+    final finalOther = isNewRule
+        ? otherDraft?.copyWith(confirmed: otherMatched)
+        : existingOther;
+    final bankDraft = CongregationBankReconciliation(
       filledDate: dateCtrl.text.trim(),
       item1BankEndingBalanceCents: _parseCentsInput(item1Ctrl.text),
       item2DepositsNotInStatementCents: _parseCentsInput(item2Ctrl.text),
@@ -974,9 +1003,13 @@ class _CongregationAccountsTabState
       item5PendingTransfers: initialPending,
       item7UnrecordedInterestCents: _parseCentsInput(item7Ctrl.text),
       item8UnrecordedElectronicDonationsCents: _parseCentsInput(item8Ctrl.text),
-      confirmed: true,
+      confirmed: false,
       otherAccount: finalOther,
     );
+    final bankMatched =
+        bankDraft.item9ReconciledBalanceCents ==
+        ledger.effectiveSaldoContaS26Cents;
+    final finalRec = bankDraft.copyWith(confirmed: bankMatched);
     await _repo.saveMonthlyLedger(
       ledger.copyWith(
         reconciliation: finalRec,
@@ -989,7 +1022,9 @@ class _CongregationAccountsTabState
       return;
     }
     _snack(
-      'Confronto bancário salvo para ${CongregationAccountsState.monthLabel(monthKey)}!',
+      bankMatched && otherMatched
+          ? 'Confronto confirmado para ${CongregationAccountsState.monthLabel(monthKey)}!'
+          : 'Rascunho do Confronto salvo com pendência de diferença (não confirmado ainda).',
     );
   }
 
@@ -1087,6 +1122,49 @@ class _CongregationAccountsTabState
 
       // 1. Detecção dinâmica vetorial (posições exatas, layout antigo/novo e quebras de página).
       final layout = PdfTextExtractor.detectConfrontoLayout(srcBytes);
+      // Trava obrigatória (§§ 38–39): valida contra o Resumo CONTA / OUTRA CONTA do PDF alvo.
+      if (layout.resumoContaTotalCents != null ||
+          layout.resumoOutraContaTotalCents != null) {
+        final lock = S27bDomainValidators.validateConfrontoBeforeStamp(
+          monthKey: monthKey,
+          reconciliation: rec,
+          targetResumoContaCents: layout.resumoContaTotalCents,
+          targetResumoOutraContaCents: layout.resumoOutraContaTotalCents,
+        );
+        if (!lock.canStamp) {
+          if (mounted) {
+            setState(() => _busy = false);
+            await showDialog<void>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Carimbo bloqueado (§§ 38–39)'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'O Confronto não fecha com o Resumo do PDF S-26 alvo:',
+                    ),
+                    const SizedBox(height: 8),
+                    for (final reason in lock.blockingReasons)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text('• $reason'),
+                      ),
+                  ],
+                ),
+                actions: [
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Revisar Confronto'),
+                  ),
+                ],
+              ),
+            );
+          }
+          return;
+        }
+      }
       int fallbackPageIndex = layout.primaryPageIndex.clamp(
         0,
         pages.length - 1,
@@ -2763,13 +2841,39 @@ class _CongregationAccountsTabState
                                           color: Colors.redAccent,
                                         ),
                                         onPressed: () async {
-                                          final nextList = currentState
-                                              .s24ReceiptsJson
-                                              .where(
-                                                (m) =>
-                                                    m['id']?.toString() != r.id,
-                                              )
-                                              .toList();
+                                          final lockMsg =
+                                              S27bDomainValidators.checkS24DeletionLock(
+                                                monthKey: r.monthKey,
+                                                state: currentState,
+                                              );
+                                          if (lockMsg != null) {
+                                            _snack(lockMsg, error: true);
+                                            return;
+                                          }
+                                          final ok = await showDialog<bool>(
+                                            context: ctx,
+                                            builder: (c) => AlertDialog(
+                                              title: const Text(
+                                                'Excluir recibo S-24?',
+                                              ),
+                                              content: Text(
+                                                'Confirme a exclusão do recibo ${r.type.label} (${r.dateBr}). Esta ação remove o PDF vinculado.',
+                                              ),
+                                              actions: [
+                                                TextButton(
+                                                  onPressed: () =>
+                                                      Navigator.pop(c, false),
+                                                  child: const Text('Cancelar'),
+                                                ),
+                                                FilledButton(
+                                                  onPressed: () =>
+                                                      Navigator.pop(c, true),
+                                                  child: const Text('Excluir'),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                          if (ok != true) return;
                                           if (r.linkedDocId != null &&
                                               r.linkedDocId!.isNotEmpty) {
                                             await _repo.deleteDocument(
@@ -2777,6 +2881,12 @@ class _CongregationAccountsTabState
                                             );
                                           }
                                           final fresh = await _repo.loadState();
+                                          final nextList = fresh.s24ReceiptsJson
+                                              .where(
+                                                (m) =>
+                                                    m['id']?.toString() != r.id,
+                                              )
+                                              .toList();
                                           final updated = fresh.copyWith(
                                             s24ReceiptsJson: nextList,
                                           );
@@ -2931,13 +3041,21 @@ class _CongregationAccountsTabState
                       spacing: 8,
                       runSpacing: 4,
                       children: [
-                        for (final t in S24ReceiptType.values)
+                        for (final t in S24ReceiptType.appSelectableTypes)
                           ChoiceChip(
                             label: Text(t.label),
                             selected: type == t,
                             onSelected: (_) => setDlg(() => type = t),
                           ),
                       ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Ap. E §1: Depósito no cofre e Adiantamento permanecem impressos no formulário, mas não são usados no fluxo do app.',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.grey.shade600,
+                      ),
                     ),
                     const SizedBox(height: 10),
                     _moneyField(
@@ -4660,9 +4778,30 @@ class _CongregationAccountsTabState
         dateBr: dateCtrl.text.trim(),
         placement: placementMode,
       );
+      var finalPdfBytes = result.pdfBytes;
+      final existingCutoffs = StatementCutoffLine.listFromMeta(doc.sourceMeta);
+      if (existingCutoffs.isNotEmpty) {
+        final rubPages = await PdfAnnotationService.rasterizePdf(
+          finalPdfBytes,
+          dpi: 150,
+        );
+        if (rubPages.isNotEmpty) {
+          finalPdfBytes =
+              await StatementCutoffService.applyStatementCutoffsToPdf(
+                pages: rubPages,
+                lines: existingCutoffs,
+                dimOpacity:
+                    (doc.sourceMeta?['statementDimOpacity'] as num?)
+                        ?.toDouble() ??
+                    StatementCutoffService.defaultDimOpacity,
+                dimOutsidePages:
+                    doc.sourceMeta?['statementDimOutsidePages'] != false,
+              );
+        }
+      }
       await _repo.replaceDocumentBytes(
         docId: doc.id,
-        newBytes: result.pdfBytes,
+        newBytes: finalPdfBytes,
         newFileName: doc.fileName,
         signed: true,
       );
@@ -4805,17 +4944,22 @@ class _CongregationAccountsTabState
       }
 
       await _repo.preserveOriginalBytesIfMissing(doc.id, baseBytes);
+      final origSha = StatementReconciliationEngine.computeSha256(baseBytes);
+      final enrichedLines = [
+        for (final l in result.lines) l.copyWith(originalSha256: origSha),
+      ];
       final stampedBytes =
           await StatementCutoffService.applyStatementCutoffsToPdf(
             pages: pages,
-            lines: result.lines,
+            lines: enrichedLines,
             dimOpacity: result.dimOpacity,
             dimOutsidePages: result.dimOutsidePages,
           );
       final updatedMeta = Map<String, dynamic>.from(doc.sourceMeta ?? const {})
-        ..['statementCutoffs'] = [for (final l in result.lines) l.toJson()]
+        ..['statementCutoffs'] = [for (final l in enrichedLines) l.toJson()]
         ..['statementDimOpacity'] = result.dimOpacity
-        ..['statementDimOutsidePages'] = result.dimOutsidePages;
+        ..['statementDimOutsidePages'] = result.dimOutsidePages
+        ..['originalSha256'] = origSha;
       await _repo.replaceDocumentBytes(
         docId: doc.id,
         newBytes: stampedBytes,
@@ -5063,7 +5207,42 @@ class _CongregationAccountsTabState
               size: 18,
               color: Colors.redAccent,
             ),
-            onPressed: () => _repo.deleteDocument(doc.id),
+            onPressed: () async {
+              if (doc.slotKey == 's24_donativos') {
+                final st = await _repo.loadState();
+                final lockMsg = S27bDomainValidators.checkS24DeletionLock(
+                  monthKey: doc.normalizedMonthKey,
+                  state: st,
+                );
+                if (lockMsg != null) {
+                  _snack(lockMsg, error: true);
+                  return;
+                }
+              }
+              if (!mounted) return;
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Remover documento?'),
+                  content: Text(
+                    'Confirme a remoção de "${doc.fileName}". Para documentos errados de meses não auditados, prefira reanexar corrigindo o registro.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancelar'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('Remover'),
+                    ),
+                  ],
+                ),
+              );
+              if (ok == true) {
+                await _repo.deleteDocument(doc.id);
+              }
+            },
           ),
         ],
       ),
