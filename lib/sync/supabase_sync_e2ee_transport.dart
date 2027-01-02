@@ -176,12 +176,35 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
                       true ||
                   recordMap['audio_path']?.toString().startsWith('gdrive://') ==
                       true;
+              final prevDriveRef = table == 'knowledge_documents'
+                  ? await GdriveE2eeMediaBridge.loadReference(
+                      db,
+                      table,
+                      entityId,
+                    )
+                  : null;
               await GdriveE2eeMediaBridge.saveReferenceFromRemotePayload(
                 db,
                 tableName: table,
                 entityId: entityId,
                 remoteRecord: recordMap,
               );
+              if (table == 'knowledge_documents') {
+                final incomingDriveId =
+                    recordMap['e2ee_drive_file_id']?.toString().trim() ?? '';
+                final incomingSha =
+                    recordMap['e2ee_media_sha256']?.toString().trim() ?? '';
+                final changedRemoteMedia =
+                    (incomingDriveId.isNotEmpty &&
+                        incomingDriveId != (prevDriveRef?.fileId ?? '')) ||
+                    (incomingSha.isNotEmpty &&
+                        incomingSha != (prevDriveRef?.sha256 ?? ''));
+                if (changedRemoteMedia) {
+                  removeCachedWebDocumentBytes(entityId);
+                  await _markPendingMediaDownload(table, entityId);
+                  hasEncryptedMediaRef = true;
+                }
+              }
               return _applyRemoteRecord(
                 table: table,
                 remoteRecord: recordMap,
@@ -459,6 +482,17 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
             SupabaseSyncPayloadCodec.sanitizePayload(op.entityType, rawPayload),
           ),
         );
+        // Preserva chaves de protocolo `e2ee_*` em snake_case (ex.: gravadas por
+        // flushPendingDriveUploads), evitando que normalizeRemotePayload as
+        // converta para camelCase e quebre a leitura no dispositivo remoto.
+        for (final entry in rawPayload.entries) {
+          if (entry.key.startsWith('e2ee_')) {
+            cleanPayload.remove(
+              SupabaseSyncPayloadCodec.snakeToCamel(entry.key),
+            );
+            cleanPayload[entry.key] = entry.value;
+          }
+        }
         final localRowMap = await _getLocalMap(tableName, op.entityId);
         if (localRowMap != null && operation != 'DELETE') {
           final isMinimalStub =

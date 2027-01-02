@@ -209,18 +209,27 @@ class GoogleDriveAppDataService {
           contentType: 'application/octet-stream',
         );
 
-        final drive.File result;
+        drive.File? updatedResult;
         if (existingFileId != null && existingFileId.trim().isNotEmpty) {
           // Nota API v3: nunca passar `parents` dentro de files.update.
           final updateMeta = drive.File()
             ..name = remoteName.trim()
             ..appProperties = props;
-          result = await api.files.update(
-            updateMeta,
-            existingFileId.trim(),
-            uploadMedia: media,
-            $fields: 'id,name,size,modifiedTime,appProperties',
-          );
+          try {
+            updatedResult = await api.files.update(
+              updateMeta,
+              existingFileId.trim(),
+              uploadMedia: media,
+              $fields: 'id,name,size,modifiedTime,appProperties',
+            );
+          } on drive.DetailedApiRequestError catch (e) {
+            if (e.status != 404) rethrow;
+            // Se o fileId antigo foi removido no Drive, recria o blob com segurança.
+          }
+        }
+        final drive.File result;
+        if (updatedResult != null) {
+          result = updatedResult;
         } else {
           final createMeta = drive.File()
             ..name = remoteName.trim()
@@ -229,7 +238,11 @@ class GoogleDriveAppDataService {
             ..appProperties = props;
           result = await api.files.create(
             createMeta,
-            uploadMedia: media,
+            uploadMedia: drive.Media(
+              Stream<List<int>>.value(encryptedBytes),
+              encryptedBytes.length,
+              contentType: 'application/octet-stream',
+            ),
             $fields: 'id,name,size,modifiedTime,appProperties',
           );
         }

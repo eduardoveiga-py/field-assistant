@@ -274,6 +274,180 @@ class _HourglassGeoJsonMapDialogState
     return '$cleanCode · $cleanL2';
   }
 
+  Future<void> _quickTransferSingleAddress(
+    HourglassTerritory currentTerritory,
+    HourglassTerritoryAddress address,
+  ) async {
+    final target = await _pickTargetTerritoryForTransfer(currentTerritory);
+    if (target == null || !mounted) return;
+    await ref
+        .read(hourglassRepositoryProvider)
+        .transferTerritoryAddress(
+          addressId: address.id,
+          targetTerritoryId: target.id,
+        );
+    _showSnack(
+      'Endereço "${address.displayTitle}" transferido para ${target.number}.',
+    );
+  }
+
+  Future<void> _showBatchTransferAddressesDialog(
+    HourglassTerritory currentTerritory,
+    List<HourglassTerritoryAddress> allAddresses,
+  ) async {
+    if (allAddresses.isEmpty) return;
+    final ws =
+        ref.read(hourglassWorkspaceStreamProvider).value ??
+        const HourglassWorkspace();
+    final others =
+        ws.territories.where((t) => t.id != currentTerritory.id).toList()..sort(
+          (a, b) => HourglassWorkspace.compareNaturalTerritoryNumber(
+            a.number,
+            b.number,
+          ),
+        );
+    if (others.isEmpty) {
+      _showSnack('Não há outro território disponível para transferência.');
+      return;
+    }
+
+    final selectedIds = <int>{};
+    var query = '';
+    final chosenIds = await showDialog<List<int>>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDState) {
+          final q = query.trim().toLowerCase();
+          final matches = allAddresses.where((a) {
+            if (q.isEmpty) return true;
+            return a.displayTitle.toLowerCase().contains(q) ||
+                a.name.toLowerCase().contains(q) ||
+                a.notes.toLowerCase().contains(q) ||
+                a.tags.any((t) => t.toLowerCase().contains(q));
+          }).toList();
+          return AlertDialog(
+            title: Text('Transferir endereços de ${currentTerritory.number}'),
+            content: SizedBox(
+              width: 440,
+              height: 400,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    onChanged: (v) => setDState(() => query = v),
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.search, size: 18),
+                      hintText: 'Filtrar endereços...',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '${selectedIds.length} selecionado(s)',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(
+                            onPressed: () => setDState(() {
+                              for (final a in matches) {
+                                selectedIds.add(a.id);
+                              }
+                            }),
+                            child: const Text('Todos'),
+                          ),
+                          TextButton(
+                            onPressed: selectedIds.isEmpty
+                                ? null
+                                : () => setDState(selectedIds.clear),
+                            child: const Text('Limpar'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: matches.length,
+                      itemBuilder: (_, idx) {
+                        final a = matches[idx];
+                        final checked = selectedIds.contains(a.id);
+                        return CheckboxListTile(
+                          dense: true,
+                          value: checked,
+                          title: Text(
+                            a.displayTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: a.name.isNotEmpty || a.dnc
+                              ? Text(
+                                  [
+                                    if (a.name.isNotEmpty) a.name,
+                                    if (a.dnc) 'DNC',
+                                  ].join(' · '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                )
+                              : null,
+                          onChanged: (v) => setDState(() {
+                            if (v == true) {
+                              selectedIds.add(a.id);
+                            } else {
+                              selectedIds.remove(a.id);
+                            }
+                          }),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.drive_file_move_outlined, size: 17),
+                label: Text(
+                  selectedIds.isEmpty
+                      ? 'Escolher cartão...'
+                      : 'Transferir (${selectedIds.length})...',
+                ),
+                onPressed: selectedIds.isEmpty
+                    ? null
+                    : () => Navigator.pop(dCtx, selectedIds.toList()),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (chosenIds == null || chosenIds.isEmpty || !mounted) return;
+    final target = await _pickTargetTerritoryForTransfer(currentTerritory);
+    if (target == null || !mounted) return;
+
+    final moved = await ref
+        .read(hourglassRepositoryProvider)
+        .transferManyTerritoryAddresses(
+          addressIds: chosenIds,
+          targetTerritoryId: target.id,
+        );
+    _showSnack('$moved endereço(s) transferido(s) para ${target.number}.');
+  }
+
   Future<HourglassTerritory?> _pickTargetTerritoryForTransfer(
     HourglassTerritory currentTerritory,
   ) async {
@@ -2343,6 +2517,18 @@ class _HourglassGeoJsonMapDialogState
                 onPressed: () =>
                     _confirmAndOrderByRoute(territory, allAddresses),
               ),
+              if (allAddresses.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                ActionChip(
+                  key: const ValueKey('btn_batch_transfer_addresses'),
+                  avatar: const Icon(Icons.drive_file_move_outlined, size: 15),
+                  label: const Text('Transferir'),
+                  onPressed: () => _showBatchTransferAddressesDialog(
+                    territory,
+                    allAddresses,
+                  ),
+                ),
+              ],
               if (availableTags.isNotEmpty) ...[
                 const SizedBox(width: 8),
                 ChoiceChip(
@@ -2557,6 +2743,16 @@ class _HourglassGeoJsonMapDialogState
                                       label: a.displayTitle,
                                     ),
                               ),
+                            IconButton(
+                              tooltip: 'Transferir para outro cartão',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(
+                                Icons.drive_file_move_outlined,
+                                size: 19,
+                              ),
+                              onPressed: () =>
+                                  _quickTransferSingleAddress(territory, a),
+                            ),
                             IconButton(
                               tooltip: a.dnc
                                   ? 'Desmarcar Não Bater (DNC)'

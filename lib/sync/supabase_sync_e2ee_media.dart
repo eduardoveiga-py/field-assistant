@@ -163,6 +163,39 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
     final primaryEmail =
         await GdriveE2eeMediaBridge.resolvePrimaryEmailIfConfigured(db);
     if (useDrivePref && (primaryEmail != null || hasCustomDriveBridge)) {
+      // Evita re-upload duplicado logo após flushPendingDriveUploads quando o
+      // payload já aponta para o fileId salvo e não houve edição local posterior.
+      final existingRef = await GdriveE2eeMediaBridge.loadReference(
+        db,
+        tableName,
+        entityId,
+      );
+      final payloadDriveId = cleanPayload['e2ee_drive_file_id']
+          ?.toString()
+          .trim();
+      final payloadStorage = cleanPayload['e2ee_media_storage']?.toString();
+      final payloadUpdatedAt = DateTime.tryParse(
+        cleanPayload['updatedAt']?.toString() ??
+            cleanPayload['updated_at']?.toString() ??
+            '',
+      )?.toUtc();
+      if (payloadStorage == 'gdrive_appdata' &&
+          existingRef != null &&
+          payloadDriveId == existingRef.fileId &&
+          existingRef.fileId.isNotEmpty &&
+          (payloadUpdatedAt == null ||
+              !payloadUpdatedAt.isAfter(existingRef.updatedAt))) {
+        applyPointerFields?.call('gdrive://$bucket/$mediaId');
+        cleanPayload['e2ee_media_bucket'] = bucket;
+        cleanPayload['e2ee_media_id'] = mediaId;
+        return EncryptedMediaUploadResult(
+          success: true,
+          bucket: bucket,
+          mediaId: mediaId,
+          newVersionId: '',
+        );
+      }
+
       try {
         final driveRef = await gdriveMediaBridge.uploadEncryptedMedia(
           db: db,
@@ -191,6 +224,8 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           newVersionId: '',
         );
       } catch (e, st) {
+        lastMediaTransferError =
+            'Falha ao enviar anexo ao Google Drive ($tableName/$entityId): $e';
         AppLogger.warning(
           'Upload E2EE no Google Drive adiado ($tableName/$entityId); marcado para retentativa sem enviar binário ao Supabase Storage',
           e,
@@ -252,26 +287,115 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
     required String owner,
     bool interactiveDrive = false,
   }) async {
-    final driveRef = await GdriveE2eeMediaBridge.loadReference(
+    final useDrivePref =
+        await MediaSyncPreferenceService.isGoogleDrivePreferred(db);
+    final primaryEmail =
+        await GdriveE2eeMediaBridge.resolvePrimaryEmailIfConfigured(db);
+    final canQueryDrive =
+        useDrivePref && (primaryEmail != null || hasCustomDriveBridge);
+
+    var driveRef = await GdriveE2eeMediaBridge.loadReference(
       db,
       tableName,
       entityId,
     );
+
     if (driveRef != null && driveRef.fileId.isNotEmpty) {
-      return gdriveMediaBridge.downloadDecryptedMedia(
-        db: db,
-        key: key,
-        owner: owner,
-        reference: driveRef,
-        interactive: interactiveDrive,
-      );
+      try {
+        return await gdriveMediaBridge.downloadDecryptedMedia(
+          db: db,
+          key: key,
+          owner: owner,
+          reference: driveRef,
+          interactive: interactiveDrive,
+        );
+      } catch (e, st) {
+        final msg = e.toString().toLowerCase();
+        final isNotFound = msg.contains('404') || msg.contains('not found');
+        if (!isNotFound || !canQueryDrive) {
+          rethrow;
+        }
+        AppLogger.warning(
+          'Ponteiro antigo do Drive retornou 404 ($tableName/$entityId); redescobrindo arquivo mais recente em appDataFolder',
+          e,
+          st,
+        );
+        await GdriveE2eeMediaBridge.deleteReference(db, tableName, entityId);
+        driveRef = null;
+      }
     }
+
+    if (driveRef == null &&
+        useDrivePref &&
+        primaryEmail == null &&
+        !hasCustomDriveBridge) {
+      lastMediaTransferError ??= 'Conta Google Padrão não conectada neste navegador/aparelho. Conecte em Configurações → Google e autorize o Google Drive (drive.appdata) para baixar anexos cifrados.';
+    }
+
+    // Descoberta auto-curativa no appDataFolder caso o ponteiro local ainda não exista.
+    if (driveRef == null && canQueryDrive) {
+      try {
+        driveRef = await gdriveMediaBridge.findLatestMediaReference(
+          db: db,
+          tableName: tableName,
+          entityId: entityId,
+          bucket: bucket,
+          mediaId: mediaId,
+          ownerEmailHint: primaryEmail,
+          interactive: interactiveDrive,
+        );
+        if (driveRef != null && driveRef.fileId.isNotEmpty) {
+          return await gdriveMediaBridge.downloadDecryptedMedia(
+            db: db,
+            key: key,
+            owner: owner,
+            reference: driveRef,
+            interactive: interactiveDrive,
+          );
+        }
+        // Arquivo ainda não existe em appDataFolder do Google Drive.
+        final accountLabel = primaryEmail ?? 'padrão';
+        if (lastMediaTransferError != null &&
+            lastMediaTransferError!.contains('pending_drive_upload')) {
+          lastMediaTransferError =
+              'O registro no servidor ainda indica "pending_drive_upload" e o arquivo também não foi encontrado no Google Drive (appDataFolder) da conta "$accountLabel". Reanexe o arquivo neste aparelho ou abra no aparelho onde o PDF ainda abre e toque em Sincronizar.';
+        } else {
+          lastMediaTransferError ??=
+              'Arquivo não encontrado no Google Drive (appDataFolder) da conta "$accountLabel". Confirme se o envio foi concluído e se ambos usam a mesma Conta Google Padrão.';
+        }
+      } catch (e, st) {
+        lastMediaTransferError =
+            'Não foi possível acessar o Google Drive ($primaryEmail): $e';
+        AppLogger.warning(
+          'Falha na descoberta auto-curativa no Google Drive ($tableName/$entityId)',
+          e,
+          st,
+        );
+      }
+    }
+
     if (transfer == null) {
       throw StateError(
-        'Mídia indisponível sem ponteiro do Google Drive ou cliente Supabase ativo ($tableName/$entityId).',
+        lastMediaTransferError ??
+            'Arquivo ainda não encontrado no Google Drive nem no Supabase ($tableName/$entityId).',
       );
     }
-    return transfer.downloadDecrypted(bucket: bucket, mediaId: mediaId);
+    try {
+      return await transfer.downloadDecrypted(bucket: bucket, mediaId: mediaId);
+    } catch (e) {
+      final errLower = e.toString().toLowerCase();
+      final isStorageNotFound =
+          errLower.contains('nosuchkey') ||
+          errLower.contains('object not found') ||
+          errLower.contains('"statuscode":"404"') ||
+          errLower.contains('statuscode: 404');
+      if (isStorageNotFound &&
+          lastMediaTransferError != null &&
+          lastMediaTransferError!.isNotEmpty) {
+        throw StateError(lastMediaTransferError!);
+      }
+      rethrow;
+    }
   }
 
   Future<Uint8List?> _readKnowledgeDocumentLocalBytes(
@@ -279,6 +403,33 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
   ) async {
     final entityId = doc.id;
     Uint8List? bytes;
+
+    // Para documentos de contas (ou ponteiro virtual doc_bytes://), prioriza
+    // sempre o cache de sessão e app_kv_store (doc_bytes_<id>) para não reenviar
+    // um PDF antigo salvo em disco após uma substituição/estampa.
+    final preferKvBytes =
+        doc.category == 'hourglass_cong_account' ||
+        doc.filePath.startsWith('doc_bytes://');
+
+    Future<Uint8List?> tryReadKvAndRam() async {
+      final cached = getCachedWebDocumentBytes(entityId);
+      if (cached != null && cached.isNotEmpty) return cached;
+      for (final kvKey in ['doc_bytes_$entityId', 'cong_acc_doc_$entityId']) {
+        final kv = await (db.select(
+          db.appKvStore,
+        )..where((t) => t.key.equals(kvKey))).getSingleOrNull();
+        if (kv != null && kv.value.isNotEmpty) {
+          final decoded = _tryDecodeBase64Bytes(kv.value, kvKey);
+          if (decoded != null && decoded.isNotEmpty) return decoded;
+        }
+      }
+      return null;
+    }
+
+    if (preferKvBytes) {
+      bytes = await tryReadKvAndRam();
+      if (bytes != null && bytes.isNotEmpty) return bytes;
+    }
 
     if (doc.filePath.isNotEmpty && !_isRemoteOrVirtualDocPath(doc.filePath)) {
       try {
@@ -296,7 +447,12 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
         doc.fileName.isNotEmpty) {
       final baseDir = await _resolveBaseDocsDir();
       if (baseDir.isNotEmpty) {
+        final safeName = doc.fileName.trim().replaceAll(
+          RegExp(r'[\\/:*?"<>|]'),
+          '_',
+        );
         for (final candidate in [
+          '$baseDir/documents/${entityId}_$safeName',
           '$baseDir/documents/${doc.fileName}',
           '$baseDir/${doc.fileName}',
         ]) {
@@ -313,26 +469,8 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
       }
     }
 
-    if (bytes == null || bytes.isEmpty) {
-      final cached = getCachedWebDocumentBytes(entityId);
-      if (cached != null && cached.isNotEmpty) {
-        bytes = cached;
-      }
-    }
-
-    if (bytes == null || bytes.isEmpty) {
-      for (final kvKey in ['doc_bytes_$entityId', 'cong_acc_doc_$entityId']) {
-        final kv = await (db.select(
-          db.appKvStore,
-        )..where((t) => t.key.equals(kvKey))).getSingleOrNull();
-        if (kv != null && kv.value.isNotEmpty) {
-          final decoded = _tryDecodeBase64Bytes(kv.value, kvKey);
-          if (decoded != null && decoded.isNotEmpty) {
-            bytes = decoded;
-            break;
-          }
-        }
-      }
+    if ((bytes == null || bytes.isEmpty) && !preferKvBytes) {
+      bytes = await tryReadKvAndRam();
     }
 
     return (bytes != null && bytes.isNotEmpty) ? bytes : null;
@@ -378,9 +516,28 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
       }
 
       if (tableName == 'ticuna_words' || tableName == 'ticuna_phrases') {
-        final audioPath =
-            cleanPayload['audio_path']?.toString() ??
-            cleanPayload['audioPath']?.toString();
+        final camelAudio = cleanPayload['audioPath']?.toString();
+        final snakeAudio = cleanPayload['audio_path']?.toString();
+        final hasDrivePointer =
+            cleanPayload['e2ee_media_storage'] == 'gdrive_appdata' &&
+            (cleanPayload['e2ee_drive_file_id']?.toString().trim().isNotEmpty ==
+                true) &&
+            ((camelAudio?.startsWith('gdrive://') == true) ||
+                (snakeAudio?.startsWith('gdrive://') == true));
+        if (hasDrivePointer) {
+          final ptr = camelAudio?.startsWith('gdrive://') == true
+              ? camelAudio!
+              : snakeAudio!;
+          cleanPayload['audioPath'] = ptr;
+          cleanPayload['audio_path'] = ptr;
+          return EncryptedMediaUploadResult(
+            success: true,
+            bucket: 'ticuna_audio',
+            mediaId: '${tableName}_$entityId',
+            newVersionId: '',
+          );
+        }
+        final audioPath = snakeAudio ?? camelAudio;
         if (audioPath != null &&
             audioPath.isNotEmpty &&
             !audioPath.startsWith('http') &&
@@ -495,6 +652,56 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
               newVersionId: '',
             );
           }
+          if (doc.deletedAt != null) {
+            return EncryptedMediaUploadResult.none;
+          }
+          final useDrivePref =
+              await MediaSyncPreferenceService.isGoogleDrivePreferred(db);
+          final primaryEmail =
+              await GdriveE2eeMediaBridge.resolvePrimaryEmailIfConfigured(db);
+          if (useDrivePref && (primaryEmail != null || hasCustomDriveBridge)) {
+            try {
+              final discovered = await gdriveMediaBridge
+                  .findLatestMediaReference(
+                    db: db,
+                    tableName: tableName,
+                    entityId: entityId,
+                    bucket: 'knowledge_vault',
+                    mediaId: entityId,
+                    ownerEmailHint: primaryEmail,
+                  );
+              if (discovered != null && discovered.fileId.isNotEmpty) {
+                cleanPayload['filePath'] =
+                    'gdrive://${discovered.bucket}/${discovered.mediaId}';
+                cleanPayload['e2ee_media_storage'] = 'gdrive_appdata';
+                cleanPayload['e2ee_drive_file_id'] = discovered.fileId;
+                cleanPayload['e2ee_drive_owner_email'] = discovered.ownerEmail;
+                cleanPayload['e2ee_media_sha256'] = discovered.sha256;
+                cleanPayload['e2ee_media_bytes'] = discovered.sizeBytes;
+                cleanPayload['e2ee_media_bucket'] = discovered.bucket;
+                cleanPayload['e2ee_media_id'] = discovered.mediaId;
+                cleanPayload.remove('e2ee_media_version');
+                return EncryptedMediaUploadResult(
+                  success: true,
+                  bucket: discovered.bucket,
+                  mediaId: discovered.mediaId,
+                  newVersionId: '',
+                );
+              }
+            } catch (e, st) {
+              AppLogger.warning(
+                'Falha ao verificar referência no Google Drive durante UPDATE de metadados ($tableName/$entityId)',
+                e,
+                st,
+              );
+            }
+          }
+          if (useDrivePref && primaryEmail == null && !hasCustomDriveBridge) {
+            errors.add(
+              'Binário de "${doc.fileName}" ausente neste aparelho e Conta Google Padrão não conectada. Conecte a mesma conta em Ajustes → Conta Google Padrão para sincronizar anexos via Google Drive.',
+            );
+            return EncryptedMediaUploadResult.failure;
+          }
           errors.add(
             'Binário do documento ausente ou vazio ($entityId - "${doc.fileName}") e sem referência cifrada remota; upload E2EE abortado.',
           );
@@ -528,7 +735,8 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
         if (fp != null &&
             fp.isNotEmpty &&
             !fp.startsWith('http') &&
-            !fp.startsWith('e2ee://')) {
+            !fp.startsWith('e2ee://') &&
+            !fp.startsWith('gdrive://')) {
           bytes = await readMediaBytes(fp);
         }
         if ((bytes == null || bytes.isEmpty) &&
@@ -794,7 +1002,11 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
         final doc = await (db.select(
           db.knowledgeDocuments,
         )..where((t) => t.id.equals(entityId))).getSingleOrNull();
-        if (doc == null) return false;
+        if (doc == null) {
+          lastMediaTransferError =
+              'Metadado do documento ($entityId) ainda não sincronizado neste dispositivo.';
+          return false;
+        }
         final bytes = await _downloadMediaPayloadBytes(
           tableName: tableName,
           entityId: entityId,
@@ -806,9 +1018,16 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           interactiveDrive: interactiveDrive,
         );
         final baseDir = await _resolveBaseDocsDir();
-        final safeName = doc.fileName.isNotEmpty
-            ? doc.fileName
+        final rawBaseName = doc.fileName.trim().isNotEmpty
+            ? doc.fileName.trim()
             : '$entityId.pdf';
+        final sanitizedName = rawBaseName
+            .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+            .replaceAll(RegExp(r'^\.+'), '');
+        final safeName = sanitizedName.isEmpty
+            ? '$entityId.pdf'
+            : '${entityId}_$sanitizedName';
+        _cacheWebLargeDocumentBytes(entityId, bytes);
         if (!kIsWeb && baseDir.isNotEmpty) {
           final localPath = await saveMediaBytes(
             baseDir: baseDir,
@@ -833,11 +1052,6 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
                   updatedAt: drift.Value(DateTime.now().toUtc()),
                 ),
               );
-        } else {
-          // Documentos > 4 MiB na Web/iPad PWA ficam em cache de sessão em RAM
-          // para abrir imediatamente sem serem descartados silenciosamente nem
-          // estourar a cota de base64 do IndexedDB/Safari!
-          _cacheWebLargeDocumentBytes(entityId, bytes);
         }
         await _clearPendingMediaDownload(tableName, entityId);
         return true;
@@ -926,6 +1140,15 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
 
       return true;
     } catch (e, st) {
+      if (e is StateError &&
+          lastMediaTransferError != null &&
+          lastMediaTransferError!.isNotEmpty &&
+          e.message == lastMediaTransferError) {
+        // Mantém o diagnóstico legível (Drive não conectado / pendente / não encontrado).
+      } else {
+        lastMediaTransferError =
+            'Falha ao baixar/decifrar mídia ($tableName/$entityId): $e';
+      }
       AppLogger.warning(
         'Download de mídia E2EE adiado ($tableName/$entityId); marcado para retentativa',
         e,

@@ -10,6 +10,7 @@ import '../core/app_logger.dart';
 import '../core/sync_timestamp.dart';
 import '../database/app_database.dart';
 import '../database/repository.dart';
+import '../sync/media_bytes.dart';
 import '../sync/supabase_sync_service.dart';
 import 'congregation_accounts_models.dart';
 
@@ -48,9 +49,14 @@ class CongregationAccountsRepository {
   static final Map<String, Uint8List> _sessionOrigCache = {};
 
   final AppDatabase db;
+  final Future<String> Function()? documentsDirectoryProvider;
   final Uuid _uuid = const Uuid();
+  String? lastLoadError;
 
-  CongregationAccountsRepository({required this.db});
+  CongregationAccountsRepository({
+    required this.db,
+    this.documentsDirectoryProvider,
+  });
 
   Stream<CongregationAccountsState> watchState() {
     return (db.select(db.knowledgeNotes)
@@ -140,6 +146,7 @@ class CongregationAccountsRepository {
     required String slotKey,
     required String notes,
     bool deleted = false,
+    bool resetFilePathToVirtual = false,
   }) async {
     final now = DateTime.now().toUtc();
     final existing = await (db.select(
@@ -194,6 +201,9 @@ class CongregationAccountsRepository {
           fileName: drift.Value(fileName),
           fileType: drift.Value(fileType),
           fileSize: drift.Value(fileSize),
+          filePath: resetFilePathToVirtual
+              ? drift.Value('doc_bytes://$docId')
+              : const drift.Value.absent(),
           description: drift.Value(notes),
           updatedAt: drift.Value(now),
           deletedAt: deleted ? drift.Value(now) : const drift.Value(null),
@@ -311,6 +321,9 @@ class CongregationAccountsRepository {
     Map<String, dynamic>? sourceMeta,
   }) async {
     await _saveBinaryBytes(docId, newBytes);
+    await (db.delete(
+      db.appKvStore,
+    )..where((t) => t.key.equals('pending_doc_download_$docId'))).go();
     final state = await loadState();
     CongregationAccountDoc? target;
     final updated = state.documents.map((d) {
@@ -342,6 +355,7 @@ class CongregationAccountsRepository {
         periodKey: target!.periodKey,
         slotKey: target!.slotKey,
         notes: target!.notes,
+        resetFilePathToVirtual: true,
       );
     }
     // Se o usuário assinou/rubricou um extrato bancário, marca automaticamente
@@ -561,18 +575,72 @@ class CongregationAccountsRepository {
     await saveState(state.copyWith(documents: updated));
   }
 
-  /// Carrega os bytes de um documento tentando:
-  /// 1. Cache RAM de sessão (arquivos grandes Web > 4 MiB);
-  /// 2. `app_kv_store` (`doc_bytes_<id>` sincronizado via E2EE);
-  /// 3. Chave legada `cong_acc_doc_<id>` (retrocompatibilidade total);
-  /// 4. Cache Web grande do `SupabaseSyncService`;
-  /// 5. Download sob demanda cifrado via E2EE (`knowledge_vault` / Google Drive).
-  Future<Uint8List?> loadDocumentBytes(
-    String docId, {
-    bool fetchRemoteIfMissing = false,
-  }) async {
+  static bool _isVirtualOrRemotePath(String path) =>
+      path.isEmpty ||
+      path.startsWith('e2ee://') ||
+      path.startsWith('gdrive://') ||
+      path.startsWith('doc_bytes://');
+
+  Future<Uint8List?> _readLocalDocumentBytes(String docId) async {
     final webCached = getCachedWebDocumentBytes(docId);
     if (webCached != null && webCached.isNotEmpty) return webCached;
+
+    final docRow = await (db.select(
+      db.knowledgeDocuments,
+    )..where((t) => t.id.equals(docId))).getSingleOrNull();
+
+    if (docRow != null && !_isVirtualOrRemotePath(docRow.filePath)) {
+      try {
+        final diskBytes = await readMediaBytes(docRow.filePath);
+        if (diskBytes != null && diskBytes.isNotEmpty) {
+          cacheWebLargeDocumentBytes(docId, diskBytes);
+          return diskBytes;
+        }
+      } catch (e, st) {
+        AppLogger.warning(
+          'Falha ao ler anexo de contas em disco (${docRow.filePath})',
+          e,
+          st,
+        );
+      }
+    }
+
+    // Fallback para rotação de UUID do sandbox (iOS / LiveContainer / reinstalação):
+    // procura o mesmo arquivo pelo prefixo docId ou fileName no diretório documents atual.
+    if (docRow != null && !kIsWeb && docRow.fileName.trim().isNotEmpty) {
+      try {
+        final baseDir = documentsDirectoryProvider != null
+            ? await documentsDirectoryProvider!()
+            : await resolveDefaultDocumentsDir();
+        if (baseDir.isNotEmpty) {
+          final safeName = _sanitizeFileName(docRow.fileName);
+          for (final candidate in [
+            '$baseDir/documents/${docId}_$safeName',
+            '$baseDir/documents/$safeName',
+            '$baseDir/$safeName',
+          ]) {
+            if (candidate == docRow.filePath) continue;
+            final recovered = await readMediaBytes(candidate);
+            if (recovered != null && recovered.isNotEmpty) {
+              cacheWebLargeDocumentBytes(docId, recovered);
+              if (!_isVirtualOrRemotePath(docRow.filePath)) {
+                await (db.update(
+                  db.knowledgeDocuments,
+                )..where((t) => t.id.equals(docId))).write(
+                  KnowledgeDocumentsCompanion(filePath: drift.Value(candidate)),
+                );
+              }
+              return recovered;
+            }
+          }
+        }
+      } catch (e, st) {
+        AppLogger.debug(
+          'Fallback de diretório documents falhou para $docId: $e',
+          st,
+        );
+      }
+    }
 
     for (final key in [
       '$docBytesKeyPrefix$docId',
@@ -583,7 +651,11 @@ class CongregationAccountsRepository {
       )..where((t) => t.key.equals(key))).getSingleOrNull();
       if (row != null && row.value.isNotEmpty) {
         try {
-          return base64Decode(row.value);
+          final decoded = base64Decode(row.value);
+          if (decoded.isNotEmpty) {
+            cacheWebLargeDocumentBytes(docId, decoded);
+            return decoded;
+          }
         } catch (e, st) {
           AppLogger.warning(
             'Falha ao decodificar anexo de contas ($key)',
@@ -594,26 +666,79 @@ class CongregationAccountsRepository {
       }
     }
 
-    if (fetchRemoteIfMissing) {
-      try {
-        final syncService = SupabaseSyncService(
-          db: db,
-          repository: AppRepository(db),
-        );
-        final ok = await syncService.downloadEncryptedMediaOnDemand(
-          tableName: 'knowledge_documents',
-          entityId: docId,
-        );
-        if (ok) {
-          return await loadDocumentBytes(docId, fetchRemoteIfMissing: false);
-        }
-      } catch (e, st) {
-        AppLogger.warning(
-          'Falha ao baixar anexo E2EE sob demanda ($docId)',
-          e,
-          st,
-        );
+    return null;
+  }
+
+  /// Carrega os bytes de um documento tentando:
+  /// 1. Se houver revisão remota mais nova pendente (`pending_doc_download_<id>`)
+  ///    e `fetchRemoteIfMissing == true`, baixa a versão atual primeiro;
+  /// 2. Cache RAM de sessão (arquivos grandes Web > 4 MiB e leituras rápidas);
+  /// 3. Arquivo salvo em disco em `knowledge_documents.filePath` (iOS/Android/Desktop);
+  /// 4. `app_kv_store` (`doc_bytes_<id>` / legado `cong_acc_doc_<id>`);
+  /// 5. Download sob demanda cifrado via E2EE (Google Drive `appDataFolder` com
+  ///    descoberta auto-curativa ou legado Supabase Storage).
+  Future<Uint8List?> loadDocumentBytes(
+    String docId, {
+    bool fetchRemoteIfMissing = false,
+    SupabaseSyncService? syncService,
+  }) async {
+    lastLoadError = null;
+    final pendingRow =
+        await (db.select(db.appKvStore)
+              ..where((t) => t.key.equals('pending_doc_download_$docId')))
+            .getSingleOrNull();
+    final hasNewerRemotePending = pendingRow != null;
+
+    if (fetchRemoteIfMissing && hasNewerRemotePending) {
+      final downloaded = await _fetchRemoteDocBytes(
+        docId,
+        syncService: syncService,
+      );
+      if (downloaded != null && downloaded.isNotEmpty) {
+        return downloaded;
       }
+    }
+
+    final local = await _readLocalDocumentBytes(docId);
+    if (local != null && local.isNotEmpty) {
+      return local;
+    }
+
+    if (fetchRemoteIfMissing && !hasNewerRemotePending) {
+      return _fetchRemoteDocBytes(docId, syncService: syncService);
+    }
+    return null;
+  }
+
+  Future<Uint8List?> _fetchRemoteDocBytes(
+    String docId, {
+    SupabaseSyncService? syncService,
+  }) async {
+    try {
+      final effectiveSync =
+          syncService ??
+          SupabaseSyncService(db: db, repository: AppRepository(db));
+      final ok = await effectiveSync.downloadEncryptedMediaOnDemand(
+        tableName: 'knowledge_documents',
+        entityId: docId,
+      );
+      if (ok) {
+        final refreshed = await _readLocalDocumentBytes(docId);
+        if (refreshed != null && refreshed.isNotEmpty) {
+          lastLoadError = null;
+          return refreshed;
+        }
+        lastLoadError = 'O arquivo foi baixado, mas não pôde ser lido do armazenamento local neste dispositivo.';
+      } else {
+        lastLoadError = effectiveSync.lastMediaTransferError ?? 'Arquivo ainda não encontrado na nuvem E2EE nem no Google Drive padrão.';
+      }
+    } catch (e, st) {
+      lastLoadError = 'Falha ao baixar anexo E2EE: $e';
+      AppLogger.warning(
+        'Falha ao baixar anexo E2EE sob demanda ($docId)',
+        e,
+        st,
+      );
     }
     return null;
   }

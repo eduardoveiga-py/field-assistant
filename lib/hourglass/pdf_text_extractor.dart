@@ -32,7 +32,12 @@ class ExtractedAccountPdfData {
   maxCashDonationCents; // Maior donativo individual em espécie (Ap. C § 5)
   final int?
   diferencaDonativosS26Cents; // Resumo -> Entradas -> Total (ideal 0,00)
-  final int? saldoFinalCents;
+  final int? saldoFinalCents; // Saldo disponível final total
+  final int? saldoContaS26Cents; // Dez/2026+: Resumo -> CONTA -> Total
+  final int?
+  saldoOutraContaS26Cents; // Dez/2026+: Resumo -> OUTRA CONTA -> Total
+  final int? remessaViaBetelCents; // Dez/2026+: coberto por Betel / CE
+  final int? remessaViaBancoCents; // Dez/2026+: complemento da conta bancária
 
   const ExtractedAccountPdfData({
     required this.rawText,
@@ -57,6 +62,10 @@ class ExtractedAccountPdfData {
     this.maxCashDonationCents,
     this.diferencaDonativosS26Cents,
     this.saldoFinalCents,
+    this.saldoContaS26Cents,
+    this.saldoOutraContaS26Cents,
+    this.remessaViaBetelCents,
+    this.remessaViaBancoCents,
   });
 
   bool get hasSuggestedValues =>
@@ -71,16 +80,21 @@ class ExtractedAccountPdfData {
       assembleiaEventosCents != null ||
       grandesDespesasPrevistasCents != null ||
       transferenciaBetelTo62Cents != null ||
+      remessaViaBetelCents != null ||
+      remessaViaBancoCents != null ||
       to62DateBr != null ||
       maxCashDonationCents != null ||
       diferencaDonativosS26Cents != null ||
-      saldoFinalCents != null;
+      saldoFinalCents != null ||
+      saldoContaS26Cents != null ||
+      saldoOutraContaS26Cents != null;
 
   /// Mescla apenas os campos detectados sobre o lançamento mensal existente.
   CongregationMonthlyLedger mergeInto(CongregationMonthlyLedger base) {
     final isS26 = detectedForm == 'S-26';
     final isS30 = detectedForm == 'S-30';
     final isExtrato = detectedForm == 'Extrato';
+    final isBetel = detectedForm == 'Betel';
     final mergedMaxCash = maxCashDonationCents != null
         ? math.max(base.maiorDonativoEspecieCents, maxCashDonationCents!)
         : null;
@@ -99,13 +113,18 @@ class ExtractedAccountPdfData {
       assembleiaEventosCents: assembleiaEventosCents,
       grandesDespesasPrevistasCents: grandesDespesasPrevistasCents,
       transferenciaBetelTo62Cents: transferenciaBetelTo62Cents,
+      remessaViaBetelCents: remessaViaBetelCents,
+      remessaViaBancoCents: remessaViaBancoCents,
       to62ConfirmationRef: to62ConfirmationRef,
       to62SubmittedDate: to62DateBr,
       to62EnviadoNoPrazo: onTimeFromTo62 == true ? true : null,
       maiorDonativoEspecieCents: mergedMaxCash,
       diferencaDonativosS26Cents: diferencaDonativosS26Cents,
       saldoExtratoBancarioCents: isExtrato ? saldoFinalCents : null,
+      saldoExtratoBetelCents: isBetel ? saldoFinalCents : null,
       saldoS26Cents: isS26 ? saldoFinalCents : null,
+      saldoContaS26Cents: isS26 ? saldoContaS26Cents : null,
+      saldoOutraContaS26Cents: isS26 ? saldoOutraContaS26Cents : null,
       saldoS30Cents: isS30 ? saldoFinalCents : null,
     );
   }
@@ -132,11 +151,160 @@ class ExtractedAccountPdfData {
   }
 }
 
+/// Linha horizontal em branco detectada vetorialmente em uma página PDF (coordenadas `0..1`, topo-esquerdo).
+class PdfNormalizedLine {
+  final double x0;
+  final double x1;
+  final double y;
+  final String source; // 'rect' | 'stroke' | 'underscore'
+
+  const PdfNormalizedLine({
+    required this.x0,
+    required this.x1,
+    required this.y,
+    this.source = 'rect',
+  });
+
+  double get width => x1 - x0;
+  double get centerX => (x0 + x1) / 2;
+}
+
+/// Coordenada exata normalizada (`0..1`) de um campo escalar (data ou item numerado) no Confronto.
+class PdfConfrontoFieldSlot {
+  final int pageIndex;
+  final double x0;
+  final double x1;
+  final double lineY;
+  final double fontSizeHint;
+
+  const PdfConfrontoFieldSlot({
+    required this.pageIndex,
+    required this.x0,
+    required this.x1,
+    required this.lineY,
+    this.fontSizeHint = 8.0,
+  });
+
+  double get width => x1 - x0;
+}
+
+/// Linha da tabela do Item 5 (Descrição/Referência + Valor).
+class PdfConfrontoRowSlot {
+  final int pageIndex;
+  final double refX0;
+  final double refX1;
+  final double valX0;
+  final double valX1;
+  final double lineY;
+
+  const PdfConfrontoRowSlot({
+    required this.pageIndex,
+    required this.refX0,
+    required this.refX1,
+    required this.valX0,
+    required this.valX1,
+    required this.lineY,
+  });
+}
+
+/// Mapa geométrico completo de um quadro de Confronto (`CONTA BANCÁRIA` ou `OUTRA CONTA`).
+class PdfConfrontoSectionLayout {
+  final PdfConfrontoFieldSlot? dateSlot;
+  final Map<int, PdfConfrontoFieldSlot> itemSlots;
+  final List<PdfConfrontoRowSlot> item5Rows;
+  final int? expectedReconciledCents;
+
+  const PdfConfrontoSectionLayout({
+    this.dateSlot,
+    this.itemSlots = const {},
+    this.item5Rows = const [],
+    this.expectedReconciledCents,
+  });
+
+  bool get hasAnySlot =>
+      dateSlot != null || itemSlots.isNotEmpty || item5Rows.isNotEmpty;
+
+  Set<int> get pageIndices => {
+    if (dateSlot != null) dateSlot!.pageIndex,
+    for (final s in itemSlots.values) s.pageIndex,
+    for (final r in item5Rows) r.pageIndex,
+  };
+}
+
+/// Resultado da detecção dinâmica do layout de Confronto em um PDF `S-26`
+/// (suporta layout legado de coluna única, layout Dez/2026+ de duas colunas,
+/// deslocamento vertical variável e quebras entre páginas).
+class PdfConfrontoLayout {
+  final bool hasOtherAccount;
+  final bool detectedByStructure;
+  final int pageCount;
+  final PdfConfrontoSectionLayout mainAccount;
+  final PdfConfrontoSectionLayout? otherAccount;
+  final int? resumoContaTotalCents;
+  final int? resumoOutraContaTotalCents;
+  final int? resumoSaldoDisponivelCents;
+  final String summary;
+
+  const PdfConfrontoLayout({
+    required this.hasOtherAccount,
+    required this.detectedByStructure,
+    required this.pageCount,
+    required this.mainAccount,
+    this.otherAccount,
+    this.resumoContaTotalCents,
+    this.resumoOutraContaTotalCents,
+    this.resumoSaldoDisponivelCents,
+    required this.summary,
+  });
+
+  List<int> get affectedPageIndices {
+    final set = <int>{
+      ...mainAccount.pageIndices,
+      if (otherAccount != null) ...otherAccount!.pageIndices,
+    };
+    final out = set.toList()..sort();
+    return out;
+  }
+
+  /// Página inicial sugerida (0-indexed) para visualização padrão.
+  int get primaryPageIndex {
+    final pages = affectedPageIndices;
+    if (pages.isNotEmpty) return pages.first;
+    return pageCount > 0 ? pageCount - 1 : 0;
+  }
+}
+
+class _PdfMatrix {
+  final double a, b, c, d, e, f;
+  const _PdfMatrix(this.a, this.b, this.c, this.d, this.e, this.f);
+  static const _PdfMatrix identity = _PdfMatrix(1, 0, 0, 1, 0, 0);
+
+  /// Multiplica `this * other` (convenção PDF: linha-vetor `[x y 1] * M`).
+  _PdfMatrix mul(_PdfMatrix o) => _PdfMatrix(
+    a * o.a + b * o.c,
+    a * o.b + b * o.d,
+    c * o.a + d * o.c,
+    c * o.b + d * o.d,
+    e * o.a + f * o.c + o.e,
+    e * o.b + f * o.d + o.f,
+  );
+
+  ({double x, double y}) apply(double x, double y) =>
+      (x: a * x + c * y + e, y: b * x + d * y + f);
+}
+
 class _PdfTextSpan {
   final double x;
   final double y;
   final String text;
-  const _PdfTextSpan(this.x, this.y, this.text);
+  final double fontSize;
+  const _PdfTextSpan(this.x, this.y, this.text, {this.fontSize = 8.0});
+}
+
+class _PdfFontInfo {
+  final Map<int, String>? toUnicode;
+  final bool isMacRoman;
+  const _PdfFontInfo({this.toUnicode, this.isMacRoman = false});
 }
 
 class _PdfObj {
@@ -144,6 +312,24 @@ class _PdfObj {
   final Uint8List? rawStream;
   final bool isFlate;
   const _PdfObj(this.dict, this.rawStream, this.isFlate);
+}
+
+class _ParsedPdfPage {
+  final int pageIndex;
+  final double pageWidth;
+  final double pageHeight;
+  final List<_PdfTextSpan> spans; // normalizado 0..1 top-down
+  final List<PdfNormalizedLine> lines; // normalizado 0..1 top-down
+  final List<String> textLines;
+
+  const _ParsedPdfPage({
+    required this.pageIndex,
+    required this.pageWidth,
+    required this.pageHeight,
+    required this.spans,
+    required this.lines,
+    required this.textLines,
+  });
 }
 
 /// Extrator puro Dart (100% offline, Web/iOS/iPad/Windows/Linux/macOS safe) com:
@@ -176,131 +362,20 @@ class PdfTextExtractor {
   };
 
   /// Extrai o texto legível **por página** (1 entrada por página do PDF, em ordem).
-  /// Suporta `/Pages -> /Kids -> /Page -> /Contents` (único ou array) e `ToUnicode` CMap.
+  /// Suporta `/Pages -> /Kids -> /Page -> /Contents` (único ou array), matrizes `q/Q/cm`,
+  /// `ToUnicode` CMap (Chrome/Skia) e `MacRomanEncoding` (Safari/Quartz).
   static List<String> extractTextByPage(Uint8List pdfBytes) {
-    final objs = _parseObjects(pdfBytes);
-    final fontCMaps = _resolveFontCMaps(objs);
-    final decoder = const ZLibDecoder();
-
-    List<String> extractFromStreamObj(_PdfObj? obj) {
-      if (obj == null || obj.rawStream == null || obj.rawStream!.length < 8) {
-        return const [];
-      }
-      if (obj.dict.contains('/Subtype /Image') ||
-          obj.dict.contains('/Subtype/Image')) {
-        return const [];
-      }
-      Uint8List bytes = obj.rawStream!;
-      if (obj.isFlate) {
-        try {
-          bytes = Uint8List.fromList(decoder.decodeBytes(bytes));
-        } catch (_) {
-          return const [];
-        }
-      }
-      if (bytes.isEmpty) return const [];
-      final content = latin1.decode(bytes, allowInvalid: true);
-      if (content.contains('beginbfchar') || content.contains('beginbfrange')) {
-        return const [];
-      }
-      if (!content.contains('Tj') && !content.contains('TJ')) return const [];
-      return _extractLinesFromContentStream(content, fontCMaps);
+    final parsedPages = _parsePages(pdfBytes);
+    if (parsedPages.isNotEmpty) {
+      return parsedPages.map((p) => p.textLines.join('\n').trim()).toList();
     }
-
-    // Descobre nós `/Type /Page` percorrendo `/Pages` -> `/Kids` em ordem.
-    final pageObjNums = <int>[];
-    final refRe = RegExp(r'(\d+)\s+0\s+R');
-    final visited = <int>{};
-
-    void collectPages(int objNum) {
-      if (!visited.add(objNum)) return;
-      final obj = objs[objNum];
-      if (obj == null || obj.rawStream != null) return;
-      final isPagesNode = RegExp(r'/Type\s*/Pages\b').hasMatch(obj.dict);
-      final isPageNode =
-          !isPagesNode && RegExp(r'/Type\s*/Page\b').hasMatch(obj.dict);
-      if (isPagesNode) {
-        final kidsMatch = RegExp(
-          r'/Kids\s*\[([^\]]+)\]',
-          dotAll: true,
-        ).firstMatch(obj.dict);
-        if (kidsMatch != null) {
-          for (final km in refRe.allMatches(kidsMatch.group(1)!)) {
-            final child = int.tryParse(km.group(1)!);
-            if (child != null) collectPages(child);
-          }
-        }
-      } else if (isPageNode) {
-        pageObjNums.add(objNum);
-      }
-    }
-
-    // Encontra nó raiz `/Catalog` -> `/Pages` ou primeiro `/Type /Pages` sem `/Parent`.
-    int? rootPagesNum;
-    for (final entry in objs.entries) {
-      if (RegExp(r'/Type\s*/Catalog\b').hasMatch(entry.value.dict)) {
-        final pm = RegExp(r'/Pages\s+(\d+)\s+0\s+R')
-            .firstMatch(entry.value.dict);
-        if (pm != null) {
-          rootPagesNum = int.tryParse(pm.group(1)!);
-          break;
-        }
-      }
-    }
-    if (rootPagesNum == null) {
-      for (final entry in objs.entries) {
-        if (RegExp(r'/Type\s*/Pages\b').hasMatch(entry.value.dict) &&
-            !entry.value.dict.contains('/Parent')) {
-          rootPagesNum = entry.key;
-          break;
-        }
-      }
-    }
-    if (rootPagesNum != null) collectPages(rootPagesNum);
-
-    if (pageObjNums.isNotEmpty) {
-      final pages = <String>[];
-      for (final pNum in pageObjNums) {
-        final pObj = objs[pNum];
-        if (pObj == null) {
-          pages.add('');
-          continue;
-        }
-        final lines = <String>[];
-        final arrMatch = RegExp(
-          r'/Contents\s*\[([^\]]+)\]',
-          dotAll: true,
-        ).firstMatch(pObj.dict);
-        if (arrMatch != null) {
-          for (final cm in refRe.allMatches(arrMatch.group(1)!)) {
-            final cNum = int.tryParse(cm.group(1)!);
-            if (cNum != null) lines.addAll(extractFromStreamObj(objs[cNum]));
-          }
-        } else {
-          final singleMatch = RegExp(r'/Contents\s+(\d+)\s+0\s+R')
-              .firstMatch(pObj.dict);
-          if (singleMatch != null) {
-            final cNum = int.tryParse(singleMatch.group(1)!);
-            if (cNum != null) lines.addAll(extractFromStreamObj(objs[cNum]));
-          }
-        }
-        pages.add(lines.join('\n').trim());
-      }
-      return pages;
-    }
-
-    // Fallback: 1 entrada por stream de texto em ordem
-    final fallback = <String>[];
-    final sortedKeys = objs.keys.toList()..sort();
-    for (final k in sortedKeys) {
-      final lines = extractFromStreamObj(objs[k]);
-      if (lines.isNotEmpty) fallback.add(lines.join('\n').trim());
-    }
-    return fallback;
+    return const [];
   }
 
-  /// Normaliza acentos e caixa para matching resiliente de títulos em PDFs.
+  /// Normaliza acentos, ligaturas (`ﬁ`/`ﬂ`) e caixa para matching resiliente de títulos em PDFs.
   static String _normalizePt(String raw) => raw
+      .replaceAll('\uFB01', 'fi')
+      .replaceAll('\uFB02', 'fl')
       .toLowerCase()
       .replaceAll(RegExp(r'[áàâãä]'), 'a')
       .replaceAll(RegExp(r'[éèêë]'), 'e')
@@ -309,7 +384,7 @@ class PdfTextExtractor {
       .replaceAll(RegExp(r'[úùûü]'), 'u')
       .replaceAll('ç', 'c');
 
-  /// Identifica qual página do PDF `S-26` é a folha de **Confronto — Conta Bancária**.
+  /// Identifica qual página do PDF `S-26` é a folha principal (inicial) de **Confronto — Conta Bancária**.
   /// Quando o texto não permite confirmar com segurança, retorna **por padrão a última página**.
   static ({int pageIndex, bool detectedByText, int score, String reason})
   detectConfrontoPageIndex(List<String> pageTexts) {
@@ -334,7 +409,10 @@ class PdfTextExtractor {
       }
       if (norm.contains('confronto')) score += 5;
       if (norm.contains('saldo final que aparece no extrato')) score += 6;
-      if (norm.contains('depositos que nao aparecem')) score += 5;
+      if (norm.contains('depositos que nao aparecem') ||
+          norm.contains('mas que nao aparecem no')) {
+        score += 5;
+      }
       if (norm.contains('taxas bancarias nao registradas')) score += 5;
       if (norm.contains('ainda nao processad')) score += 5;
       if (norm.contains('saldo apos confronto')) score += 6;
@@ -370,47 +448,457 @@ class PdfTextExtractor {
     );
   }
 
-  /// Extrai o texto legível (com linhas reconstruídas via `ToUnicode` CMap e `(x, y)`).
-  static String extractText(Uint8List pdfBytes) {
-    final objs = _parseObjects(pdfBytes);
-    final fontCMaps = _resolveFontCMaps(objs);
-    final decoder = const ZLibDecoder();
-    final allLines = <String>[];
+  /// Detecta **dinamicamente** as coordenadas exatas (`0..1`, origem topo-esquerdo) de
+  /// todos os campos dos quadros **CONFRONTO — CONTA BANCÁRIA (1–9)** e
+  /// **CONFRONTO DE OUTRA CONTA — FUNDOS MANTIDOS EM BETEL (1–8)** em qualquer PDF `S-26`:
+  /// - Suporta layout **legado** (coluna única, até Nov/2026) e **novo** (duas colunas, Dez/2026+);
+  /// - Suporta **qualquer quantidade de lançamentos / deslocamento vertical**;
+  /// - Suporta **quebra entre páginas** (ex.: itens 1–6 na pág. 2 e 7–9 na pág. 3);
+  /// - Suporta linhas desenhadas como `re f`, traço `m l S` ou underscores `______`.
+  static PdfConfrontoLayout detectConfrontoLayout(Uint8List pdfBytes) {
+    final pages = _parsePages(pdfBytes);
+    if (pages.isEmpty) {
+      return const PdfConfrontoLayout(
+        hasOtherAccount: false,
+        detectedByStructure: false,
+        pageCount: 0,
+        mainAccount: PdfConfrontoSectionLayout(),
+        summary: 'PDF sem páginas legíveis — usando coordenadas padrão.',
+      );
+    }
 
-    for (final obj in objs.values) {
-      if (obj.rawStream == null || obj.rawStream!.length < 8) continue;
-      // Ignora streams de CMap e imagens
-      if (obj.dict.contains('/Subtype /Image') ||
-          obj.dict.contains('/Subtype/Image')) {
-        continue;
+    // 1. Detecta se o PDF usa o novo layout de 2 colunas ("OUTRA CONTA" / "FUNDOS MANTIDOS EM BETEL").
+    bool hasOtherAccount = false;
+    double splitX = 0.50;
+    for (final page in pages) {
+      final rightSpans = page.spans.where((s) => s.x >= 0.45).toList();
+      final rightNorm = _normalizePt(rightSpans.map((s) => s.text).join(' '));
+      if (rightNorm.contains('confronto de outra conta') ||
+          (rightNorm.contains('outra conta') &&
+              rightNorm.contains('fundos mantidos em betel'))) {
+        hasOtherAccount = true;
+        // Encontra a borda mais à esquerda do cabeçalho direito para posicionar a divisória no vão.
+        final rightHeader = rightSpans.where((s) {
+          final n = _normalizePt(s.text);
+          return n.contains('confronto de outra') || n.contains('outra conta');
+        }).toList();
+        if (rightHeader.isNotEmpty) {
+          final minX = rightHeader.map((s) => s.x).reduce(math.min);
+          splitX = (minX - 0.08).clamp(0.46, 0.52).toDouble();
+        }
+        break;
       }
-      Uint8List bytes = obj.rawStream!;
-      if (obj.isFlate) {
-        try {
-          bytes = Uint8List.fromList(decoder.decodeBytes(bytes));
-        } catch (_) {
+    }
+
+    // 2. Percorre páginas em ordem com máquina de estados persistente entre quebras de página.
+    bool inMain = false;
+    bool mainClosed = false;
+    bool inOther = false;
+    bool otherClosed = false;
+
+    PdfConfrontoFieldSlot? mainDate;
+    final mainItems = <int, PdfConfrontoFieldSlot>{};
+    final mainItem5Rows = <PdfConfrontoRowSlot>[];
+    int? mainExpectedCents;
+
+    PdfConfrontoFieldSlot? otherDate;
+    final otherItems = <int, PdfConfrontoFieldSlot>{};
+    final otherItem5Rows = <PdfConfrontoRowSlot>[];
+    int? otherExpectedCents;
+
+    bool mainInItem5 = false;
+    bool otherInItem5 = false;
+
+    int? resumoContaCents;
+    int? resumoOutraContaCents;
+    int? resumoSaldoTotalCents;
+    String activeResumoCat = '';
+
+    void processSectionOnPage({
+      required int pageIndex,
+      required List<_PdfTextSpan> colSpans,
+      required List<PdfNormalizedLine> colLines,
+      required bool isOther,
+    }) {
+      final wasInItem5AtStart = isOther ? otherInItem5 : mainInItem5;
+      // Agrupa spans por linha visual (Y próximo).
+      final rows = _groupSpansIntoRows(colSpans, yTol: 0.006);
+
+      // Encontra âncoras de data e itens numerados dentro desta coluna.
+      final itemAnchors = <({int num, double y})>[];
+      double? dateLabelY;
+      double? dateLabelX;
+      double? item5HeaderEndY;
+
+      for (final row in rows) {
+        final rawText = _joinRowSpans(row);
+        final norm = _normalizePt(rawText).trim();
+        if (norm.isEmpty) continue;
+        final rowY = row.first.y;
+        final rowMinX = row.map((s) => s.x).reduce(math.min);
+
+        // Nota de conferência ("O valor no item 9 deve ser igual a R$ 1.096,20...")
+        final checkMatch = RegExp(
+          r'valor no item\s*!?\s*(\d)\s+deve ser igual a\s*r\$\s*!?\s*([\d.,]+)',
+        ).firstMatch(norm);
+        if (checkMatch != null) {
+          final itemNum = int.tryParse(checkMatch.group(1)!);
+          final cents = _parseBrlToCents(checkMatch.group(2));
+          if (cents != null) {
+            if (isOther && itemNum == 8) {
+              otherExpectedCents = cents;
+            } else if (!isOther && itemNum == 9) {
+              mainExpectedCents = cents;
+            } else if (!isOther && itemNum == 8 && !hasOtherAccount) {
+              mainExpectedCents = cents;
+            }
+          }
           continue;
         }
+
+        // Início do quadro RESUMO encerra a seção esquerda.
+        if (!isOther && (norm == 'resumo' || norm.startsWith('resumo '))) {
+          mainClosed = true;
+          inMain = false;
+          mainInItem5 = false;
+          activeResumoCat = '';
+          break;
+        }
+
+        if (isOther) {
+          if (norm.contains('confronto de outra conta') ||
+              (norm.contains('fundos mantidos em betel') && !otherClosed)) {
+            inOther = true;
+            continue;
+          }
+          if (!inOther || otherClosed) continue;
+        } else {
+          if (norm == 'confronto' ||
+              norm.startsWith('confronto ') ||
+              norm.contains('conta bancaria')) {
+            if (!mainClosed && !norm.contains('outra conta')) {
+              inMain = true;
+              continue;
+            }
+          }
+          if (!inMain || mainClosed) continue;
+        }
+
+        // Data do preenchimento
+        if (norm.contains('data do preenchimento')) {
+          dateLabelY = rowY;
+          dateLabelX = rowMinX;
+          continue;
+        }
+
+        // Itens numerados: "1. ...", "2. ...", ..., "9. ..."
+        final numMatch = RegExp(r'^([1-9])\.\s*').firstMatch(norm);
+        if (numMatch != null) {
+          final num = int.parse(numMatch.group(1)!);
+          final maxItem = isOther ? 8 : 9;
+          if (num >= 1 && num <= maxItem) {
+            // Garante que é realmente a coluna do número (evita casar texto solto).
+            if (rowMinX < (isOther ? 0.62 : 0.25)) {
+              itemAnchors.add((num: num, y: rowY));
+              if (num == 5) {
+                if (isOther) {
+                  otherInItem5 = true;
+                } else {
+                  mainInItem5 = true;
+                }
+              } else if (num == 6) {
+                if (isOther) {
+                  otherInItem5 = false;
+                } else {
+                  mainInItem5 = false;
+                }
+              }
+            }
+          }
+          continue;
+        }
+
+        // Cabeçalho da mini-tabela do item 5 (cheque / descrição / valor)
+        if ((isOther ? otherInItem5 : mainInItem5) &&
+            (norm.contains('valor') ||
+                norm.contains('cheque') ||
+                norm.contains('descricao'))) {
+          item5HeaderEndY = math.max(item5HeaderEndY ?? rowY, rowY);
+        }
       }
-      if (bytes.isEmpty) continue;
-      final content = latin1.decode(bytes, allowInvalid: true);
-      if (content.contains('beginbfchar') || content.contains('beginbfrange')) {
-        continue;
+
+      // Se estamos na página do quadro RESUMO (fora do Confronto), captura os totais oficiais.
+      if (!isOther && !inMain) {
+        for (final row in rows) {
+          final rawText = _joinRowSpans(row);
+          final norm = _normalizePt(rawText).trim();
+          if (norm.isEmpty) continue;
+          if (norm == 'entradas') {
+            activeResumoCat = 'entradas';
+          } else if (norm == 'conta') {
+            activeResumoCat = 'conta';
+          } else if (norm == 'outra conta') {
+            activeResumoCat = 'outra';
+          } else if (norm.startsWith('saldo dispon')) {
+            final v = _lastAmountOnLine(rawText);
+            if (v != null) resumoSaldoTotalCents = v;
+            activeResumoCat = '';
+          } else if (norm.startsWith('total ')) {
+            final v = _lastAmountOnLine(rawText);
+            if (v != null) {
+              if (activeResumoCat == 'conta') resumoContaCents = v;
+              if (activeResumoCat == 'outra') resumoOutraContaCents = v;
+            }
+          }
+        }
       }
-      if (!content.contains('Tj') && !content.contains('TJ')) continue;
-      final lines = _extractLinesFromContentStream(content, fontCMaps);
-      allLines.addAll(lines);
+
+      // Associa linha da Data do preenchimento.
+      if (dateLabelY != null) {
+        PdfNormalizedLine? bestDateLine;
+        double bestDist = double.infinity;
+        for (final l in colLines) {
+          if (l.x0 < (dateLabelX ?? 0) + 0.08) continue;
+          if (l.width < 0.08) continue;
+          final d = (l.y - dateLabelY).abs();
+          if (d <= 0.018 && d < bestDist) {
+            bestDist = d;
+            bestDateLine = l;
+          }
+        }
+        if (bestDateLine != null) {
+          final slot = PdfConfrontoFieldSlot(
+            pageIndex: pageIndex,
+            x0: bestDateLine.x0,
+            x1: bestDateLine.x1,
+            lineY: bestDateLine.y,
+            fontSizeHint: 8.2,
+          );
+          if (isOther) {
+            otherDate ??= slot;
+          } else {
+            mainDate ??= slot;
+          }
+        }
+      }
+
+      // Ordena âncoras e mapeia cada item escalar (1..4, 6..9 / 6..8) para sua linha exata.
+      itemAnchors.sort((a, b) => a.y.compareTo(b.y));
+      final valueColMinX = isOther ? 0.68 : 0.24;
+
+      // Limite inferior da seção nesta página (para itens antes de RESUMO/rodapé).
+      double sectionBottomLimit = 0.91;
+      for (final row in rows) {
+        final norm = _normalizePt(_joinRowSpans(row)).trim();
+        if (norm == 'resumo' || norm.startsWith('resumo ')) {
+          sectionBottomLimit = math.min(
+            sectionBottomLimit,
+            row.first.y - 0.005,
+          );
+          break;
+        }
+      }
+
+      for (int i = 0; i < itemAnchors.length; i++) {
+        final cur = itemAnchors[i];
+        if (cur.num == 5) continue;
+        final nextY = (i + 1 < itemAnchors.length)
+            ? itemAnchors[i + 1].y - 0.002
+            : sectionBottomLimit;
+
+        final candidates = colLines.where((l) {
+          if (l.y < cur.y - 0.004 || l.y > nextY) return false;
+          if (l.x0 < valueColMinX) return false;
+          if (l.width < 0.055 || l.width > 0.25) return false;
+          return true;
+        }).toList()..sort((a, b) => a.y.compareTo(b.y));
+
+        if (candidates.isNotEmpty) {
+          final chosen = candidates.last;
+          final slot = PdfConfrontoFieldSlot(
+            pageIndex: pageIndex,
+            x0: chosen.x0,
+            x1: chosen.x1,
+            lineY: chosen.y,
+            fontSizeHint: 8.0,
+          );
+          if (isOther) {
+            otherItems[cur.num] = slot;
+          } else {
+            mainItems[cur.num] = slot;
+          }
+        }
+
+        if (isOther && cur.num == 8) {
+          otherClosed = true;
+          inOther = false;
+        } else if (!isOther && cur.num == 9) {
+          mainClosed = true;
+          inMain = false;
+        }
+      }
+
+      // Captura linhas da tabela do item 5 (pares de linhas horizontais lado a lado).
+      final item5Anchor = itemAnchors.where((a) => a.num == 5).firstOrNull;
+      final item6Anchor = itemAnchors.where((a) => a.num == 6).firstOrNull;
+      final shouldScanItem5 =
+          item5Anchor != null || (wasInItem5AtStart && item6Anchor != null);
+      if (shouldScanItem5) {
+        final topY = item5HeaderEndY != null
+            ? item5HeaderEndY + 0.006
+            : (item5Anchor != null ? item5Anchor.y + 0.025 : 0.04);
+        final botY = item6Anchor != null
+            ? item6Anchor.y - 0.004
+            : sectionBottomLimit;
+
+        final rowCandidates =
+            colLines
+                .where(
+                  (l) =>
+                      l.y >= topY &&
+                      l.y <= botY &&
+                      l.width >= 0.06 &&
+                      l.width <= 0.26 &&
+                      l.source != 'underscore',
+                )
+                .toList()
+              ..sort((a, b) => a.y.compareTo(b.y));
+
+        // Agrupa pares com mesmo Y (tolerância 0.006).
+        final lineGroups = <List<PdfNormalizedLine>>[];
+        for (final l in rowCandidates) {
+          List<PdfNormalizedLine>? hit;
+          for (final g in lineGroups) {
+            if ((g.first.y - l.y).abs() <= 0.006) {
+              hit = g;
+              break;
+            }
+          }
+          if (hit != null) {
+            hit.add(l);
+          } else {
+            lineGroups.add([l]);
+          }
+        }
+        for (final g in lineGroups) {
+          if (g.length < 2) continue;
+          g.sort((a, b) => a.x0.compareTo(b.x0));
+          final refLine = g.first;
+          final valLine = g.last;
+          if (valLine.x0 <= refLine.x1 - 0.01) continue;
+          final rowSlot = PdfConfrontoRowSlot(
+            pageIndex: pageIndex,
+            refX0: refLine.x0,
+            refX1: refLine.x1,
+            valX0: valLine.x0,
+            valX1: valLine.x1,
+            lineY: (refLine.y + valLine.y) / 2,
+          );
+          if (isOther) {
+            otherItem5Rows.add(rowSlot);
+          } else {
+            mainItem5Rows.add(rowSlot);
+          }
+        }
+      }
+    }
+
+    for (final page in pages) {
+      if (hasOtherAccount) {
+        final leftSpans = page.spans.where((s) => s.x < splitX).toList();
+        final rightSpans = page.spans.where((s) => s.x >= splitX).toList();
+        final leftLines = page.lines.where((l) => l.centerX < splitX).toList();
+        final rightLines = page.lines
+            .where((l) => l.centerX >= splitX)
+            .toList();
+
+        processSectionOnPage(
+          pageIndex: page.pageIndex,
+          colSpans: leftSpans,
+          colLines: leftLines,
+          isOther: false,
+        );
+        processSectionOnPage(
+          pageIndex: page.pageIndex,
+          colSpans: rightSpans,
+          colLines: rightLines,
+          isOther: true,
+        );
+      } else {
+        processSectionOnPage(
+          pageIndex: page.pageIndex,
+          colSpans: page.spans,
+          colLines: page.lines,
+          isOther: false,
+        );
+      }
+    }
+
+    final mainSec = PdfConfrontoSectionLayout(
+      dateSlot: mainDate,
+      itemSlots: mainItems,
+      item5Rows: mainItem5Rows,
+      expectedReconciledCents: mainExpectedCents ?? resumoContaCents,
+    );
+    final otherSec = hasOtherAccount
+        ? PdfConfrontoSectionLayout(
+            dateSlot: otherDate,
+            itemSlots: otherItems,
+            item5Rows: otherItem5Rows,
+            expectedReconciledCents:
+                otherExpectedCents ?? resumoOutraContaCents,
+          )
+        : null;
+
+    final detectedMainCount = mainItems.length;
+    final detectedOtherCount = otherItems.length;
+    final detectedByStructure =
+        detectedMainCount >= 5 && (!hasOtherAccount || detectedOtherCount >= 5);
+
+    final pagesUsed = <int>{
+      ...mainSec.pageIndices,
+      if (otherSec != null) ...otherSec.pageIndices,
+    }.toList()..sort();
+
+    final summary = detectedByStructure
+        ? (hasOtherAccount
+              ? 'Layout Dez/2026+ detectado automaticamente nas páginas ${pagesUsed.map((i) => i + 1).join(' e ')} '
+                    '(Conta Bancária: $detectedMainCount/8 campos + ${mainItem5Rows.length} linhas; '
+                    'Outra Conta/Betel: $detectedOtherCount/7 campos + ${otherItem5Rows.length} linhas).'
+              : 'Layout legado (coluna única) detectado automaticamente na(s) página(s) ${pagesUsed.map((i) => i + 1).join(' e ')} '
+                    '($detectedMainCount/8 campos + ${mainItem5Rows.length} linhas).')
+        : 'Não foi possível mapear todas as linhas vetoriais do PDF — usando coordenadas padrão na página selecionada.';
+
+    return PdfConfrontoLayout(
+      hasOtherAccount: hasOtherAccount,
+      detectedByStructure: detectedByStructure,
+      pageCount: pages.length,
+      mainAccount: mainSec,
+      otherAccount: otherSec,
+      resumoContaTotalCents: resumoContaCents ?? mainExpectedCents,
+      resumoOutraContaTotalCents: resumoOutraContaCents ?? otherExpectedCents,
+      resumoSaldoDisponivelCents: resumoSaldoTotalCents,
+      summary: summary,
+    );
+  }
+
+  /// Extrai o texto legível (com linhas reconstruídas via `q/Q/cm`, `ToUnicode` CMap e `MacRomanEncoding`).
+  static String extractText(Uint8List pdfBytes) {
+    final parsedPages = _parsePages(pdfBytes);
+    if (parsedPages.isNotEmpty) {
+      final joined = parsedPages
+          .map((p) => p.textLines.join('\n').trim())
+          .where((s) => s.isNotEmpty)
+          .join('\n')
+          .trim();
+      if (joined.isNotEmpty) return joined;
     }
 
     // Fallback se não houver estrutura de objetos padrão (ex.: snippets sintéticos em teste)
-    if (allLines.isEmpty) {
-      final rawLatin = latin1.decode(pdfBytes, allowInvalid: true);
-      final buf = StringBuffer();
-      _extractSimpleLiterals(rawLatin, buf);
-      if (buf.isNotEmpty) return buf.toString().trim();
-    }
-
-    return allLines.join('\n').trim();
+    final rawLatin = latin1.decode(pdfBytes, allowInvalid: true);
+    final buf = StringBuffer();
+    _extractSimpleLiterals(rawLatin, buf);
+    return buf.toString().trim();
   }
 
   /// Extrai e classifica valores financeiros S-27b de um PDF (JW Hub `S-26`, `S-30`,
@@ -514,7 +1002,8 @@ class PdfTextExtractor {
     );
   }
 
-  /// Parser dedicado ao formato oficial da **Folha de Contas (S-26)** do JW Hub.
+  /// Parser dedicado ao formato oficial da **Folha de Contas (S-26)** do JW Hub
+  /// (compatível com o layout legado até Nov/2026 e o novo layout Dez/2026+ com Outra Conta/Betel).
   static ExtractedAccountPdfData _parseS26(
     String text,
     String? monthKey,
@@ -544,45 +1033,75 @@ class PdfTextExtractor {
         hasTo62 = false;
 
     int? saldoFinal;
+    int? saldoConta;
+    int? saldoOutraConta;
+    int? remessaViaBetel;
+    int? remessaViaBanco;
     int? diferencaDonativos;
     int? resolucaoMensal;
     String? to62Ref;
 
-    // Agrupa os streams do mesmo bloco de página por coordenada Y aproximada;
-    // quando descrição e valor estão em linhas consecutivas (ex.: Extrato de Betel / ATV),
-    // `_findAmountNear` e `_sumAmountsNear` olham também a próxima linha!
     final txRow = RegExp(
-      r'^\s*(\d{1,2})\s+(.+?)\s+(CE|GP|O|C|D|G|J|F)\s+([\d.,]+(?:\s+[\d.,]+)?)\s*$',
+      r'^\s*(\d{1,2})\s+(.+?)\s+(CE|GP|O|C|D|G|J|F)\s+([\d.,]+(?:\s+[\d.,]+)*)\s*$',
     );
     final betelTransferRow = RegExp(
-      r'^\s*\d{1,2}\s+.*para\s+betel.*?(\d{1,3}(?:\.\d{3})*,\d{2})\s*$',
+      r'^\s*\d{1,2}\s+.*para\s+betel.*?(\d{1,3}(?:\.\d{3})*,\d{2})',
       caseSensitive: false,
     );
     final confRefRe = RegExp(r'#(\d{4,12})');
 
-    bool insideResumoEntradas = false;
+    // Estado do quadro RESUMO (distingue ENTRADAS, CONTA e OUTRA CONTA).
+    String resumoSection = '';
+    bool seenResumoHeader = false;
     bool seenResumoConta = false;
+
     for (int i = 0; i < lines.length; i++) {
       final line = lines[i].trim();
       if (line.isEmpty) continue;
-      final lower = line.toLowerCase();
+      final norm = _normalizePt(line);
       final upper = line.toUpperCase();
 
+      if (norm == 'resumo' || norm.startsWith('resumo ')) {
+        seenResumoHeader = true;
+        resumoSection = '';
+        continue;
+      }
+
       if (upper == 'ENTRADAS' || upper.startsWith('ENTRADAS ')) {
-        insideResumoEntradas = !seenResumoConta;
+        resumoSection = seenResumoHeader || !seenResumoConta ? 'entradas' : '';
+      } else if (upper == 'OUTRA CONTA' || upper.startsWith('OUTRA CONTA ')) {
+        resumoSection = 'outra';
       } else if (upper == 'CONTA' || upper.startsWith('CONTA ')) {
-        if (i > 0 && insideResumoEntradas) {
-          insideResumoEntradas = false;
+        if (i > 0 && (seenResumoHeader || resumoSection == 'entradas')) {
+          resumoSection = 'conta';
           seenResumoConta = true;
         }
       }
 
+      // Dez/2026+: decomposição da remessa ("De donativos eletrônicos" / "Da conta principal")
+      if (norm.contains('de donativos eletronicos')) {
+        final v = _lastAmountOnLine(line);
+        if (v != null) remessaViaBetel = v;
+        continue;
+      }
+      if (norm.contains('da conta principal da congregacao')) {
+        final v = _lastAmountOnLine(line);
+        if (v != null) remessaViaBanco = v;
+        continue;
+      }
+      if (norm.contains('applied to remittance')) {
+        final v = _lastAmountOnLine(line);
+        if (v != null) remessaViaBetel ??= v;
+        continue;
+      }
+
       // Transferência Para Betel (TO-62)
-      if (lower.contains('para betel')) {
+      if (norm.contains('para betel')) {
         final bm = betelTransferRow.firstMatch(line);
-        final val = bm != null
-            ? _parseBrlToCents(bm.group(1))
-            : _lastAmountOnLine(line);
+        final allMatches = _brlRegex.allMatches(line).toList();
+        final val = allMatches.isNotEmpty
+            ? _parseBrlToCents(allMatches.last.group(1))
+            : (bm != null ? _parseBrlToCents(bm.group(1)) : null);
         if (val != null) {
           to62 += val;
           hasTo62 = true;
@@ -596,13 +1115,21 @@ class PdfTextExtractor {
       // Movimentações por símbolo oficial S-26 (§ 33.3)
       final tm = txRow.firstMatch(line);
       if (tm != null) {
-        final descLower = tm.group(2)!.toLowerCase();
+        final descNorm = _normalizePt(tm.group(2)!);
         final sym = tm.group(3)!;
         final valMatches = _brlRegex.allMatches(tm.group(4)!).toList();
         if (valMatches.isNotEmpty) {
           final firstVal = _parseBrlToCents(valMatches.first.group(1));
           if (firstVal != null) {
             txCount++;
+            // Dez/2026+: depósito em Fundos mantidos em Betel ("Deposit to Account ... D 135,00 135,00")
+            if (sym == 'D' &&
+                (descNorm.contains('deposit to account') ||
+                    descNorm.contains('fundos mantidos em betel'))) {
+              sumF += firstVal;
+              hasF = true;
+              continue;
+            }
             switch (sym) {
               case 'O':
                 sumO += firstVal;
@@ -629,8 +1156,7 @@ class PdfTextExtractor {
                 sumGP += firstVal;
                 hasGP = true;
               case 'G':
-                // Ignora linhas de resolução mensal se já contabilizadas no Para Betel
-                if (!descLower.contains('resolu')) {
+                if (!descNorm.contains('resolu')) {
                   sumG += firstVal;
                   hasG = true;
                 }
@@ -640,8 +1166,8 @@ class PdfTextExtractor {
         }
       }
 
-      // Linha de Resolução mensal (resumo inferior do S-26, ex.: "Resolução mensal (180,00) G")
-      if (lower.contains('resolu') && lower.contains('(')) {
+      // Linha de Resolução mensal (ex.: "Resolução mensal (180,00) G")
+      if (norm.contains('resolu') && norm.contains('(')) {
         final inside = _brlRegex.firstMatch(line);
         if (inside != null) {
           final v = _parseBrlToCents(inside.group(1));
@@ -651,32 +1177,52 @@ class PdfTextExtractor {
         }
       }
 
+      // Notas de validação do Confronto (ex.: "(O valor no item 9 deve ser igual a R$ 1.096,20...)")
+      final checkMatch = RegExp(
+        r'valor no item\s*(\d)\s+deve ser igual a\s*r\$\s*([\d.,]+)',
+      ).firstMatch(norm);
+      if (checkMatch != null) {
+        final itemNum = int.tryParse(checkMatch.group(1)!);
+        final v = _parseBrlToCents(checkMatch.group(2));
+        if (v != null) {
+          if (itemNum == 9) saldoConta ??= v;
+          if (itemNum == 8) saldoOutraConta ??= v;
+        }
+        continue;
+      }
+
       // Quadro RESUMO: Saldo disponível no final do mês
-      if (lower.contains('saldo dispon') ||
-          lower.contains('deve ser igual a r\$')) {
+      if (norm.contains('saldo dispon')) {
         final v =
             _lastAmountOnLine(line) ??
             (i + 1 < lines.length ? _lastAmountOnLine(lines[i + 1]) : null) ??
             (i + 2 < lines.length ? _lastAmountOnLine(lines[i + 2]) : null);
         if (v != null) saldoFinal = v;
+        resumoSection = '';
+        continue;
       }
 
-      // Quadro RESUMO: ENTRADAS -> Total (deve ser 0,00 per § 37)
-      // Ignora o "Total 1.212,96" da categoria CONTA!
-      if (lower.startsWith('total ') &&
-          insideResumoEntradas &&
-          !seenResumoConta &&
-          diferencaDonativos == null &&
-          i > 0 &&
-          lines
-              .sublist((i - 4).clamp(0, i), i)
-              .any(
-                (prev) =>
-                    prev.toUpperCase().contains('SAÍDA') ||
-                    prev.toUpperCase().contains('SAIDA'),
-              )) {
+      // Quadro RESUMO: Totais por categoria
+      if (norm.startsWith('total ')) {
         final v = _lastAmountOnLine(line);
-        if (v != null && v != saldoFinal) diferencaDonativos = v;
+        if (v != null) {
+          if (resumoSection == 'entradas' &&
+              diferencaDonativos == null &&
+              i > 0 &&
+              lines
+                  .sublist((i - 4).clamp(0, i), i)
+                  .any(
+                    (prev) =>
+                        prev.toUpperCase().contains('SAÍDA') ||
+                        prev.toUpperCase().contains('SAIDA'),
+                  )) {
+            if (v != saldoFinal) diferencaDonativos = v;
+          } else if (resumoSection == 'conta') {
+            saldoConta = v;
+          } else if (resumoSection == 'outra') {
+            saldoOutraConta = v;
+          }
+        }
       }
     }
 
@@ -721,10 +1267,14 @@ class PdfTextExtractor {
       despesasGeraisCents: hasG ? sumG : null,
       grandesDespesasPrevistasCents: hasGP ? sumGP : null,
       transferenciaBetelTo62Cents: hasTo62 ? to62 : null,
+      remessaViaBetelCents: remessaViaBetel,
+      remessaViaBancoCents: remessaViaBanco,
       to62ConfirmationRef: to62Ref,
       maxCashDonationCents: maxCash > 0 ? maxCash : null,
       diferencaDonativosS26Cents: diferencaDonativos,
       saldoFinalCents: saldoFinal,
+      saldoContaS26Cents: saldoConta,
+      saldoOutraContaS26Cents: saldoOutraConta,
     );
   }
 
@@ -963,39 +1513,299 @@ class PdfTextExtractor {
     return objs;
   }
 
-  static Map<String, Map<int, String>> _resolveFontCMaps(
-    Map<int, _PdfObj> objs,
-  ) {
-    final fontCMaps = <String, Map<int, String>>{};
-    final decoder = const ZLibDecoder();
-    final fontRefRe = RegExp(r'/(F\d+)\s+(\d+)\s+0\s+R');
-    final toUniRe = RegExp(r'/ToUnicode\s+(\d+)\s+0\s+R');
+  /// Tabela oficial MacRoman (0x80..0xFF) para decodificar PDFs gerados por macOS/iOS Safari (Quartz).
+  static const String _macRomanHigh =
+      '\u00c4\u00c5\u00c7\u00c9\u00d1\u00d6\u00dc\u00e1\u00e0\u00e2\u00e4\u00e3'
+      '\u00e5\u00e7\u00e9\u00e8\u00ea\u00eb\u00ed\u00ec\u00ee\u00ef\u00f1\u00f3'
+      '\u00f2\u00f4\u00f6\u00f5\u00fa\u00f9\u00fb\u00fc\u2020\u00b0\u00a2\u00a3'
+      '\u00a7\u2022\u00b6\u00df\u00ae\u00a9\u2122\u00b4\u00a8\u2260\u00c6\u00d8'
+      '\u221e\u00b1\u2264\u2265\u00a5\u00b5\u2202\u2211\u220f\u03c0\u222b\u00aa'
+      '\u00ba\u03a9\u00e6\u00f8\u00bf\u00a1\u00ac\u221a\u0192\u2248\u2206\u00ab'
+      '\u00bb\u2026\u00a0\u00c0\u00c3\u00d5\u0152\u0153\u2013\u2014\u201c\u201d'
+      '\u2018\u2019\u00f7\u25ca\u00ff\u0178\u2044\u20ac\u2039\u203a\ufb01\ufb02'
+      '\u2021\u00b7\u201a\u201e\u2030\u00c2\u00ca\u00c1\u00cb\u00c8\u00cd\u00ce'
+      '\u00cf\u00cc\u00d3\u00d4\uf8ff\u00d2\u00da\u00db\u00d9\u0131\u02c6\u02dc'
+      '\u00af\u02d8\u02d9\u02da\u00b8\u02dd\u02db\u02c7';
 
-    for (final obj in objs.values) {
-      if (obj.rawStream != null) continue;
-      for (final fm in fontRefRe.allMatches(obj.dict)) {
-        final fontKey = fm.group(1)!;
-        if (fontCMaps.containsKey(fontKey)) continue;
-        final fontObjNum = int.tryParse(fm.group(2)!);
-        final fontObj = fontObjNum != null ? objs[fontObjNum] : null;
-        if (fontObj == null) continue;
-        final tuMatch = toUniRe.firstMatch(fontObj.dict);
-        final tuObjNum = tuMatch != null
-            ? int.tryParse(tuMatch.group(1)!)
-            : null;
-        final tuObj = tuObjNum != null ? objs[tuObjNum] : null;
-        if (tuObj == null || tuObj.rawStream == null) continue;
+  static String _decodeMacRoman(String latin1Str) {
+    final buf = StringBuffer();
+    for (int i = 0; i < latin1Str.length; i++) {
+      final code = latin1Str.codeUnitAt(i);
+      if (code >= 0x80 && code <= 0xFF) {
+        final ch = _macRomanHigh[code - 0x80];
+        if (ch == '\uFB01') {
+          buf.write('fi');
+        } else if (ch == '\uFB02') {
+          buf.write('fl');
+        } else {
+          buf.write(ch);
+        }
+      } else {
+        buf.writeCharCode(code);
+      }
+    }
+    return buf.toString();
+  }
+
+  static List<_ParsedPdfPage> _parsePages(Uint8List pdfBytes) {
+    final objs = _parseObjects(pdfBytes);
+    if (objs.isEmpty) return const [];
+    final fonts = _resolveFonts(objs);
+    final decoder = const ZLibDecoder();
+    final refRe = RegExp(r'(\d+)\s+0\s+R');
+    final mediaBoxRe = RegExp(
+      r'/MediaBox\s*\[\s*([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s*\]',
+    );
+
+    ({double w, double h})? parseBox(String dict) {
+      final m = mediaBoxRe.firstMatch(dict);
+      if (m == null) return null;
+      final x0 = double.tryParse(m.group(1)!) ?? 0;
+      final y0 = double.tryParse(m.group(2)!) ?? 0;
+      final x1 = double.tryParse(m.group(3)!) ?? 595.28;
+      final y1 = double.tryParse(m.group(4)!) ?? 841.89;
+      final w = (x1 - x0).abs();
+      final h = (y1 - y0).abs();
+      if (w < 100 || h < 100) return null;
+      return (w: w, h: h);
+    }
+
+    final pageEntries = <({int objNum, double w, double h})>[];
+    final visited = <int>{};
+
+    void collectPages(int objNum, double inheritedW, double inheritedH) {
+      if (!visited.add(objNum)) return;
+      final obj = objs[objNum];
+      if (obj == null || obj.rawStream != null) return;
+      final box = parseBox(obj.dict);
+      final w = box?.w ?? inheritedW;
+      final h = box?.h ?? inheritedH;
+      final isPagesNode = RegExp(r'/Type\s*/Pages\b').hasMatch(obj.dict);
+      final isPageNode =
+          !isPagesNode && RegExp(r'/Type\s*/Page\b').hasMatch(obj.dict);
+      if (isPagesNode) {
+        final kidsMatch = RegExp(
+          r'/Kids\s*\[([^\]]+)\]',
+          dotAll: true,
+        ).firstMatch(obj.dict);
+        if (kidsMatch != null) {
+          for (final km in refRe.allMatches(kidsMatch.group(1)!)) {
+            final child = int.tryParse(km.group(1)!);
+            if (child != null) collectPages(child, w, h);
+          }
+        }
+      } else if (isPageNode) {
+        pageEntries.add((objNum: objNum, w: w, h: h));
+      }
+    }
+
+    int? rootPagesNum;
+    for (final entry in objs.entries) {
+      if (RegExp(r'/Type\s*/Catalog\b').hasMatch(entry.value.dict)) {
+        final pm = RegExp(r'/Pages\s+(\d+)\s+0\s+R')
+            .firstMatch(entry.value.dict);
+        if (pm != null) {
+          rootPagesNum = int.tryParse(pm.group(1)!);
+          break;
+        }
+      }
+    }
+    if (rootPagesNum == null) {
+      for (final entry in objs.entries) {
+        if (RegExp(r'/Type\s*/Pages\b').hasMatch(entry.value.dict) &&
+            !entry.value.dict.contains('/Parent')) {
+          rootPagesNum = entry.key;
+          break;
+        }
+      }
+    }
+    if (rootPagesNum != null) collectPages(rootPagesNum, 595.28, 841.89);
+
+    String decodeStream(_PdfObj? obj) {
+      if (obj == null || obj.rawStream == null || obj.rawStream!.length < 4) {
+        return '';
+      }
+      if (obj.dict.contains('/Subtype /Image') ||
+          obj.dict.contains('/Subtype/Image')) {
+        return '';
+      }
+      Uint8List bytes = obj.rawStream!;
+      if (obj.isFlate) {
+        try {
+          bytes = Uint8List.fromList(decoder.decodeBytes(bytes));
+        } catch (_) {
+          return '';
+        }
+      }
+      if (bytes.isEmpty) return '';
+      final content = latin1.decode(bytes, allowInvalid: true);
+      if (content.contains('beginbfchar') || content.contains('beginbfrange')) {
+        return '';
+      }
+      return content;
+    }
+
+    // Resolve o mapa de fontes local de um /Resources de página (evita colisão entre /F1 de páginas distintas).
+    Map<String, _PdfFontInfo> fontsForPage(String pageDict) {
+      final merged = Map<String, _PdfFontInfo>.from(fonts);
+      final resRef = RegExp(r'/Resources\s+(\d+)\s+0\s+R').firstMatch(pageDict);
+      final resDict = resRef != null
+          ? (objs[int.tryParse(resRef.group(1)!) ?? -1]?.dict ?? '')
+          : pageDict;
+      final fontBlock = RegExp(
+        r'/Font\s*<<([^>]+)>>',
+        dotAll: true,
+      ).firstMatch(resDict);
+      if (fontBlock != null) {
+        final pairRe = RegExp(r'/([A-Za-z0-9_+\-]+)\s+(\d+)\s+0\s+R');
+        for (final fm in pairRe.allMatches(fontBlock.group(1)!)) {
+          final fName = fm.group(1)!;
+          final fObjNum = int.tryParse(fm.group(2)!);
+          if (fObjNum != null) {
+            final info = _readFontInfo(objs, fObjNum, decoder);
+            if (info != null) merged[fName] = info;
+          }
+        }
+      }
+      return merged;
+    }
+
+    if (pageEntries.isNotEmpty) {
+      final results = <_ParsedPdfPage>[];
+      for (int i = 0; i < pageEntries.length; i++) {
+        final pe = pageEntries[i];
+        final pObj = objs[pe.objNum];
+        if (pObj == null) {
+          results.add(
+            _ParsedPdfPage(
+              pageIndex: i,
+              pageWidth: pe.w,
+              pageHeight: pe.h,
+              spans: const [],
+              lines: const [],
+              textLines: const [],
+            ),
+          );
+          continue;
+        }
+        final buf = StringBuffer();
+        final arrMatch = RegExp(
+          r'/Contents\s*\[([^\]]+)\]',
+          dotAll: true,
+        ).firstMatch(pObj.dict);
+        if (arrMatch != null) {
+          for (final cm in refRe.allMatches(arrMatch.group(1)!)) {
+            final cNum = int.tryParse(cm.group(1)!);
+            if (cNum != null) buf.writeln(decodeStream(objs[cNum]));
+          }
+        } else {
+          final singleMatch = RegExp(r'/Contents\s+(\d+)\s+0\s+R')
+              .firstMatch(pObj.dict);
+          if (singleMatch != null) {
+            final cNum = int.tryParse(singleMatch.group(1)!);
+            if (cNum != null) buf.writeln(decodeStream(objs[cNum]));
+          }
+        }
+        final streamContent = buf.toString();
+        final parsed = _parsePageStream(
+          content: streamContent,
+          fonts: fontsForPage(pObj.dict),
+          pageWidth: pe.w,
+          pageHeight: pe.h,
+        );
+        results.add(
+          _ParsedPdfPage(
+            pageIndex: i,
+            pageWidth: pe.w,
+            pageHeight: pe.h,
+            spans: parsed.spans,
+            lines: parsed.lines,
+            textLines: parsed.textLines,
+          ),
+        );
+      }
+      return results;
+    }
+
+    // Fallback para PDFs simplificados sem árvore /Pages -> /Kids.
+    final fallback = <_ParsedPdfPage>[];
+    final sortedKeys = objs.keys.toList()..sort();
+    int idx = 0;
+    for (final k in sortedKeys) {
+      final streamContent = decodeStream(objs[k]);
+      if (!streamContent.contains('Tj') && !streamContent.contains('TJ')) {
+        continue;
+      }
+      final parsed = _parsePageStream(
+        content: streamContent,
+        fonts: fonts,
+        pageWidth: 595.28,
+        pageHeight: 841.89,
+      );
+      if (parsed.textLines.isNotEmpty || parsed.lines.isNotEmpty) {
+        fallback.add(
+          _ParsedPdfPage(
+            pageIndex: idx++,
+            pageWidth: 595.28,
+            pageHeight: 841.89,
+            spans: parsed.spans,
+            lines: parsed.lines,
+            textLines: parsed.textLines,
+          ),
+        );
+      }
+    }
+    return fallback;
+  }
+
+  static _PdfFontInfo? _readFontInfo(
+    Map<int, _PdfObj> objs,
+    int fontObjNum,
+    ZLibDecoder decoder,
+  ) {
+    final fontObj = objs[fontObjNum];
+    if (fontObj == null) return null;
+    final isMacRoman = fontObj.dict.contains('/MacRomanEncoding');
+    Map<int, String>? cmap;
+    final tuMatch = RegExp(r'/ToUnicode\s+(\d+)\s+0\s+R')
+        .firstMatch(fontObj.dict);
+    if (tuMatch != null) {
+      final tuObjNum = int.tryParse(tuMatch.group(1)!);
+      final tuObj = tuObjNum != null ? objs[tuObjNum] : null;
+      if (tuObj != null && tuObj.rawStream != null) {
         try {
           final inflated = tuObj.isFlate
               ? decoder.decodeBytes(tuObj.rawStream!)
               : tuObj.rawStream!;
           final cmapText = latin1.decode(inflated, allowInvalid: true);
           final parsed = _parseCMap(cmapText);
-          if (parsed.isNotEmpty) fontCMaps[fontKey] = parsed;
+          if (parsed.isNotEmpty) cmap = parsed;
         } catch (_) {}
       }
     }
-    return fontCMaps;
+    return _PdfFontInfo(toUnicode: cmap, isMacRoman: isMacRoman);
+  }
+
+  static Map<String, _PdfFontInfo> _resolveFonts(Map<int, _PdfObj> objs) {
+    final fontMap = <String, _PdfFontInfo>{};
+    final decoder = const ZLibDecoder();
+    final fontRefRe = RegExp(r'/([A-Za-z][A-Za-z0-9_]*\d+)\s+(\d+)\s+0\s+R');
+
+    for (final obj in objs.values) {
+      if (obj.rawStream != null) continue;
+      if (!obj.dict.contains('/Font')) continue;
+      for (final fm in fontRefRe.allMatches(obj.dict)) {
+        final fontKey = fm.group(1)!;
+        if (fontMap.containsKey(fontKey)) continue;
+        final fontObjNum = int.tryParse(fm.group(2)!);
+        if (fontObjNum == null) continue;
+        final info = _readFontInfo(objs, fontObjNum, decoder);
+        if (info != null && (info.toUnicode != null || info.isMacRoman)) {
+          fontMap[fontKey] = info;
+        }
+      }
+    }
+    return fontMap;
   }
 
   static Map<int, String> _parseCMap(String cmapText) {
@@ -1081,7 +1891,6 @@ class PdfTextExtractor {
       }
       return buf.toString();
     }
-    // Fallback direto UTF-16BE / Latin1
     for (int i = 0; i + 1 < clean.length; i += 2) {
       final byte = int.tryParse(clean.substring(i, i + 2), radix: 16);
       if (byte != null && byte >= 32 && byte <= 255) {
@@ -1091,84 +1900,485 @@ class PdfTextExtractor {
     return buf.toString();
   }
 
-  static List<String> _extractLinesFromContentStream(
-    String content,
-    Map<String, Map<int, String>> fontCMaps,
-  ) {
+  static String _decodeLiteralBytes(String raw, _PdfFontInfo? font) {
+    final unescaped = _unescapePdfString(raw);
+    if (font != null && font.isMacRoman) {
+      return _decodeMacRoman(unescaped);
+    }
+    return unescaped.replaceAll('\uFB01', 'fi').replaceAll('\uFB02', 'fl');
+  }
+
+  /// Scanner caractere-a-caractere de content streams PDF:
+  /// - Suporta `[` e `]` literais dentro de `(...)` (bug comum em textos `[Subtraia...] TJ`);
+  /// - Suporta escapes octais `\ddd`, `\(`, `\)`, `\\`;
+  /// - Rastreia pilha `q`/`Q`/`cm`, matrizes `Tm`/`Td`/`TD`/`T*`/`TL`;
+  /// - Extrai spans de texto normalizados `(0..1, topo-esquerdo)` e linhas horizontais
+  ///   (`re f`, traço `m l S` e runs de underscores `____`).
+  static ({
+    List<_PdfTextSpan> spans,
+    List<PdfNormalizedLine> lines,
+    List<String> textLines,
+  })
+  _parsePageStream({
+    required String content,
+    required Map<String, _PdfFontInfo> fonts,
+    required double pageWidth,
+    required double pageHeight,
+  }) {
     final spans = <_PdfTextSpan>[];
+    final lines = <PdfNormalizedLine>[];
+
+    _PdfMatrix ctm = _PdfMatrix.identity;
+    final ctmStack = <_PdfMatrix>[];
+    _PdfMatrix tm = _PdfMatrix.identity;
+    _PdfMatrix tlm = _PdfMatrix.identity;
+    double leading = 0;
     String activeFont = '';
-    double tx = 0;
-    double ty = 0;
-    double lineX = 0;
-    double lineY = 0;
+    double activeFontSize = 8.0;
 
-    final tokenRe = RegExp(
-      r'/(F\d+)\s+[\d.\-]+\s+Tf|'
-      r'([\d.\-]+)\s+[\d.\-]+\s+[\d.\-]+\s+([\d.\-]+)\s+([\d.\-]+)\s+([\d.\-]+)\s+Tm|'
-      r'([\d.\-]+)\s+([\d.\-]+)\s+(?:Td|TD)|'
-      r'<([0-9A-Fa-f]+)>\s*Tj|'
-      r'\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|'
-      r'\[((?:[^\[\]]|\\\[|\\\])*)\]\s*TJ',
-      dotAll: true,
-    );
+    // Pilha de operandos para o operador corrente (números, strings, arrays, nomes).
+    final ops = <Object>[];
+    // Rastreia subcaminho simples para linhas traçadas (`m ... l S`).
+    double? pathX;
+    double? pathY;
+    final pendingPathSegs = <({double x0, double y0, double x1, double y1})>[];
 
-    final innerHexOrLit = RegExp(
-      r'<([0-9A-Fa-f]+)>|\(([^()\\]*(?:\\.[^()\\]*)*)\)',
-    );
+    int i = 0;
+    final len = content.length;
 
-    for (final m in tokenRe.allMatches(content)) {
-      if (m.group(1) != null) {
-        activeFont = m.group(1)!;
-      } else if (m.group(2) != null) {
-        tx = double.tryParse(m.group(4)!) ?? tx;
-        ty = double.tryParse(m.group(5)!) ?? ty;
-        lineX = tx;
-        lineY = ty;
-      } else if (m.group(6) != null) {
-        final dx = double.tryParse(m.group(6)!) ?? 0;
-        final dy = double.tryParse(m.group(7)!) ?? 0;
-        lineX += dx;
-        lineY += dy;
-        tx = lineX;
-        ty = lineY;
-      } else if (m.group(8) != null) {
-        final decoded = _decodeHexWithCMap(m.group(8)!, fontCMaps[activeFont]);
-        if (decoded.isNotEmpty) {
-          spans.add(_PdfTextSpan(tx, ty, decoded));
-          tx += decoded.length * 4.2;
+    bool isWs(int c) =>
+        c == 0x20 || c == 0x0A || c == 0x0D || c == 0x09 || c == 0x0C || c == 0;
+    bool isDelim(int c) =>
+        c == 0x28 || // (
+        c == 0x29 || // )
+        c == 0x3C || // <
+        c == 0x3E || // >
+        c == 0x5B || // [
+        c == 0x5D || // ]
+        c == 0x2F || // /
+        c == 0x25; // %
+
+    String readLiteralString() {
+      i++; // skip '('
+      final sb = StringBuffer();
+      int depth = 1;
+      while (i < len && depth > 0) {
+        final ch = content.codeUnitAt(i);
+        if (ch == 0x5C && i + 1 < len) {
+          sb.writeCharCode(ch);
+          sb.writeCharCode(content.codeUnitAt(i + 1));
+          i += 2;
+          continue;
         }
-      } else if (m.group(9) != null) {
-        final decoded = _unescapePdfString(m.group(9)!);
-        if (decoded.isNotEmpty) {
-          spans.add(_PdfTextSpan(tx, ty, decoded));
-          tx += decoded.length * 4.2;
+        if (ch == 0x28) {
+          depth++;
+          sb.writeCharCode(ch);
+        } else if (ch == 0x29) {
+          depth--;
+          if (depth > 0) sb.writeCharCode(ch);
+        } else {
+          sb.writeCharCode(ch);
         }
-      } else if (m.group(10) != null) {
-        final cmap = fontCMaps[activeFont];
-        final buf = StringBuffer();
-        for (final inner in innerHexOrLit.allMatches(m.group(10)!)) {
-          if (inner.group(1) != null) {
-            buf.write(_decodeHexWithCMap(inner.group(1)!, cmap));
-          } else if (inner.group(2) != null) {
-            buf.write(_unescapePdfString(inner.group(2)!));
+        i++;
+      }
+      return sb.toString();
+    }
+
+    String readHexString() {
+      i++; // skip '<'
+      final sb = StringBuffer();
+      while (i < len && content.codeUnitAt(i) != 0x3E) {
+        final ch = content.codeUnitAt(i);
+        if (!isWs(ch)) sb.writeCharCode(ch);
+        i++;
+      }
+      if (i < len) i++; // skip '>'
+      return sb.toString();
+    }
+
+    List<Object> readArray() {
+      i++; // skip '['
+      final arr = <Object>[];
+      while (i < len) {
+        while (i < len && isWs(content.codeUnitAt(i))) {
+          i++;
+        }
+        if (i >= len) break;
+        final ch = content.codeUnitAt(i);
+        if (ch == 0x5D) {
+          i++;
+          break;
+        } else if (ch == 0x28) {
+          arr.add(('lit', readLiteralString()));
+        } else if (ch == 0x3C) {
+          arr.add(('hex', readHexString()));
+        } else {
+          final start = i;
+          while (i < len &&
+              !isWs(content.codeUnitAt(i)) &&
+              !isDelim(content.codeUnitAt(i))) {
+            i++;
+          }
+          if (i == start) {
+            i++;
+          } else {
+            final numVal = double.tryParse(content.substring(start, i));
+            if (numVal != null) arr.add(numVal);
           }
         }
-        final decoded = buf.toString();
-        if (decoded.isNotEmpty) {
-          spans.add(_PdfTextSpan(tx, ty, decoded));
-          tx += decoded.length * 4.2;
+      }
+      return arr;
+    }
+
+    double? numAt(int idx) {
+      if (idx < 0 || idx >= ops.length) return null;
+      final v = ops[idx];
+      return v is double ? v : null;
+    }
+
+    void emitSpan(String text, double estAdvancePts) {
+      if (text.isEmpty) return;
+      final full = tm.mul(ctm);
+      final nx = full.e / pageWidth;
+      final ny = 1.0 - (full.f / pageHeight);
+      if (nx < -0.05 || nx > 1.05 || ny < -0.02 || ny > 1.05) return;
+
+      // Calcula tamanho real aproximado em pontos da página.
+      final scaleY = math.sqrt(full.c * full.c + full.d * full.d);
+      final realFontSize = (activeFontSize * (scaleY > 0 ? scaleY : 1.0))
+          .clamp(4.0, 48.0)
+          .toDouble();
+
+      // Detecta linha em branco feita por underscores literais ("________"), como no Safari/Quartz.
+      final trimmed = text.trim();
+      if (trimmed.length >= 6 && RegExp(r'^_+$').hasMatch(trimmed)) {
+        final wPts = estAdvancePts > 0
+            ? estAdvancePts
+            : trimmed.length * realFontSize * 0.48;
+        final wNorm = (wPts / pageWidth).clamp(0.05, 0.45).toDouble();
+        lines.add(
+          PdfNormalizedLine(
+            x0: nx,
+            x1: (nx + wNorm).clamp(nx + 0.05, 0.98).toDouble(),
+            y: ny,
+            source: 'underscore',
+          ),
+        );
+        return;
+      }
+
+      if (trimmed.isNotEmpty) {
+        spans.add(_PdfTextSpan(nx, ny, text, fontSize: realFontSize));
+      }
+    }
+
+    void addHorizSegment(
+      double x0,
+      double y0,
+      double x1,
+      double y1,
+      String src,
+    ) {
+      final p0 = ctm.apply(x0, y0);
+      final p1 = ctm.apply(x1, y1);
+      final dy = (p1.y - p0.y).abs();
+      final dx = (p1.x - p0.x).abs();
+      if (dy <= 1.8 && dx >= 28) {
+        final nx0 = math.min(p0.x, p1.x) / pageWidth;
+        final nx1 = math.max(p0.x, p1.x) / pageWidth;
+        final ny = 1.0 - ((p0.y + p1.y) / 2) / pageHeight;
+        final nw = nx1 - nx0;
+        if (nw >= 0.05 && nw <= 0.40 && ny >= 0.02 && ny <= 0.95) {
+          lines.add(PdfNormalizedLine(x0: nx0, x1: nx1, y: ny, source: src));
         }
       }
     }
 
-    if (spans.isEmpty) return const [];
+    while (i < len) {
+      final ch = content.codeUnitAt(i);
+      if (isWs(ch)) {
+        i++;
+        continue;
+      }
+      if (ch == 0x25) {
+        // comentário %...
+        while (i < len &&
+            content.codeUnitAt(i) != 0x0A &&
+            content.codeUnitAt(i) != 0x0D) {
+          i++;
+        }
+        continue;
+      }
+      if (ch == 0x28) {
+        ops.add(('lit', readLiteralString()));
+        continue;
+      }
+      if (ch == 0x3C) {
+        if (i + 1 < len && content.codeUnitAt(i + 1) == 0x3C) {
+          // dict << ... >> (ignora inline dicts)
+          i += 2;
+          continue;
+        }
+        ops.add(('hex', readHexString()));
+        continue;
+      }
+      if (ch == 0x3E) {
+        i++;
+        continue;
+      }
+      if (ch == 0x5B) {
+        ops.add(readArray());
+        continue;
+      }
+      if (ch == 0x2F) {
+        i++;
+        final start = i;
+        while (i < len &&
+            !isWs(content.codeUnitAt(i)) &&
+            !isDelim(content.codeUnitAt(i))) {
+          i++;
+        }
+        ops.add(('name', content.substring(start, i)));
+        continue;
+      }
 
-    // Agrupa spans próximos no eixo Y (tolerância de 4 pt) na mesma linha
+      // Número ou operador
+      final start = i;
+      while (i < len &&
+          !isWs(content.codeUnitAt(i)) &&
+          !isDelim(content.codeUnitAt(i))) {
+        i++;
+      }
+      final tok = content.substring(start, i);
+      final asNum = double.tryParse(tok);
+      if (asNum != null) {
+        ops.add(asNum);
+        continue;
+      }
+
+      // Executa operador
+      switch (tok) {
+        case 'q':
+          ctmStack.add(ctm);
+        case 'Q':
+          if (ctmStack.isNotEmpty) ctm = ctmStack.removeLast();
+        case 'cm':
+          if (ops.length >= 6) {
+            final n = ops.length;
+            final a = numAt(n - 6),
+                b = numAt(n - 5),
+                c = numAt(n - 4),
+                d = numAt(n - 3),
+                e = numAt(n - 2),
+                f = numAt(n - 1);
+            if (a != null &&
+                b != null &&
+                c != null &&
+                d != null &&
+                e != null &&
+                f != null) {
+              ctm = _PdfMatrix(a, b, c, d, e, f).mul(ctm);
+            }
+          }
+        case 'BT':
+          tm = _PdfMatrix.identity;
+          tlm = _PdfMatrix.identity;
+        case 'Tf':
+          if (ops.length >= 2) {
+            final fName = ops[ops.length - 2];
+            final fSize = numAt(ops.length - 1);
+            if (fName is (String, String) && fName.$1 == 'name') {
+              activeFont = fName.$2;
+            }
+            if (fSize != null && fSize.abs() > 0) {
+              activeFontSize = fSize.abs();
+            }
+          }
+        case 'TL':
+          final tl = numAt(ops.length - 1);
+          if (tl != null) leading = tl;
+        case 'Tm':
+          if (ops.length >= 6) {
+            final n = ops.length;
+            final a = numAt(n - 6),
+                b = numAt(n - 5),
+                c = numAt(n - 4),
+                d = numAt(n - 3),
+                e = numAt(n - 2),
+                f = numAt(n - 1);
+            if (a != null &&
+                b != null &&
+                c != null &&
+                d != null &&
+                e != null &&
+                f != null) {
+              tm = _PdfMatrix(a, b, c, d, e, f);
+              tlm = tm;
+            }
+          }
+        case 'Td':
+        case 'TD':
+          if (ops.length >= 2) {
+            final dx = numAt(ops.length - 2) ?? 0;
+            final dy = numAt(ops.length - 1) ?? 0;
+            if (tok == 'TD') leading = -dy;
+            tlm = _PdfMatrix(1, 0, 0, 1, dx, dy).mul(tlm);
+            tm = tlm;
+          }
+        case 'T*':
+          tlm = _PdfMatrix(1, 0, 0, 1, 0, -leading).mul(tlm);
+          tm = tlm;
+        case 'Tj':
+          if (ops.isNotEmpty) {
+            final item = ops.last;
+            final font = fonts[activeFont];
+            String text = '';
+            if (item is (String, String)) {
+              text = item.$1 == 'hex'
+                  ? _decodeHexWithCMap(item.$2, font?.toUnicode)
+                  : _decodeLiteralBytes(item.$2, font);
+            }
+            final full = tm.mul(ctm);
+            final scaleX = math.sqrt(full.a * full.a + full.b * full.b);
+            final estW =
+                text.length * activeFontSize * 0.48 * (scaleX > 0 ? scaleX : 1);
+            emitSpan(text, estW);
+            tm = _PdfMatrix(
+              1,
+              0,
+              0,
+              1,
+              text.length * activeFontSize * 0.45,
+              0,
+            ).mul(tm);
+          }
+        case 'TJ':
+          if (ops.isNotEmpty && ops.last is List) {
+            final arr = ops.last as List;
+            final font = fonts[activeFont];
+            final sb = StringBuffer();
+            double glyphUnits = 0;
+            for (final el in arr) {
+              if (el is (String, String)) {
+                final piece = el.$1 == 'hex'
+                    ? _decodeHexWithCMap(el.$2, font?.toUnicode)
+                    : _decodeLiteralBytes(el.$2, font);
+                sb.write(piece);
+                glyphUnits += piece.length * 480;
+              } else if (el is double) {
+                if (el < -180 &&
+                    sb.isNotEmpty &&
+                    !sb.toString().endsWith(' ')) {
+                  sb.write(' ');
+                }
+                glyphUnits -= el;
+              }
+            }
+            final full = tm.mul(ctm);
+            final scaleX = math.sqrt(full.a * full.a + full.b * full.b);
+            final estW =
+                (glyphUnits / 1000.0) *
+                activeFontSize *
+                (scaleX > 0 ? scaleX : 1);
+            final decoded = sb.toString();
+            emitSpan(decoded, estW);
+            tm = _PdfMatrix(
+              1,
+              0,
+              0,
+              1,
+              (glyphUnits / 1000.0) * activeFontSize,
+              0,
+            ).mul(tm);
+          }
+        case 're':
+          if (ops.length >= 4) {
+            final n = ops.length;
+            final x = numAt(n - 4),
+                y = numAt(n - 3),
+                w = numAt(n - 2),
+                h = numAt(n - 1);
+            if (x != null && y != null && w != null && h != null) {
+              final p0 = ctm.apply(x, y);
+              final p1 = ctm.apply(x + w, y + h);
+              final rx0 = math.min(p0.x, p1.x);
+              final rx1 = math.max(p0.x, p1.x);
+              final ry0 = math.min(p0.y, p1.y);
+              final ry1 = math.max(p0.y, p1.y);
+              final rh = ry1 - ry0;
+              final rw = rx1 - rx0;
+              if (rh > 0 && rh <= 2.6 && rw >= 28) {
+                final nx0 = rx0 / pageWidth;
+                final nx1 = rx1 / pageWidth;
+                final ny = 1.0 - ((ry0 + ry1) / 2) / pageHeight;
+                final nw = nx1 - nx0;
+                if (nw >= 0.05 && nw <= 0.40 && ny >= 0.02 && ny <= 0.95) {
+                  lines.add(
+                    PdfNormalizedLine(x0: nx0, x1: nx1, y: ny, source: 'rect'),
+                  );
+                }
+              }
+            }
+          }
+        case 'm':
+          if (ops.length >= 2) {
+            pathX = numAt(ops.length - 2);
+            pathY = numAt(ops.length - 1);
+          }
+        case 'l':
+          if (ops.length >= 2 && pathX != null && pathY != null) {
+            final nx = numAt(ops.length - 2);
+            final ny = numAt(ops.length - 1);
+            if (nx != null && ny != null) {
+              pendingPathSegs.add((x0: pathX, y0: pathY, x1: nx, y1: ny));
+              pathX = nx;
+              pathY = ny;
+            }
+          }
+        case 'S':
+        case 's':
+        case 'B':
+        case 'B*':
+        case 'b':
+        case 'b*':
+          for (final seg in pendingPathSegs) {
+            addHorizSegment(seg.x0, seg.y0, seg.x1, seg.y1, 'stroke');
+          }
+          pendingPathSegs.clear();
+          pathX = null;
+          pathY = null;
+        case 'n':
+        case 'f':
+        case 'f*':
+        case 'F':
+          pendingPathSegs.clear();
+          pathX = null;
+          pathY = null;
+      }
+      ops.clear();
+    }
+
+    // Constrói linhas de texto reconstruídas por coordenada Y normalizada (topo -> base).
+    final rows = _groupSpansIntoRows(spans, yTol: 0.005);
+    final textLines = <String>[];
+    for (final row in rows) {
+      final line = _joinRowSpans(row)
+          .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+          .trim();
+      if (line.isNotEmpty) textLines.add(line);
+    }
+    return (spans: spans, lines: lines, textLines: textLines);
+  }
+
+  static List<List<_PdfTextSpan>> _groupSpansIntoRows(
+    List<_PdfTextSpan> spans, {
+    double yTol = 0.005,
+  }) {
     final grouped = <List<_PdfTextSpan>>[];
     for (final span in spans) {
       List<_PdfTextSpan>? target;
       for (final row in grouped) {
-        if ((row.first.y - span.y).abs() <= 4.0) {
+        if ((row.first.y - span.y).abs() <= yTol) {
           target = row;
           break;
         }
@@ -1179,38 +2389,29 @@ class PdfTextExtractor {
         grouped.add([span]);
       }
     }
-
-    // Ordena linhas por Y (topo -> base; Skia usa transform invertida onde Y cresce p/ baixo!)
-    final isTopDown =
-        grouped.length >= 2 && grouped.first.first.y < grouped.last.first.y;
-    grouped.sort(
-      (a, b) => isTopDown
-          ? a.first.y.compareTo(b.first.y)
-          : b.first.y.compareTo(a.first.y),
-    );
-
-    final lines = <String>[];
+    grouped.sort((a, b) => a.first.y.compareTo(b.first.y));
     for (final row in grouped) {
       row.sort((a, b) => a.x.compareTo(b.x));
-      final buf = StringBuffer();
-      double? prevX;
-      for (final s in row) {
-        if (prevX != null &&
-            (s.x - prevX) > 12 &&
-            !buf.toString().endsWith(' ') &&
-            !s.text.startsWith(' ')) {
-          buf.write(' ');
-        }
-        buf.write(s.text);
-        prevX = s.x + s.text.length * 4.2;
-      }
-      final cleaned = buf
-          .toString()
-          .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
-          .trim();
-      if (cleaned.isNotEmpty) lines.add(cleaned);
     }
-    return lines;
+    return grouped;
+  }
+
+  static String _joinRowSpans(List<_PdfTextSpan> row) {
+    final buf = StringBuffer();
+    double? prevEndX;
+    for (final s in row) {
+      if (prevEndX != null &&
+          (s.x - prevEndX) > 0.012 &&
+          !buf.toString().endsWith(' ') &&
+          !s.text.startsWith(' ')) {
+        buf.write(' ');
+      }
+      buf.write(s.text);
+      // Estimativa de avanço normalizado para largura de página A4 (595 pt).
+      final estNormW = (s.text.length * s.fontSize * 0.44) / 595.28;
+      prevEndX = s.x + estNormW;
+    }
+    return buf.toString();
   }
 
   static String _extractMetadataTitle(Uint8List pdfBytes) {
@@ -1246,13 +2447,55 @@ class PdfTextExtractor {
   }
 
   static String _unescapePdfString(String s) {
-    return s
-        .replaceAll(r'\n', '\n')
-        .replaceAll(r'\r', ' ')
-        .replaceAll(r'\t', ' ')
-        .replaceAll(r'\(', '(')
-        .replaceAll(r'\)', ')')
-        .replaceAll(r'\\', '\\');
+    final buf = StringBuffer();
+    int i = 0;
+    while (i < s.length) {
+      if (s.codeUnitAt(i) == 0x5C && i + 1 < s.length) {
+        final next = s[i + 1];
+        switch (next) {
+          case 'n':
+            buf.write('\n');
+            i += 2;
+          case 'r':
+            buf.write(' ');
+            i += 2;
+          case 't':
+            buf.write(' ');
+            i += 2;
+          case '(':
+          case ')':
+          case '\\':
+            buf.write(next);
+            i += 2;
+          default:
+            // Escape octal \ddd
+            if (next.codeUnitAt(0) >= 0x30 && next.codeUnitAt(0) <= 0x37) {
+              int oct = 0;
+              int count = 0;
+              int j = i + 1;
+              while (j < s.length && count < 3) {
+                final c = s.codeUnitAt(j);
+                if (c >= 0x30 && c <= 0x37) {
+                  oct = (oct << 3) + (c - 0x30);
+                  count++;
+                  j++;
+                } else {
+                  break;
+                }
+              }
+              buf.writeCharCode(oct & 0xFF);
+              i = j;
+            } else {
+              buf.write(next);
+              i += 2;
+            }
+        }
+      } else {
+        buf.writeCharCode(s.codeUnitAt(i));
+        i++;
+      }
+    }
+    return buf.toString();
   }
 
   static int _indexOf(Uint8List haystack, List<int> needle, int start) {

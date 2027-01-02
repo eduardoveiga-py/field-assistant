@@ -100,6 +100,8 @@ abstract class _SupabaseSyncServiceBase {
   E2eeService get e2eeService;
   GdriveE2eeMediaBridge get gdriveMediaBridge;
   bool get hasCustomDriveBridge;
+  String? get lastMediaTransferError;
+  set lastMediaTransferError(String? value);
   bool get allowLegacySyncForTesting;
   bool get allowEncryptedSyncForTesting;
   String? get authenticatedOwnerOverrideForTesting;
@@ -111,7 +113,10 @@ abstract class _SupabaseSyncServiceBase {
 
   Future<({String? ownerId, SyncProcessResult? blockedResult})>
   _evaluateSyncGate(SupabaseClient? client);
-  Future<int> flushPendingDriveUploads({String? ownerIdOverride});
+  Future<int> flushPendingDriveUploads({
+    String? ownerIdOverride,
+    bool interactive = false,
+  });
   SyncProcessResult _blockedUntilEncryption();
   void _setStatus(SyncStatus status);
   Future<T> _serializeSyncOperation<T>(Future<T> Function() operation);
@@ -462,6 +467,9 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
 
   @override
   bool get hasCustomDriveBridge => _hasCustomDriveBridge;
+
+  @override
+  String? lastMediaTransferError;
 
   /// Apenas testes legados com cliente simulado; nunca habilita transferência em release.
   @visibleForTesting
@@ -886,6 +894,7 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
     String? ownerIdOverride,
     bool interactive = true,
   }) async {
+    lastMediaTransferError = null;
     SupabaseClient? client = clientOverride;
     if (client == null && isInitialized) {
       client = Supabase.instance.client;
@@ -897,11 +906,61 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
         _resolveAuthenticatedUserId(client) ??
         await SyncOwnerGuard.getBoundOwnerId(db);
     if (ownerId == null || ownerId.isEmpty) {
+      lastMediaTransferError = 'Conta Supabase não conectada neste dispositivo para baixar o arquivo.';
       return false;
     }
     final key = await e2eeService.getKey(ownerId);
     if (key == null) {
+      lastMediaTransferError = 'Chave E2EE ausente neste dispositivo. Restaure sua frase-chave nas Configurações.';
       return false;
+    }
+    final localPending = await GdriveE2eeMediaBridge.isPendingDriveUpload(
+      db,
+      tableName,
+      entityId,
+    );
+    if (localPending) {
+      lastMediaTransferError =
+          'Este arquivo está pendente de envio ao Google Drive neste próprio aparelho ($tableName/$entityId), mas a cópia local não pôde ser lida para envio. Use "Reanexar" no documento para restaurar e sincronizar.';
+    }
+    // Se o ponteiro do Drive ainda não estiver salvo localmente (ex.: revisão
+    // ignorada pelo cursor ou upload concluído após o último sync), consulta o
+    // registro cifrado mais recente antes de tentar baixar.
+    final existingRef = await GdriveE2eeMediaBridge.loadReference(
+      db,
+      tableName,
+      entityId,
+    );
+    if (existingRef == null && client != null) {
+      try {
+        final recordSync = await e2eeService.getRecordSync(ownerId);
+        if (recordSync != null) {
+          final remoteOpened = await recordSync.readWithRecord(
+            entityType: tableName,
+            entityId: entityId,
+          );
+          if (remoteOpened != null) {
+            final storage =
+                (remoteOpened.data['e2ee_media_storage'] ??
+                        remoteOpened.data['e2eeMediaStorage'])
+                    ?.toString();
+            if (storage == 'pending_drive_upload' && !localPending) {
+              lastMediaTransferError = 'O registro no servidor ainda está marcado como pendente de envio ao Google Drive (pending_drive_upload).';
+            }
+            await GdriveE2eeMediaBridge.saveReferenceFromRemotePayload(
+              db,
+              tableName: tableName,
+              entityId: entityId,
+              remoteRecord: remoteOpened.data,
+            );
+          }
+        }
+      } catch (e, st) {
+        AppLogger.debug(
+          'Falha não-bloqueante ao atualizar metadados remotos antes do download ($tableName/$entityId): $e',
+          st,
+        );
+      }
     }
     final transfer = client != null
         ? await _getEncryptedMediaTransfer(client, ownerId)
@@ -919,7 +978,10 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
   /// Tenta enviar mídias criadas offline (`pending_drive_upload_v1|...`) agora
   /// para o Google Drive cifrado e enfileira atualização leve de ponteiro no Supabase.
   @override
-  Future<int> flushPendingDriveUploads({String? ownerIdOverride}) async {
+  Future<int> flushPendingDriveUploads({
+    String? ownerIdOverride,
+    bool interactive = false,
+  }) async {
     final pending = await GdriveE2eeMediaBridge.listPendingDriveUploads(db);
     if (pending.isEmpty) return 0;
 
@@ -933,13 +995,22 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
             : null) ??
         _resolveAuthenticatedUserId(client) ??
         await SyncOwnerGuard.getBoundOwnerId(db);
-    if (ownerId == null || ownerId.isEmpty) return 0;
+    if (ownerId == null || ownerId.isEmpty) {
+      lastMediaTransferError = 'Conta Supabase não conectada neste aparelho para reenviar pendências ao Google Drive.';
+      return 0;
+    }
     final key = await e2eeService.getKey(ownerId);
-    if (key == null) return 0;
+    if (key == null) {
+      lastMediaTransferError = 'Chave E2EE ausente neste aparelho para reenviar pendências ao Google Drive.';
+      return 0;
+    }
 
     final primaryEmail =
         await GdriveE2eeMediaBridge.resolvePrimaryEmailIfConfigured(db);
-    if (primaryEmail == null && !hasCustomDriveBridge) return 0;
+    if (primaryEmail == null && !hasCustomDriveBridge) {
+      lastMediaTransferError = 'Conta Google Padrão não conectada neste aparelho para reenviar pendências ao Google Drive.';
+      return 0;
+    }
 
     var flushed = 0;
     for (final item in pending) {
@@ -959,7 +1030,76 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
         item.tableName,
         item.entityId,
       );
-      if (mediaInfo == null) continue;
+      if (mediaInfo == null) {
+        // Auto-cura: se o blob já estiver no Drive, apenas restaura o ponteiro e limpa a pendência.
+        final bucket = item.tableName == 'knowledge_documents'
+            ? 'knowledge_vault'
+            : (item.tableName == 'ticuna_words' ||
+                      item.tableName == 'ticuna_phrases'
+                  ? 'ticuna_audio'
+                  : item.tableName);
+        final mediaId =
+            (item.tableName == 'ticuna_words' ||
+                item.tableName == 'ticuna_phrases')
+            ? '${item.tableName}_${item.entityId}'
+            : item.entityId;
+        try {
+          final existingDrive = await gdriveMediaBridge
+              .findLatestMediaReference(
+                db: db,
+                tableName: item.tableName,
+                entityId: item.entityId,
+                bucket: bucket,
+                mediaId: mediaId,
+                ownerEmailHint: primaryEmail,
+                interactive: interactive,
+              );
+          if (existingDrive != null && existingDrive.fileId.isNotEmpty) {
+            final pointerUri =
+                'gdrive://${existingDrive.bucket}/${existingDrive.mediaId}';
+            if (item.tableName == 'knowledge_documents') {
+              cleanPayload['filePath'] = pointerUri;
+            } else if (item.tableName == 'ticuna_words' ||
+                item.tableName == 'ticuna_phrases') {
+              cleanPayload['audio_path'] = pointerUri;
+              cleanPayload['audioPath'] = pointerUri;
+            } else if (item.tableName == 'person_photos') {
+              cleanPayload['filePath'] = pointerUri;
+              cleanPayload['imageData'] = '';
+            }
+            cleanPayload['e2ee_media_storage'] = 'gdrive_appdata';
+            cleanPayload['e2ee_drive_file_id'] = existingDrive.fileId;
+            cleanPayload['e2ee_drive_owner_email'] = existingDrive.ownerEmail;
+            cleanPayload['e2ee_media_sha256'] = existingDrive.sha256;
+            cleanPayload['e2ee_media_bytes'] = existingDrive.sizeBytes;
+            cleanPayload['e2ee_media_bucket'] = existingDrive.bucket;
+            cleanPayload['e2ee_media_id'] = existingDrive.mediaId;
+            cleanPayload.remove('e2ee_media_version');
+            await repository.recordSyncOperation(
+              entityType: item.tableName,
+              entityId: item.entityId,
+              operation: 'UPDATE',
+              payload: cleanPayload,
+            );
+            await GdriveE2eeMediaBridge.clearPendingDriveUpload(
+              db,
+              item.tableName,
+              item.entityId,
+            );
+            flushed++;
+            continue;
+          }
+        } catch (e, st) {
+          AppLogger.warning(
+            'Falha ao consultar Google Drive para pendência sem cópia local (${item.tableName}/${item.entityId})',
+            e,
+            st,
+          );
+        }
+        lastMediaTransferError =
+            'Pendência "${item.tableName}/${item.entityId}" sem cópia local neste aparelho e não encontrada no Google Drive. Use "Reanexar" no documento.';
+        continue;
+      }
       try {
         final ref = await gdriveMediaBridge.uploadEncryptedMedia(
           db: db,
@@ -971,7 +1111,19 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
           mediaId: mediaInfo.mediaId,
           plaintextBytes: mediaInfo.bytes,
           ownerEmailHint: primaryEmail,
+          interactive: interactive,
         );
+        final pointerUri = 'gdrive://${mediaInfo.bucket}/${mediaInfo.mediaId}';
+        if (item.tableName == 'knowledge_documents') {
+          cleanPayload['filePath'] = pointerUri;
+        } else if (item.tableName == 'ticuna_words' ||
+            item.tableName == 'ticuna_phrases') {
+          cleanPayload['audio_path'] = pointerUri;
+          cleanPayload['audioPath'] = pointerUri;
+        } else if (item.tableName == 'person_photos') {
+          cleanPayload['filePath'] = pointerUri;
+          cleanPayload['imageData'] = '';
+        }
         cleanPayload['e2ee_media_storage'] = 'gdrive_appdata';
         cleanPayload['e2ee_drive_file_id'] = ref.fileId;
         cleanPayload['e2ee_drive_owner_email'] = ref.ownerEmail;
@@ -979,6 +1131,7 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
         cleanPayload['e2ee_media_bytes'] = ref.sizeBytes;
         cleanPayload['e2ee_media_bucket'] = mediaInfo.bucket;
         cleanPayload['e2ee_media_id'] = mediaInfo.mediaId;
+        cleanPayload.remove('e2ee_media_version');
         await repository.recordSyncOperation(
           entityType: item.tableName,
           entityId: item.entityId,
@@ -987,6 +1140,8 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
         );
         flushed++;
       } catch (e, st) {
+        lastMediaTransferError =
+            'Falha ao enviar "${item.tableName}/${item.entityId}" ao Google Drive: $e';
         AppLogger.warning(
           'Ainda não foi possível reenviar mídia pendente ${item.tableName}/${item.entityId} para o Drive',
           e,

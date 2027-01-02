@@ -727,6 +727,7 @@ class _CorruptVerifyBridge extends GdriveE2eeMediaBridge {
     required String mediaId,
     required Uint8List plaintextBytes,
     String? ownerEmailHint,
+    bool interactive = false,
   }) => inner.uploadEncryptedMedia(
     db: db,
     key: key,
@@ -737,6 +738,7 @@ class _CorruptVerifyBridge extends GdriveE2eeMediaBridge {
     mediaId: mediaId,
     plaintextBytes: plaintextBytes,
     ownerEmailHint: ownerEmailHint,
+    interactive: interactive,
   );
 
   @override
