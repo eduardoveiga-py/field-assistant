@@ -354,8 +354,15 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           );
         }
         // Arquivo ainda não existe em appDataFolder do Google Drive.
-        lastMediaTransferError ??=
-            'Arquivo não encontrado no Google Drive (appDataFolder) da conta "$primaryEmail". Confirme se o aparelho de origem concluiu o envio (Sincronizar) e se ambos usam a mesma Conta Google Padrão.';
+        final accountLabel = primaryEmail ?? 'padrão';
+        if (lastMediaTransferError != null &&
+            lastMediaTransferError!.contains('pending_drive_upload')) {
+          lastMediaTransferError =
+              'O registro no servidor ainda indica "pending_drive_upload" e o arquivo também não foi encontrado no Google Drive (appDataFolder) da conta "$accountLabel". Reanexe o arquivo neste aparelho ou abra no aparelho onde o PDF ainda abre e toque em Sincronizar.';
+        } else {
+          lastMediaTransferError ??=
+              'Arquivo não encontrado no Google Drive (appDataFolder) da conta "$accountLabel". Confirme se o envio foi concluído e se ambos usam a mesma Conta Google Padrão.';
+        }
       } catch (e, st) {
         lastMediaTransferError =
             'Não foi possível acessar o Google Drive ($primaryEmail): $e';

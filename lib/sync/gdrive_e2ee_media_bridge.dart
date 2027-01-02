@@ -240,6 +240,19 @@ class GdriveE2eeMediaBridge {
         .go();
   }
 
+  static Future<bool> isPendingDriveUpload(
+    AppDatabase db,
+    String tableName,
+    String entityId,
+  ) async {
+    final row =
+        await (db.select(db.appKvStore)..where(
+              (t) => t.key.equals(pendingUploadKvKey(tableName, entityId)),
+            ))
+            .getSingleOrNull();
+    return row != null;
+  }
+
   static Future<List<({String tableName, String entityId})>>
   listPendingDriveUploads(AppDatabase db) async {
     final rows = await (db.select(
@@ -357,6 +370,7 @@ class GdriveE2eeMediaBridge {
     required String mediaId,
     required Uint8List plaintextBytes,
     String? ownerEmailHint,
+    bool interactive = false,
   }) async {
     final drive = _resolveDrive(db);
     final existingRef = await loadReference(db, tableName, entityId);
@@ -385,6 +399,7 @@ class GdriveE2eeMediaBridge {
         'fa_bucket': bucket,
         'fa_id': mediaId,
       },
+      interactive: interactive,
     );
 
     final resolvedEmail =
@@ -418,11 +433,30 @@ class GdriveE2eeMediaBridge {
   }) async {
     final drive = _resolveDrive(db);
     final targetName = remoteBlobFileName(bucket, mediaId);
-    final matches = await drive.listAppDataFiles(
+    var matches = await drive.listAppDataFiles(
       exactName: targetName,
       pageSize: 20,
       interactive: interactive,
     );
+    if (matches.isEmpty) {
+      final allFiles = await drive.listAppDataFiles(
+        pageSize: 100,
+        interactive: interactive,
+      );
+      matches = allFiles
+          .where((f) {
+            final props = f.appProperties;
+            final propId = props['fa_id']?.trim();
+            final propTable = props['fa_table']?.trim();
+            final propBucket = props['fa_bucket']?.trim();
+            if (propId == mediaId &&
+                (propTable == tableName || propBucket == bucket)) {
+              return true;
+            }
+            return f.name == targetName;
+          })
+          .toList(growable: false);
+    }
     if (matches.isEmpty) return null;
     matches.sort((a, b) {
       final at = a.modifiedTime ?? DateTime.fromMillisecondsSinceEpoch(0);

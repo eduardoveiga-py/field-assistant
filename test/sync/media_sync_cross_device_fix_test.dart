@@ -811,5 +811,328 @@ void main() {
         'gdrive://knowledge_vault/doc-meta-no-google',
       );
     });
+
+    test('findLatestMediaReference falls back to appProperties when blob name differs', () async {
+      final driveServer = _MockDriveAppData();
+      final now = DateTime.now().toUtc();
+      driveServer.blobs['drv_legacy_name'] = Uint8List.fromList([9, 8, 7]);
+      driveServer.meta['drv_legacy_name'] = {
+        'id': 'drv_legacy_name',
+        'name': 'legacy_custom_blob_name.enc',
+        'size': '3',
+        'modifiedTime': now.toIso8601String(),
+        'appProperties': {
+          'fa_table': 'knowledge_documents',
+          'fa_bucket': 'knowledge_vault',
+          'fa_id': 'doc-legacy-prop',
+          'fa_sha256': 'sha-legacy',
+        },
+      };
+
+      final bridge = GdriveE2eeMediaBridge(
+        driveFactory: (_) => GoogleDriveAppDataService(
+          tokenProvider: ({bool interactive = false}) async => 'tok-ok',
+          httpClient: driveServer.client(),
+        ),
+      );
+      final found = await bridge.findLatestMediaReference(
+        db: db,
+        tableName: 'knowledge_documents',
+        entityId: 'doc-legacy-prop',
+        bucket: 'knowledge_vault',
+        mediaId: 'doc-legacy-prop',
+        ownerEmailHint: 'user@example.com',
+      );
+      expect(found, isNotNull);
+      expect(found!.fileId, 'drv_legacy_name');
+      expect(found.sha256, 'sha-legacy');
+      expect(driveServer.listHits, 2);
+    });
+
+    test('downloadEncryptedMediaOnDemand blames local device (not other device) when pending_drive_upload exists locally', () async {
+      RecoveryKeyStore.resetForTesting();
+      const ownerId = '55555555-5555-5555-5555-555555555555';
+      final phrase = RecoveryCrypto.createPhrase();
+      final store = RecoveryKeyStore(storage: const FlutterSecureStorage());
+      await store.install(owner: ownerId, phrase: phrase, confirmation: phrase);
+
+      final now = DateTime.now().toUtc();
+      await db
+          .into(db.knowledgeDocuments)
+          .insert(
+            KnowledgeDocumentsCompanion.insert(
+              id: 'doc-local-pending',
+              title: 'S-26 (Confronto).pdf',
+              fileName: 'S-26 (Confronto).pdf',
+              fileType: 'pdf',
+              fileSize: 51200,
+              filePath: 'doc_bytes://doc-local-pending',
+              category: const drift.Value('hourglass_cong_account'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await GdriveE2eeMediaBridge.markPendingDriveUpload(
+        db,
+        tableName: 'knowledge_documents',
+        entityId: 'doc-local-pending',
+        bucket: 'knowledge_vault',
+        mediaId: 'doc-local-pending',
+      );
+      expect(
+        await GdriveE2eeMediaBridge.isPendingDriveUpload(
+          db,
+          'knowledge_documents',
+          'doc-local-pending',
+        ),
+        isTrue,
+      );
+
+      final fakeSupa = SupabaseClient(
+        'https://example.supabase.co',
+        'anon-key',
+        httpClient: MockClient(
+          (_) async => http.Response(
+            jsonEncode({'code': 'NoSuchKey', 'statusCode': '404'}),
+            400,
+            headers: {'content-type': 'application/json'},
+          ),
+        ),
+      );
+      final e2ee = E2eeService(client: fakeSupa, db: db, keyStore: store);
+      final driveServer = _MockDriveAppData();
+      final bridge = GdriveE2eeMediaBridge(
+        driveFactory: (_) => GoogleDriveAppDataService(
+          tokenProvider: ({bool interactive = false}) async => 'tok-ok',
+          httpClient: driveServer.client(),
+        ),
+      );
+      final syncSvc = SupabaseSyncService(
+        db: db,
+        repository: AppRepository(db),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        clientOverride: fakeSupa,
+        allowEncryptedSyncForTesting: true,
+        authenticatedOwnerOverrideForTesting: ownerId,
+        e2eeServiceOverride: e2ee,
+        gdriveMediaBridgeOverride: bridge,
+      );
+
+      final ok = await syncSvc.downloadEncryptedMediaOnDemand(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-local-pending',
+        ownerIdOverride: ownerId,
+      );
+      expect(ok, isFalse);
+      expect(
+        syncSvc.lastMediaTransferError,
+        contains('neste próprio aparelho'),
+      );
+      expect(syncSvc.lastMediaTransferError, isNot(contains('outro aparelho')));
+    });
+
+    test('flushPendingDriveUploads self-heals pointer when local bytes missing but blob exists on Drive, and reports missing local bytes otherwise', () async {
+      RecoveryKeyStore.resetForTesting();
+      const ownerId = '66666666-6666-6666-6666-666666666666';
+      final phrase = RecoveryCrypto.createPhrase();
+      final store = RecoveryKeyStore(storage: const FlutterSecureStorage());
+      await store.install(owner: ownerId, phrase: phrase, confirmation: phrase);
+
+      final now = DateTime.now().toUtc();
+      await db
+          .into(db.knowledgeDocuments)
+          .insert(
+            KnowledgeDocumentsCompanion.insert(
+              id: 'doc-flush-heal',
+              title: 'S-26.pdf',
+              fileName: 'S-26.pdf',
+              fileType: 'pdf',
+              fileSize: 100,
+              filePath: 'doc_bytes://doc-flush-heal',
+              category: const drift.Value('hourglass_cong_account'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await GdriveE2eeMediaBridge.markPendingDriveUpload(
+        db,
+        tableName: 'knowledge_documents',
+        entityId: 'doc-flush-heal',
+        bucket: 'knowledge_vault',
+        mediaId: 'doc-flush-heal',
+      );
+      await db
+          .into(db.knowledgeDocuments)
+          .insert(
+            KnowledgeDocumentsCompanion.insert(
+              id: 'doc-flush-missing',
+              title: 'S-30.pdf',
+              fileName: 'S-30.pdf',
+              fileType: 'pdf',
+              fileSize: 100,
+              filePath: 'doc_bytes://doc-flush-missing',
+              category: const drift.Value('hourglass_cong_account'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await GdriveE2eeMediaBridge.markPendingDriveUpload(
+        db,
+        tableName: 'knowledge_documents',
+        entityId: 'doc-flush-missing',
+        bucket: 'knowledge_vault',
+        mediaId: 'doc-flush-missing',
+      );
+
+      final driveServer = _MockDriveAppData();
+      driveServer.blobs['drv_heal_99'] = Uint8List.fromList([1, 2, 3]);
+      driveServer.meta['drv_heal_99'] = {
+        'id': 'drv_heal_99',
+        'name': GdriveE2eeMediaBridge.remoteBlobFileName(
+          'knowledge_vault',
+          'doc-flush-heal',
+        ),
+        'size': '3',
+        'modifiedTime': now.toIso8601String(),
+        'appProperties': {
+          'fa_table': 'knowledge_documents',
+          'fa_bucket': 'knowledge_vault',
+          'fa_id': 'doc-flush-heal',
+          'fa_sha256': 'sha-heal-99',
+        },
+      };
+
+      final fakeSupa = SupabaseClient(
+        'https://example.supabase.co',
+        'anon-key',
+        httpClient: MockClient((_) async => http.Response('{}', 404)),
+      );
+      final e2ee = E2eeService(client: fakeSupa, db: db, keyStore: store);
+      final bridge = GdriveE2eeMediaBridge(
+        driveFactory: (_) => GoogleDriveAppDataService(
+          tokenProvider: ({bool interactive = false}) async => 'tok-ok',
+          httpClient: driveServer.client(),
+        ),
+      );
+      final syncSvc = SupabaseSyncService(
+        db: db,
+        repository: AppRepository(db),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        clientOverride: fakeSupa,
+        allowEncryptedSyncForTesting: true,
+        authenticatedOwnerOverrideForTesting: ownerId,
+        e2eeServiceOverride: e2ee,
+        gdriveMediaBridgeOverride: bridge,
+      );
+
+      final flushed = await syncSvc.flushPendingDriveUploads(interactive: true);
+      expect(flushed, 1);
+      expect(
+        await GdriveE2eeMediaBridge.isPendingDriveUpload(
+          db,
+          'knowledge_documents',
+          'doc-flush-heal',
+        ),
+        isFalse,
+      );
+      expect(
+        await GdriveE2eeMediaBridge.isPendingDriveUpload(
+          db,
+          'knowledge_documents',
+          'doc-flush-missing',
+        ),
+        isTrue,
+      );
+      expect(syncSvc.lastMediaTransferError, contains('sem cópia local'));
+    });
+
+    test('loadDocumentBytes recovers PDF after iOS/LiveContainer sandbox UUID rotation', () async {
+      final expected = Uint8List.fromList(
+        utf8.encode('%PDF-1.7 livecontainer'),
+      );
+      final docsDir = Directory('${tempDir.path}/documents');
+      await docsDir.create(recursive: true);
+      final realFile = File('${docsDir.path}/doc-uuid_S-26 (Confronto).pdf');
+      await realFile.writeAsBytes(expected);
+
+      removeCachedWebDocumentBytes('doc-uuid');
+
+      final now = DateTime.now().toUtc();
+      await db
+          .into(db.knowledgeDocuments)
+          .insert(
+            KnowledgeDocumentsCompanion.insert(
+              id: 'doc-uuid',
+              title: 'S-26 (Confronto).pdf',
+              fileName: 'S-26 (Confronto).pdf',
+              fileType: 'pdf',
+              fileSize: expected.length,
+              filePath: '/private/var/mobile/Containers/Data/Application/OLD-UUID/Documents/documents/doc-uuid_S-26 (Confronto).pdf',
+              category: const drift.Value('hourglass_cong_account'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+
+      final repoWithDir = CongregationAccountsRepository(
+        db: db,
+        documentsDirectoryProvider: () async => tempDir.path,
+      );
+      final loaded = await repoWithDir.loadDocumentBytes('doc-uuid');
+      expect(loaded, isNotNull);
+      expect(utf8.decode(loaded!), '%PDF-1.7 livecontainer');
+
+      final updatedRow = await (db.select(
+        db.knowledgeDocuments,
+      )..where((t) => t.id.equals('doc-uuid'))).getSingle();
+      expect(updatedRow.filePath, realFile.path);
+    });
+
+    test('flushPendingDriveUploads reports missing Supabase/E2EE/Google prerequisites clearly', () async {
+      await GdriveE2eeMediaBridge.markPendingDriveUpload(
+        db,
+        tableName: 'knowledge_documents',
+        entityId: 'doc-prereq',
+        bucket: 'knowledge_vault',
+        mediaId: 'doc-prereq',
+      );
+      final fakeSupa = SupabaseClient(
+        'https://example.supabase.co',
+        'anon-key',
+        httpClient: MockClient((_) async => http.Response('{}', 404)),
+      );
+      final noOwner = SupabaseSyncService(
+        db: db,
+        repository: AppRepository(db),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        clientOverride: fakeSupa,
+      );
+      expect(await noOwner.flushPendingDriveUploads(), 0);
+      expect(noOwner.lastMediaTransferError, contains('Supabase'));
+
+      RecoveryKeyStore.resetForTesting();
+      const ownerId = '77777777-7777-7777-7777-777777777777';
+      final store = RecoveryKeyStore(storage: const FlutterSecureStorage());
+      final e2ee = E2eeService(client: fakeSupa, db: db, keyStore: store);
+      final noKey = SupabaseSyncService(
+        db: db,
+        repository: AppRepository(db),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        clientOverride: fakeSupa,
+        authenticatedOwnerOverrideForTesting: ownerId,
+        e2eeServiceOverride: e2ee,
+      );
+      expect(await noKey.flushPendingDriveUploads(ownerIdOverride: ownerId), 0);
+      expect(noKey.lastMediaTransferError, contains('Chave E2EE'));
+
+      final phrase = RecoveryCrypto.createPhrase();
+      await store.install(owner: ownerId, phrase: phrase, confirmation: phrase);
+      expect(await noKey.flushPendingDriveUploads(ownerIdOverride: ownerId), 0);
+      expect(noKey.lastMediaTransferError, contains('Conta Google Padrão'));
+    });
   });
 }

@@ -1052,11 +1052,19 @@ class _CongregationAccountsTabState
       final currentBytes = await _repo.loadDocumentBytes(
         targetDoc.id,
         fetchRemoteIfMissing: true,
+        syncService: _syncService,
       );
       if (currentBytes == null || currentBytes.isEmpty) {
+        final detail = _repo.lastLoadError?.trim();
         _snack(
-          'Não foi possível carregar "${targetDoc.fileName}". Sincronize e tente novamente.',
+          detail != null && detail.isNotEmpty
+              ? 'Não foi possível carregar "${targetDoc.fileName}": $detail'
+              : 'Não foi possível carregar "${targetDoc.fileName}". Sincronize e tente novamente.',
           error: true,
+          action: SnackBarAction(
+            label: 'Reanexar',
+            onPressed: () => _reattachDocBytes(targetDoc),
+          ),
         );
         return;
       }
@@ -1421,6 +1429,10 @@ class _CongregationAccountsTabState
               ? 'Não foi possível abrir "${doc.fileName}": $detail'
               : 'Arquivo "${doc.fileName}" ainda não está disponível localmente nem na nuvem E2EE.',
           error: true,
+          action: SnackBarAction(
+            label: 'Reanexar',
+            onPressed: () => _reattachDocBytes(doc),
+          ),
         );
         return;
       }
@@ -1431,6 +1443,35 @@ class _CongregationAccountsTabState
         fileType: doc.fileName.split('.').last,
         bytes: bytes,
       );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _reattachDocBytes(CongregationAccountDoc doc) async {
+    try {
+      final picked = await ReliableFilePicker.pickFiles(allowMultiple: false);
+      if (picked.isEmpty) return;
+      final file = picked.first;
+      final bytes = file.bytes;
+      if (bytes.isEmpty) {
+        _snack('O arquivo selecionado está vazio.', error: true);
+        return;
+      }
+      setState(() => _busy = true);
+      await _repo.replaceDocumentBytes(
+        docId: doc.id,
+        newBytes: bytes,
+        newFileName: doc.fileName,
+      );
+      _triggerSyncAfterDocMutation();
+      if (!mounted) return;
+      _snack(
+        'Arquivo "${doc.fileName}" reanexado e enviado para sincronização!',
+      );
+    } catch (e, st) {
+      AppLogger.warning('Falha ao reanexar "${doc.fileName}"', e, st);
+      _snack('Erro ao reanexar arquivo: $e', error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1662,15 +1703,26 @@ class _CongregationAccountsTabState
     setState(() => _busy = true);
     Uint8List? bytes;
     try {
-      bytes = await _repo.loadDocumentBytes(doc.id, fetchRemoteIfMissing: true);
+      bytes = await _repo.loadDocumentBytes(
+        doc.id,
+        fetchRemoteIfMissing: true,
+        syncService: _syncService,
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
     if (!mounted) return;
     if (bytes == null || bytes.isEmpty) {
+      final detail = _repo.lastLoadError?.trim();
       _snack(
-        'Arquivo não encontrado neste dispositivo nem no E2EE.',
+        detail != null && detail.isNotEmpty
+            ? 'Arquivo indisponível: $detail'
+            : 'Arquivo não encontrado neste dispositivo nem no E2EE.',
         error: true,
+        action: SnackBarAction(
+          label: 'Reanexar',
+          onPressed: () => _reattachDocBytes(doc),
+        ),
       );
       return;
     }
@@ -2310,9 +2362,20 @@ class _CongregationAccountsTabState
       final raw = await _repo.loadDocumentBytes(
         doc.id,
         fetchRemoteIfMissing: true,
+        syncService: _syncService,
       );
       if (raw == null || raw.isEmpty) {
-        _snack('Bytes do arquivo não disponíveis localmente.', error: true);
+        final detail = _repo.lastLoadError?.trim();
+        _snack(
+          detail != null && detail.isNotEmpty
+              ? 'Arquivo indisponível: $detail'
+              : 'Bytes do arquivo não disponíveis localmente.',
+          error: true,
+          action: SnackBarAction(
+            label: 'Reanexar',
+            onPressed: () => _reattachDocBytes(doc),
+          ),
+        );
         return;
       }
       final rotated = doc.isPdf
@@ -4027,11 +4090,19 @@ class _CongregationAccountsTabState
       final currentBytes = await _repo.loadDocumentBytes(
         doc.id,
         fetchRemoteIfMissing: true,
+        syncService: _syncService,
       );
       if (currentBytes == null || currentBytes.isEmpty) {
+        final detail = _repo.lastLoadError?.trim();
         _snack(
-          'Arquivo "${doc.fileName}" indisponível localmente nem no E2EE.',
+          detail != null && detail.isNotEmpty
+              ? 'Arquivo "${doc.fileName}" indisponível: $detail'
+              : 'Arquivo "${doc.fileName}" indisponível localmente nem no E2EE.',
           error: true,
+          action: SnackBarAction(
+            label: 'Reanexar',
+            onPressed: () => _reattachDocBytes(doc),
+          ),
         );
         return;
       }
@@ -4708,6 +4779,11 @@ class _CongregationAccountsTabState
                       );
                     },
             ),
+          IconButton(
+            tooltip: 'Reanexar / substituir arquivo',
+            icon: const Icon(Icons.upload_file_outlined, size: 18),
+            onPressed: _busy ? null : () => _reattachDocBytes(doc),
+          ),
           IconButton(
             tooltip: 'Renomear arquivo',
             icon: const Icon(Icons.drive_file_rename_outline, size: 18),

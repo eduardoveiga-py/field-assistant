@@ -1201,15 +1201,23 @@ class _EncryptedMediaDriveStoragePanelState
       _statusIsError = false;
     });
     try {
-      final sent = await widget.syncService.flushPendingDriveUploads();
+      final sent = await widget.syncService.flushPendingDriveUploads(
+        interactive: true,
+      );
+      if (sent > 0) {
+        await widget.syncService.sync();
+      }
       await _load();
       if (!mounted) return;
+      final detail = widget.syncService.lastMediaTransferError?.trim();
       setState(() {
         _busy = false;
-        _statusIsError = false;
+        _statusIsError = sent == 0;
         _statusMessage = sent > 0
-            ? '$sent arquivo(s) enviado(s) ao Drive! Execute Sincronizar para atualizar os outros aparelhos.'
-            : 'Nenhuma pendência pronta para envio (verifique login Google Drive e chave E2EE).';
+            ? '$sent arquivo(s) enviado(s) ao Drive e sincronizado(s)!'
+            : (detail != null && detail.isNotEmpty
+                  ? detail
+                  : 'Nenhuma pendência pronta para envio (verifique login Google Drive e chave E2EE).');
       });
     } catch (e, st) {
       AppLogger.warning('Erro ao reenviar pendências Drive', e, st);

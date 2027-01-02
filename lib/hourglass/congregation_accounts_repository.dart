@@ -49,10 +49,14 @@ class CongregationAccountsRepository {
   static final Map<String, Uint8List> _sessionOrigCache = {};
 
   final AppDatabase db;
+  final Future<String> Function()? documentsDirectoryProvider;
   final Uuid _uuid = const Uuid();
   String? lastLoadError;
 
-  CongregationAccountsRepository({required this.db});
+  CongregationAccountsRepository({
+    required this.db,
+    this.documentsDirectoryProvider,
+  });
 
   Stream<CongregationAccountsState> watchState() {
     return (db.select(db.knowledgeNotes)
@@ -585,8 +589,6 @@ class CongregationAccountsRepository {
       db.knowledgeDocuments,
     )..where((t) => t.id.equals(docId))).getSingleOrNull();
 
-    // Se o caminho aponta para arquivo real em disco (ex.: baixado pelo sync
-    // E2EE no iPad/iPhone/Android/Desktop), lê primeiro do disco!
     if (docRow != null && !_isVirtualOrRemotePath(docRow.filePath)) {
       try {
         final diskBytes = await readMediaBytes(docRow.filePath);
@@ -598,6 +600,43 @@ class CongregationAccountsRepository {
         AppLogger.warning(
           'Falha ao ler anexo de contas em disco (${docRow.filePath})',
           e,
+          st,
+        );
+      }
+    }
+
+    // Fallback para rotação de UUID do sandbox (iOS / LiveContainer / reinstalação):
+    // procura o mesmo arquivo pelo prefixo docId ou fileName no diretório documents atual.
+    if (docRow != null && !kIsWeb && docRow.fileName.trim().isNotEmpty) {
+      try {
+        final baseDir = documentsDirectoryProvider != null
+            ? await documentsDirectoryProvider!()
+            : await resolveDefaultDocumentsDir();
+        if (baseDir.isNotEmpty) {
+          final safeName = _sanitizeFileName(docRow.fileName);
+          for (final candidate in [
+            '$baseDir/documents/${docId}_$safeName',
+            '$baseDir/documents/$safeName',
+            '$baseDir/$safeName',
+          ]) {
+            if (candidate == docRow.filePath) continue;
+            final recovered = await readMediaBytes(candidate);
+            if (recovered != null && recovered.isNotEmpty) {
+              cacheWebLargeDocumentBytes(docId, recovered);
+              if (!_isVirtualOrRemotePath(docRow.filePath)) {
+                await (db.update(
+                  db.knowledgeDocuments,
+                )..where((t) => t.id.equals(docId))).write(
+                  KnowledgeDocumentsCompanion(filePath: drift.Value(candidate)),
+                );
+              }
+              return recovered;
+            }
+          }
+        }
+      } catch (e, st) {
+        AppLogger.debug(
+          'Fallback de diretório documents falhou para $docId: $e',
           st,
         );
       }
