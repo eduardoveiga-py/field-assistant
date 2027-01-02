@@ -15,6 +15,7 @@ import '../../../hourglass/congregation_accounts_models.dart';
 import '../../../hourglass/congregation_accounts_reminders.dart';
 import '../../../hourglass/congregation_accounts_repository.dart';
 import '../../../hourglass/congregation_official_templates.dart';
+import '../../../hourglass/congregation_zip_share_service.dart';
 import '../../../hourglass/hourglass_models.dart';
 import '../../../hourglass/pdf_text_extractor.dart';
 import '../../../hourglass/reliable_file_picker.dart';
@@ -27,6 +28,7 @@ import '../../../pdf/statement_cutoff_service.dart';
 import '../../../pdf/web_pdf_rasterizer.dart';
 import '../../../reports/binary_file_saver.dart';
 import '../../../sync/gdrive_e2ee_media_bridge.dart';
+import '../../../sync/media_integrity_scanner.dart';
 import '../../../sync/supabase_sync_service.dart';
 import '../../providers.dart';
 import '../../widgets/pdf_signature_dialog.dart';
@@ -2006,6 +2008,31 @@ class _CongregationAccountsTabState
                 onPressed: () => Navigator.pop(ctx, false),
                 child: const Text('Cancelar'),
               ),
+              TextButton.icon(
+                icon: const Icon(Icons.link_rounded, size: 18),
+                label: const Text('Links ativos'),
+                onPressed: () {
+                  Navigator.pop(ctx, false);
+                  unawaited(_showSharedZipLinksDialog());
+                },
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('btn_share_zip_readonly'),
+                icon: const Icon(Icons.share_outlined, size: 18),
+                label: const Text('Criar link (somente leitura)'),
+                onPressed: selectedMonths.isEmpty && !includePermanent
+                    ? null
+                    : () {
+                        Navigator.pop(ctx, false);
+                        unawaited(
+                          _createReadOnlyZipShareLink(
+                            monthsFilter: selectedMonths.toList(),
+                            includePermanent: includePermanent,
+                            includeArchive7Years: includeArchive,
+                          ),
+                        );
+                      },
+              ),
               FilledButton.icon(
                 icon: const Icon(Icons.download_rounded, size: 18),
                 label: const Text('Gerar ZIP'),
@@ -2051,6 +2078,241 @@ class _CongregationAccountsTabState
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _createReadOnlyZipShareLink({
+    required List<String> monthsFilter,
+    required bool includePermanent,
+    required bool includeArchive7Years,
+  }) async {
+    var selectedExpiry = const Duration(days: 7);
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('Criar link somente leitura'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Atenção: qualquer pessoa com este link poderá baixar APENAS este arquivo ZIP (sem editar, apagar ou acessar outras pastas) enquanto o link estiver ativo.\n\n'
+                'O destinatário não precisa de login nem da frase E2EE de 24 palavras. Por isso, este arquivo específico fica armazenado sem E2EE até expirar ou ser revogado.',
+                style: TextStyle(fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<Duration>(
+                initialValue: selectedExpiry,
+                decoration: const InputDecoration(
+                  labelText: 'Validade do link',
+                  isDense: true,
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: Duration(hours: 24),
+                    child: Text('24 horas'),
+                  ),
+                  DropdownMenuItem(
+                    value: Duration(days: 7),
+                    child: Text('7 dias (recomendado)'),
+                  ),
+                  DropdownMenuItem(
+                    value: Duration(days: 30),
+                    child: Text('30 dias'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setD(() => selectedExpiry = v);
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.link_rounded, size: 18),
+              label: const Text('Gerar link'),
+              onPressed: () => Navigator.pop(ctx, true),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (proceed != true || !mounted) return;
+
+    setState(() => _busy = true);
+    try {
+      var result = await _repo.exportAuditZipBytes(
+        monthsFilter: monthsFilter,
+        includePermanent: includePermanent,
+        includeArchive7Years: includeArchive7Years,
+        fetchMissingFromCloud: true,
+      );
+      if (result.missingBinaryFiles.isNotEmpty && mounted) {
+        setState(() => _busy = false);
+        final choice = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('ZIP incompleto detectado'),
+            content: SingleChildScrollView(
+              child: Text(
+                '${result.missingBinaryFiles.length} arquivo(s) ainda não têm binário disponível:\n\n'
+                '• ${result.missingBinaryFiles.take(10).join('\n• ')}'
+                '${result.missingBinaryFiles.length > 10 ? '\n…' : ''}',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'cancel'),
+                child: const Text('Cancelar'),
+              ),
+              OutlinedButton(
+                onPressed: () => Navigator.pop(ctx, 'repair'),
+                child: const Text('Reparar / Sincronizar antes'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, 'continue'),
+                child: const Text('Criar link mesmo assim'),
+              ),
+            ],
+          ),
+        );
+        if (choice == 'repair') {
+          if (!mounted) return;
+          setState(() => _busy = true);
+          await MediaIntegrityScanner(
+            db: _repo.db,
+            syncService: _syncService,
+          ).scanAndRepair(autoRepair: true, interactiveDrive: true);
+          result = await _repo.exportAuditZipBytes(
+            monthsFilter: monthsFilter,
+            includePermanent: includePermanent,
+            includeArchive7Years: includeArchive7Years,
+            fetchMissingFromCloud: true,
+          );
+        } else if (choice != 'continue') {
+          return;
+        }
+        if (mounted) setState(() => _busy = true);
+      }
+
+      final stamp = DateTime.now();
+      final fname =
+          'contas_congregacao_${stamp.year}-${stamp.month.toString().padLeft(2, '0')}-${stamp.day.toString().padLeft(2, '0')}.zip';
+      final shareService = CongregationZipShareService(db: _repo.db);
+      final record = await shareService.createReadOnlyShareLink(
+        zipBytes: result.zipBytes,
+        fileName: fname,
+        label:
+            'Contas (${monthsFilter.isEmpty ? 'permanentes' : monthsFilter.join(', ')})',
+        expiresIn: selectedExpiry,
+        missingFiles: result.missingBinaryFiles,
+      );
+      await Clipboard.setData(ClipboardData(text: record.signedUrl));
+      if (!mounted) return;
+      _snack(
+        'Link somente leitura criado e copiado! Válido até ${record.expiresAt.toLocal().toString().substring(0, 16)}.',
+        action: SnackBarAction(
+          label: 'Gerenciar',
+          onPressed: () => unawaited(_showSharedZipLinksDialog()),
+        ),
+      );
+    } catch (e, st) {
+      AppLogger.warning('Falha ao criar link somente leitura do ZIP', e, st);
+      _snack('Não foi possível criar o link: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _showSharedZipLinksDialog() async {
+    final shareService = CongregationZipShareService(db: _repo.db);
+    var links = await shareService.listLinks();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('Links de ZIP ativos (somente leitura)'),
+          content: SizedBox(
+            width: 480,
+            child: links.isEmpty
+                ? const Text('Nenhum link compartilhado ativo.')
+                : ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: links.length,
+                    separatorBuilder: (_, _) => const Divider(height: 12),
+                    itemBuilder: (_, idx) {
+                      final item = links[idx];
+                      final exp = item.expiresAt.toLocal().toString().substring(
+                        0,
+                        16,
+                      );
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          item.label,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          '${(item.sizeBytes / 1024).toStringAsFixed(0)} KB · '
+                          '${item.isExpired ? 'Expirado' : 'Expira em $exp'}',
+                        ),
+                        trailing: Wrap(
+                          spacing: 4,
+                          children: [
+                            IconButton(
+                              tooltip: 'Copiar link',
+                              icon: const Icon(Icons.copy_rounded, size: 18),
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: item.signedUrl),
+                                );
+                                _snack('Link copiado!');
+                              },
+                            ),
+                            IconButton(
+                              tooltip: 'Revogar link',
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                size: 18,
+                                color: Colors.redAccent,
+                              ),
+                              onPressed: () async {
+                                try {
+                                  await shareService.revokeLink(item.id);
+                                  final updated = await shareService
+                                      .listLinks();
+                                  setD(() => links = updated);
+                                  _snack('Link revogado com sucesso!');
+                                } catch (e) {
+                                  _snack(
+                                    'Falha ao revogar link: $e',
+                                    error: true,
+                                  );
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Fechar'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   int _countMissingForSelection(
