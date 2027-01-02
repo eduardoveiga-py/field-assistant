@@ -674,5 +674,142 @@ void main() {
       expect(syncNoGoogle.lastMediaTransferError, contains('Configurações'));
       expect(syncNoGoogle.lastMediaTransferError, isNot(contains('NoSuchKey')));
     });
+
+    test('metadata-only UPDATE without local bytes self-heals via Drive, allows soft-delete, and explains missing Google account', () async {
+      RecoveryKeyStore.resetForTesting();
+      const ownerId = '44444444-4444-4444-4444-444444444444';
+      final phrase = RecoveryCrypto.createPhrase();
+      final key = await RecoveryCrypto.keyFromPhrase(phrase);
+      final store = RecoveryKeyStore(storage: const FlutterSecureStorage());
+      await store.install(owner: ownerId, phrase: phrase, confirmation: phrase);
+      final fakeSupa = SupabaseClient(
+        'https://example.supabase.co',
+        'anon-key',
+        httpClient: MockClient((_) async => http.Response('{}', 404)),
+      );
+      final e2ee = E2eeService(client: fakeSupa, db: db, keyStore: store);
+      final transfer = EncryptedMediaTransfer(
+        client: fakeSupa,
+        owner: ownerId,
+        key: key,
+      );
+      final now = DateTime.now().toUtc();
+
+      // 1) Missing local bytes + no Google account -> clear actionable error
+      await db
+          .into(db.knowledgeDocuments)
+          .insert(
+            KnowledgeDocumentsCompanion.insert(
+              id: 'doc-meta-no-google',
+              title: 'S-30.pdf',
+              fileName: 'S-30.pdf',
+              fileType: 'pdf',
+              fileSize: 1000,
+              filePath: 'doc_bytes://doc-meta-no-google',
+              category: const drift.Value('hourglass_cong_account'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      final syncNoGoogle = SupabaseSyncService(
+        db: db,
+        repository: AppRepository(db),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        clientOverride: fakeSupa,
+        e2eeServiceOverride: e2ee,
+      );
+      final noGoogleErrors = <String>[];
+      final noGoogleRes = await syncNoGoogle.uploadEncryptedMediaForTesting(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-meta-no-google',
+        cleanPayload: {'id': 'doc-meta-no-google', 'fileName': 'S-30.pdf'},
+        transfer: transfer,
+        errors: noGoogleErrors,
+      );
+      expect(noGoogleRes.success, isFalse);
+      expect(noGoogleErrors.single, contains('Conta Google Padrão'));
+
+      // 2) Soft-deleted document without local bytes -> syncs cleanly
+      await db
+          .into(db.knowledgeDocuments)
+          .insert(
+            KnowledgeDocumentsCompanion.insert(
+              id: 'doc-meta-deleted',
+              title: 'S-30 antigo.pdf',
+              fileName: 'S-30 antigo.pdf',
+              fileType: 'pdf',
+              fileSize: 1000,
+              filePath: 'doc_bytes://doc-meta-deleted',
+              category: const drift.Value('hourglass_cong_account'),
+              createdAt: now,
+              updatedAt: now,
+              deletedAt: drift.Value(now),
+            ),
+          );
+      final delErrors = <String>[];
+      final delRes = await syncNoGoogle.uploadEncryptedMediaForTesting(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-meta-deleted',
+        cleanPayload: {'id': 'doc-meta-deleted'},
+        transfer: transfer,
+        errors: delErrors,
+      );
+      expect(delRes.success, isTrue);
+      expect(delErrors, isEmpty);
+
+      // 3) Metadata-only UPDATE discovers existing Drive blob & populates e2ee_* fields
+      final driveServer = _MockDriveAppData();
+      final bridge = GdriveE2eeMediaBridge(
+        driveFactory: (_) => GoogleDriveAppDataService(
+          tokenProvider: ({bool interactive = false}) async => 'tok-ok',
+          httpClient: driveServer.client(),
+        ),
+      );
+      final targetName = GdriveE2eeMediaBridge.remoteBlobFileName(
+        'knowledge_vault',
+        'doc-meta-no-google',
+      );
+      driveServer.blobs['drv_meta_1'] = Uint8List.fromList([1, 2, 3]);
+      driveServer.meta['drv_meta_1'] = {
+        'id': 'drv_meta_1',
+        'name': targetName,
+        'size': '3',
+        'modifiedTime': now.toIso8601String(),
+        'appProperties': {
+          'fa_bucket': 'knowledge_vault',
+          'fa_id': 'doc-meta-no-google',
+          'fa_sha256': 'sha-ok',
+        },
+      };
+      final syncWithDrive = SupabaseSyncService(
+        db: db,
+        repository: AppRepository(db),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        clientOverride: fakeSupa,
+        e2eeServiceOverride: e2ee,
+        gdriveMediaBridgeOverride: bridge,
+      );
+      final payload = <String, dynamic>{
+        'id': 'doc-meta-no-google',
+        'fileName': 'S-30.pdf',
+      };
+      final healErrors = <String>[];
+      final healRes = await syncWithDrive.uploadEncryptedMediaForTesting(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-meta-no-google',
+        cleanPayload: payload,
+        transfer: transfer,
+        errors: healErrors,
+      );
+      expect(healRes.success, isTrue);
+      expect(healErrors, isEmpty);
+      expect(payload['e2ee_drive_file_id'], 'drv_meta_1');
+      expect(
+        payload['filePath'],
+        'gdrive://knowledge_vault/doc-meta-no-google',
+      );
+    });
   });
 }

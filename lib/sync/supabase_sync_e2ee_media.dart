@@ -645,6 +645,56 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
               newVersionId: '',
             );
           }
+          if (doc.deletedAt != null) {
+            return EncryptedMediaUploadResult.none;
+          }
+          final useDrivePref =
+              await MediaSyncPreferenceService.isGoogleDrivePreferred(db);
+          final primaryEmail =
+              await GdriveE2eeMediaBridge.resolvePrimaryEmailIfConfigured(db);
+          if (useDrivePref && (primaryEmail != null || hasCustomDriveBridge)) {
+            try {
+              final discovered = await gdriveMediaBridge
+                  .findLatestMediaReference(
+                    db: db,
+                    tableName: tableName,
+                    entityId: entityId,
+                    bucket: 'knowledge_vault',
+                    mediaId: entityId,
+                    ownerEmailHint: primaryEmail,
+                  );
+              if (discovered != null && discovered.fileId.isNotEmpty) {
+                cleanPayload['filePath'] =
+                    'gdrive://${discovered.bucket}/${discovered.mediaId}';
+                cleanPayload['e2ee_media_storage'] = 'gdrive_appdata';
+                cleanPayload['e2ee_drive_file_id'] = discovered.fileId;
+                cleanPayload['e2ee_drive_owner_email'] = discovered.ownerEmail;
+                cleanPayload['e2ee_media_sha256'] = discovered.sha256;
+                cleanPayload['e2ee_media_bytes'] = discovered.sizeBytes;
+                cleanPayload['e2ee_media_bucket'] = discovered.bucket;
+                cleanPayload['e2ee_media_id'] = discovered.mediaId;
+                cleanPayload.remove('e2ee_media_version');
+                return EncryptedMediaUploadResult(
+                  success: true,
+                  bucket: discovered.bucket,
+                  mediaId: discovered.mediaId,
+                  newVersionId: '',
+                );
+              }
+            } catch (e, st) {
+              AppLogger.warning(
+                'Falha ao verificar referência no Google Drive durante UPDATE de metadados ($tableName/$entityId)',
+                e,
+                st,
+              );
+            }
+          }
+          if (useDrivePref && primaryEmail == null && !hasCustomDriveBridge) {
+            errors.add(
+              'Binário de "${doc.fileName}" ausente neste aparelho e Conta Google Padrão não conectada. Conecte a mesma conta em Ajustes → Conta Google Padrão para sincronizar anexos via Google Drive.',
+            );
+            return EncryptedMediaUploadResult.failure;
+          }
           errors.add(
             'Binário do documento ausente ou vazio ($entityId - "${doc.fileName}") e sem referência cifrada remota; upload E2EE abortado.',
           );
