@@ -525,6 +525,17 @@ class CongregationAccountsRepository {
     return b != null && b.isNotEmpty;
   }
 
+  /// Retorna os bytes **textuais originais** para extração/re-extração (evita ler o PDF
+  /// rasterizado pós-corte ou pós-rubrica quando o original íntegro está preservado).
+  Future<Uint8List?> loadExtractionBytes(
+    String docId, {
+    bool fetchRemoteIfMissing = false,
+  }) async {
+    final orig = await loadOriginalBytes(docId);
+    if (orig != null && orig.isNotEmpty) return orig;
+    return loadDocumentBytes(docId, fetchRemoteIfMissing: fetchRemoteIfMissing);
+  }
+
   /// Restaura o PDF `S-26` original (remove o carimbo de Confronto e mantém a cópia limpa).
   Future<bool> restoreOriginalDocumentBytes(String docId) async {
     final orig = await loadOriginalBytes(docId);
@@ -556,6 +567,9 @@ class CongregationAccountsRepository {
     await (db.delete(
       db.appKvStore,
     )..where((t) => t.key.equals('$legacyDocBytesKeyPrefix$docId'))).go();
+    await (db.delete(
+      db.appKvStore,
+    )..where((t) => t.key.equals('pending_doc_download_$docId'))).go();
 
     final state = await loadState();
     final target = state.documents.where((d) => d.id == docId).firstOrNull;
@@ -814,6 +828,7 @@ class CongregationAccountsRepository {
     bool includePermanent = true,
     bool includeArchive7Years = false,
     bool fetchMissingFromCloud = true,
+    bool reducedReportForExternalShare = false,
   }) async {
     final state = await loadState();
     final monthsIncluded =
@@ -840,9 +855,12 @@ class CongregationAccountsRepository {
       }
     }
 
-    final reportText = state.buildCompletenessReportText(
-      monthsIncluded: monthsIncluded,
-    );
+    final reportText = reducedReportForExternalShare
+        ? 'RELATÓRIO RESUMIDO DE COMPLETUDE (COMPARTILHAMENTO EXTERNO)\n'
+              'Meses incluídos: ${monthsIncluded.join(', ')}\n'
+              'Itens obrigatórios pendentes: ${missingMandatory.length}\n'
+              '${missingMandatory.map((m) => '  • $m').join('\n')}\n'
+        : state.buildCompletenessReportText(monthsIncluded: monthsIncluded);
     final reportBytes = Uint8List.fromList(utf8.encode(reportText));
     archive.addFile(
       ArchiveFile(

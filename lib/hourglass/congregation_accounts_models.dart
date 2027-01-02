@@ -417,9 +417,8 @@ class CongregationMonthlyLedger {
   int get despesasRegularesCents =>
       despesasGeraisCents + assembleiaEventosCents;
 
-  /// Total de despesas do mês (inclui `GP`).
-  int get totalDespesasCents =>
-      despesasRegularesCents + grandesDespesasPrevistasCents;
+  /// Total de despesas do mês (exclui `GP` — reserva futura § 10 / § 43 nunca infla despesa nem anúncio).
+  int get totalDespesasCents => despesasRegularesCents;
 
   /// Verifica se o usuário lançou algum número neste mês.
   bool get hasAnyValue =>
@@ -449,8 +448,8 @@ class CongregationMonthlyLedger {
     final targetContaS26 = effectiveSaldoContaS26Cents;
     final reconciledOk =
         reconciliation != null &&
-        reconciliation!.item9ReconciledBalanceCents == targetContaS26 &&
-        targetContaS26 > 0;
+        reconciliation!.confirmed &&
+        reconciliation!.item9ReconciledBalanceCents == targetContaS26;
     if (hasAnyValue &&
         !reconciledOk &&
         (saldoExtratoBancarioCents != targetContaS26 ||
@@ -469,6 +468,7 @@ class CongregationMonthlyLedger {
       final otherRec = reconciliation?.otherAccount;
       final otherOk =
           otherRec != null &&
+          otherRec.confirmed &&
           otherRec.item8ReconciledBalanceCents == saldoOutraContaS26Cents;
       if (!otherOk) {
         final actualText = otherRec != null
@@ -494,8 +494,8 @@ class CongregationMonthlyLedger {
       );
     }
     if (approvedSaldoLimiteCents > 0 &&
-        saldoS26Cents > approvedSaldoLimiteCents) {
-      final excess = saldoS26Cents - approvedSaldoLimiteCents;
+        targetContaS26 > approvedSaldoLimiteCents) {
+      final excess = targetContaS26 - approvedSaldoLimiteCents;
       out.add(
         'Saldo acima do Saldo Limite aprovado em ${CongregationAccountsState.formatBrl(excess)} (§ 9 / Ap. F § 1).',
       );
@@ -1260,9 +1260,12 @@ class CongregationAccountsState {
     S26SymbolInfo('CE', 'Donativos eletrônicos'),
     S26SymbolInfo('F', 'Fundos em Betel (ATCJ)'),
     S26SymbolInfo('J', 'Rendimentos / juros de aplicações'),
-    S26SymbolInfo('D', 'Despesas gerais da congregação'),
-    S26SymbolInfo('G', 'Gastos com assembleias / eventos'),
-    S26SymbolInfo('GP', 'Grandes despesas previstas'),
+    S26SymbolInfo('D', 'Depósito (entradas depositadas na conta)'),
+    S26SymbolInfo('G', 'Gastos / despesas da congregação'),
+    S26SymbolInfo(
+      'GP',
+      'Projeto de renovação/manutenção aprovado pelo treinador',
+    ),
   ];
 
   static const List<OfficialBankInfo> officialBankDetails = [
@@ -1896,11 +1899,14 @@ class CongregationAccountsState {
     required int endingBalanceCents,
   }) {
     final lbl = monthLabel(monthKey);
+    final wwSentence = worldWorkCents > 0
+        ? ' Foi enviado ${formatBrl(worldWorkCents)} para a obra mundial.'
+        : '';
     return 'Uma cópia do Relatório Mensal de Contas da Congregação do mês de $lbl '
         'será colocada no quadro de anúncios. Em resumo, a congregação recebeu um '
         'total de ${formatBrl(totalReceiptsCents)}. As despesas da congregação para '
         'o mês deram um total de ${formatBrl(totalExpensesCents)}. Isso deixa no '
-        'final do mês um saldo de ${formatBrl(endingBalanceCents)}.';
+        'final do mês um saldo de ${formatBrl(endingBalanceCents)}.$wwSentence';
   }
 
   static String buildAuditAnnouncementText({required String periodLabel}) {
@@ -1913,7 +1919,8 @@ class CongregationAccountsState {
 
   List<String> get governanceWarnings {
     final warnings = <String>[];
-    final srv = accountsServantName.trim().toLowerCase();
+    final effectiveServant = autoAccountsServantName.trim();
+    final srv = effectiveServant.toLowerCase();
     if (approvedPayers.isNotEmpty && approvedPayers.length < 2) {
       warnings.add(
         'A lista de aprovados para pagamento deve ter entre 2 e 5 irmãos (§ 4, § 51.1).',
@@ -1927,18 +1934,22 @@ class CongregationAccountsState {
     if (srv.isNotEmpty &&
         approvedPayers.any((p) => p.trim().toLowerCase() == srv)) {
       warnings.add(
-        'O Servo de Contas ($accountsServantName) NÃO pode constar na lista de aprovados para pagamento (§§ 4, 20, 29).',
+        'O Servo de Contas ($effectiveServant) NÃO pode constar na lista de aprovados para pagamento (§§ 4, 20, 29).',
       );
     }
     final latest = latestLedgerWithValues;
-    final b =
-        latest?.saldoExtratoBancarioCents ?? bankBalanceLastReconciledCents;
-    final s26 = latest?.saldoS26Cents ?? s26BalanceLastReconciledCents;
+    final targetS26 =
+        latest?.effectiveSaldoContaS26Cents ?? s26BalanceLastReconciledCents;
+    final rec = latest?.reconciliation;
+    final b = (rec != null && rec.confirmed)
+        ? rec.item9ReconciledBalanceCents
+        : (latest?.saldoExtratoBancarioCents ?? bankBalanceLastReconciledCents);
     final s30 = latest?.saldoS30Cents ?? s30BalanceLastReconciledCents;
-    if (b != s26 || s26 != s30) {
+    final s30Mismatch = s30 > 0 && (latest?.saldoS26Cents ?? targetS26) != s30;
+    if (b != targetS26 || s30Mismatch) {
       warnings.add(
-        'Conferência pendente: Extrato (${formatBrl(b)}), '
-        'S-26 (${formatBrl(s26)}) e '
+        'Conferência pendente: Extrato/Confronto (${formatBrl(b)}), '
+        'S-26 (${formatBrl(targetS26)}) e '
         'S-30 (${formatBrl(s30)}) estão divergentes (§§ 38, 44).',
       );
     }
@@ -2051,13 +2062,20 @@ class CongregationAccountsState {
       final docs = docsForMonth(mk);
       final ledger = monthlyLedgers[mk];
       final hasS26 = docs.any((d) => d.slotKey == 's26');
+      final needsOther =
+          CongregationBankReconciliation.usesHubBalanceRemittanceRule(mk) &&
+          (ledger?.saldoOutraContaS26Cents ?? 0) > 0;
+      final hasOtherConfronto =
+          !needsOther ||
+          (ledger?.reconciliation?.otherAccount?.confirmed ?? false);
       final hasConfronto =
-          (ledger?.reconciliation?.confirmed ?? false) ||
+          (((ledger?.reconciliation?.confirmed ?? false) &&
+              hasOtherConfronto) ||
           docs.any(
             (d) =>
                 d.slotKey == 's26' &&
                 d.fileName.toLowerCase().contains('confronto'),
-          );
+          ));
       final hasS30 = docs.any((d) => d.slotKey == 's30');
       final hasTo62 =
           docs.any((d) => d.slotKey == 'to62') ||
@@ -2353,7 +2371,7 @@ class CongregationAccountsState {
           '      Obra Mundial (caixas): ${formatBrl(ledger.donativosObraMundialCents)} · '
           'Recebimentos: ${formatBrl(ledger.totalRecebimentosCents)} · '
           'Despesas: ${formatBrl(ledger.totalDespesasCents)} · '
-          'TO-62: ${formatBrl(ledger.transferenciaBetelTo62Cents)} · '
+          'TO-62: ${formatBrl(ledger.totalRemessaCents)} · '
           'Saldo Extrato: ${formatBrl(ledger.saldoExtratoBancarioCents)}',
         );
       }
