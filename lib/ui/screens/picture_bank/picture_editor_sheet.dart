@@ -163,26 +163,108 @@ class _PictureEditorSheetState extends State<_PictureEditorSheet> {
                                     );
                                     if (res.isNotEmpty) {
                                       final file = res.first;
+                                      final lower = file.name.toLowerCase();
+                                      final mime = lower.endsWith('.png')
+                                          ? 'image/png'
+                                          : (lower.endsWith('.webp')
+                                                ? 'image/webp'
+                                                : (lower.endsWith('.gif')
+                                                      ? 'image/gif'
+                                                      : 'image/jpeg'));
                                       if (kIsWeb) {
-                                        try {
-                                          final bytes = await file
-                                              .readAsBytes();
+                                        final bytes = await file.readAsBytes();
+                                        if (bytes.isEmpty) {
+                                          if (mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                                  const SnackBar(
+                                                    content: Text(
+                                                      'Não foi possível ler os bytes da imagem.',
+                                                    ),
+                                                  ),
+                                                );
+                                          }
+                                        } else if (bytes.length >
+                                            3 * 1024 * 1024) {
+                                          if (mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                                  const SnackBar(
+                                                    content: Text(
+                                                      'Na Web/PWA, gravuras aceitam até 3 MB.',
+                                                    ),
+                                                  ),
+                                                );
+                                          }
+                                        } else {
                                           final b64 = base64Encode(bytes);
                                           if (mounted) {
                                             setState(() {
                                               _pickedImageData =
-                                                  'data:image/png;base64,$b64';
+                                                  'data:$mime;base64,$b64';
                                             });
                                           }
+                                        }
+                                      } else {
+                                        Uint8List? bytes;
+                                        try {
+                                          bytes = await file.readAsBytes();
                                         } catch (_) {}
-                                      } else if (file.path != null && mounted) {
-                                        setState(() {
-                                          _pickedImageData = file.path;
-                                        });
+                                        if ((bytes == null || bytes.isEmpty) &&
+                                            file.path != null &&
+                                            file.path!.isNotEmpty) {
+                                          bytes = await readMediaBytes(
+                                            file.path!,
+                                          );
+                                        }
+                                        if (bytes != null && bytes.isNotEmpty) {
+                                          final baseDir =
+                                              await resolveDefaultDocumentsDir();
+                                          final safeName = file.name
+                                              .trim()
+                                              .replaceAll(
+                                                RegExp(r'[\\/:*?"<>|]'),
+                                                '_',
+                                              );
+                                          final saved = await saveMediaBytes(
+                                            baseDir: baseDir,
+                                            subDir: 'pictures',
+                                            fileName:
+                                                '${DateTime.now().microsecondsSinceEpoch}_$safeName',
+                                            bytes: bytes,
+                                            mimeType: mime,
+                                          );
+                                          if (saved != null &&
+                                              saved.isNotEmpty &&
+                                              mounted) {
+                                            setState(() {
+                                              _pickedImageData = saved;
+                                            });
+                                          }
+                                        } else if (mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                                const SnackBar(
+                                                  content: Text(
+                                                    'Não foi possível copiar a imagem selecionada.',
+                                                  ),
+                                                ),
+                                              );
+                                        }
                                       }
                                     }
                                   } catch (e) {
                                     debugPrint('Erro ao selecionar foto: $e');
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                'Erro ao anexar imagem: $e',
+                                              ),
+                                            ),
+                                          );
+                                    }
                                   } finally {
                                     if (mounted) {
                                       setState(() => _isPicking = false);

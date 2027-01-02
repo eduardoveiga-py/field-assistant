@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -134,20 +135,49 @@ class _UniversalAttachmentViewerDialogState
     super.dispose();
   }
 
+  Uint8List? _tryDecodeDataUri(String uri) {
+    if (!uri.startsWith('data:')) return null;
+    final comma = uri.indexOf(',');
+    if (comma == -1) return null;
+    try {
+      return base64Decode(uri.substring(comma + 1).trim());
+    } catch (e, st) {
+      AppLogger.debug('Falha ao decodificar data URI no viewer: $e', st);
+      return null;
+    }
+  }
+
+  String? _resolvedLocalPath;
+
   Future<void> _loadFileContent() async {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
       _fileNotFound = false;
+      _resolvedLocalPath = null;
     });
 
     try {
+      final path = widget.filePath.trim();
+      final isRemotePointer =
+          path.startsWith('gdrive://') || path.startsWith('e2ee://');
+      final isDataUri = path.startsWith('data:');
+
+      if (isRemotePointer && (widget.bytes == null || widget.bytes!.isEmpty)) {
+        _errorMessage = path.startsWith('gdrive://')
+            ? 'Este anexo está no Google Drive cifrado e ainda não foi baixado neste aparelho. Verifique sua conexão Google em Ajustes → Google e toque em Recarregar.'
+            : 'Este anexo está no armazenamento E2EE e ainda não foi baixado neste aparelho. Sincronize e tente novamente.';
+        return;
+      }
+
       if (_isPdf) {
         if (widget.bytes != null && widget.bytes!.isNotEmpty) {
           _pdfBytes = widget.bytes;
-        } else if (widget.filePath.startsWith('http://') ||
-            widget.filePath.startsWith('https://')) {
-          final resp = await http.get(Uri.parse(widget.filePath));
+        } else if (isDataUri) {
+          _pdfBytes = _tryDecodeDataUri(path);
+          if (_pdfBytes == null || _pdfBytes!.isEmpty) _fileNotFound = true;
+        } else if (path.startsWith('http://') || path.startsWith('https://')) {
+          final resp = await http.get(Uri.parse(path));
           if (resp.statusCode == 200) {
             _pdfBytes = resp.bodyBytes;
           } else {
@@ -155,8 +185,9 @@ class _UniversalAttachmentViewerDialogState
                 'Falha ao baixar arquivo remoto (HTTP ${resp.statusCode}).';
           }
         } else if (!kIsWeb) {
-          final existing = await _findExistingLocalFile(widget.filePath);
+          final existing = await _findExistingLocalFile(path);
           if (existing != null) {
+            _resolvedLocalPath = existing.path;
             _pdfBytes = await existing.readAsBytes();
           } else {
             _fileNotFound = true;
@@ -167,10 +198,14 @@ class _UniversalAttachmentViewerDialogState
       } else if (_isImage) {
         if (widget.bytes != null && widget.bytes!.isNotEmpty) {
           _imageBytes = widget.bytes;
-        } else if (!widget.filePath.startsWith('http')) {
+        } else if (isDataUri) {
+          _imageBytes = _tryDecodeDataUri(path);
+          if (_imageBytes == null || _imageBytes!.isEmpty) _fileNotFound = true;
+        } else if (!path.startsWith('http')) {
           if (!kIsWeb) {
-            final existing = await _findExistingLocalFile(widget.filePath);
+            final existing = await _findExistingLocalFile(path);
             if (existing != null) {
+              _resolvedLocalPath = existing.path;
               _imageBytes = await existing.readAsBytes();
             } else {
               _fileNotFound = true;
@@ -193,11 +228,13 @@ class _UniversalAttachmentViewerDialogState
           if (mounted) setState(() => _position = p);
         });
 
-        if (!widget.filePath.startsWith('http')) {
+        if (!path.startsWith('http') && !isDataUri) {
           if (!kIsWeb) {
-            final existing = await _findExistingLocalFile(widget.filePath);
+            final existing = await _findExistingLocalFile(path);
             if (existing == null) {
               _fileNotFound = true;
+            } else {
+              _resolvedLocalPath = existing.path;
             }
           } else {
             _fileNotFound = true;
@@ -206,9 +243,15 @@ class _UniversalAttachmentViewerDialogState
       } else if (_isText) {
         if (widget.bytes != null) {
           _textContent = String.fromCharCodes(widget.bytes!);
-        } else if (widget.filePath.startsWith('http://') ||
-            widget.filePath.startsWith('https://')) {
-          final resp = await http.get(Uri.parse(widget.filePath));
+        } else if (isDataUri) {
+          final decoded = _tryDecodeDataUri(path);
+          if (decoded != null) {
+            _textContent = utf8.decode(decoded, allowMalformed: true);
+          } else {
+            _fileNotFound = true;
+          }
+        } else if (path.startsWith('http://') || path.startsWith('https://')) {
+          final resp = await http.get(Uri.parse(path));
           if (resp.statusCode == 200) {
             _textContent = resp.body;
           } else {
@@ -216,8 +259,9 @@ class _UniversalAttachmentViewerDialogState
                 'Falha ao baixar arquivo de texto (HTTP ${resp.statusCode}).';
           }
         } else if (!kIsWeb) {
-          final existingFile = await _findExistingLocalFile(widget.filePath);
+          final existingFile = await _findExistingLocalFile(path);
           if (existingFile != null) {
+            _resolvedLocalPath = existingFile.path;
             _textContent = await existingFile.readAsString();
           } else {
             _fileNotFound = true;
@@ -226,11 +270,13 @@ class _UniversalAttachmentViewerDialogState
           _fileNotFound = true;
         }
       } else {
-        if (widget.bytes == null && !widget.filePath.startsWith('http')) {
+        if (widget.bytes == null && !path.startsWith('http') && !isDataUri) {
           if (!kIsWeb) {
-            final existing = await _findExistingLocalFile(widget.filePath);
+            final existing = await _findExistingLocalFile(path);
             if (existing == null) {
               _fileNotFound = true;
+            } else {
+              _resolvedLocalPath = existing.path;
             }
           } else {
             _fileNotFound = true;
@@ -921,11 +967,12 @@ class _UniversalAttachmentViewerDialogState
                   if (_isPlaying) {
                     await _audioPlayer!.pause();
                   } else {
-                    if (widget.filePath.startsWith('http')) {
+                    if (widget.filePath.startsWith('http') ||
+                        widget.filePath.startsWith('data:')) {
                       await _audioPlayer!.play(UrlSource(widget.filePath));
                     } else {
                       await _audioPlayer!.play(
-                        DeviceFileSource(widget.filePath),
+                        DeviceFileSource(_resolvedLocalPath ?? widget.filePath),
                       );
                     }
                   }

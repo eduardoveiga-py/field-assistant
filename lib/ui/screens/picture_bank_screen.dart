@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -11,6 +12,7 @@ import '../../core/app_theme.dart';
 import '../../core/tag_normalizer.dart';
 import '../../picture_bank/picture_entry_model.dart';
 import '../../references/app_reference.dart';
+import '../../sync/media_bytes.dart';
 import '../providers.dart';
 import '../widgets/collapsible_filter_header.dart';
 import '../widgets/markdown_preview_text.dart';

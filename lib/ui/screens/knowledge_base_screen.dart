@@ -4573,16 +4573,32 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
                   ).trim();
                   final title = cleanCaption.isEmpty ? 'Gravura' : cleanCaption;
                   final km = ref.read(knowledgeManagerProvider);
-                  await km.registerDocument(
+                  final picBytes = await readMediaBytes(pic.imageData);
+                  final safePicName =
+                      '${title.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}.png';
+                  final registeredPic = await km.registerDocument(
                     title: title,
-                    fileName:
-                        '${title.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}.png',
+                    fileName: safePicName,
                     filePath: pic.imageData,
-                    fileSize: pic.imageData.length,
+                    fileSize: picBytes?.length ?? pic.imageData.length,
                     fileType: 'image',
                     category: 'manual',
                     tags: pic.tags,
+                    documentBytes: picBytes,
                   );
+                  if (picBytes != null &&
+                      picBytes.isNotEmpty &&
+                      (!kIsWeb || picBytes.length <= 4 * 1024 * 1024)) {
+                    await db
+                        .into(db.appKvStore)
+                        .insertOnConflictUpdate(
+                          AppKvStoreCompanion.insert(
+                            key: 'doc_bytes_${registeredPic.id}',
+                            value: base64Encode(picBytes),
+                            updatedAt: drift.Value(DateTime.now()),
+                          ),
+                        );
+                  }
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
@@ -4633,45 +4649,52 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
             fileBytes?.length ?? f.lengthSync() ?? (await f.length()) ?? 0;
 
         if (!kIsWeb) {
-          try {
-            if ((fileBytes == null || fileBytes.isEmpty) &&
-                f.path != null &&
-                f.path!.isNotEmpty) {
-              final sourceFile = File(f.path!);
-              if (await sourceFile.exists()) {
-                try {
-                  fileBytes = await sourceFile.readAsBytes();
-                } catch (e, st) {
-                  AppLogger.debug(
-                    'Falha ao ler bytes do arquivo origem (${f.path}): $e',
-                    st,
-                  );
-                }
-              }
+          if ((fileBytes == null || fileBytes.isEmpty) &&
+              f.path != null &&
+              f.path!.isNotEmpty) {
+            final sourceFile = File(f.path!);
+            if (await sourceFile.exists()) {
+              fileBytes = await sourceFile.readAsBytes();
             }
-
-            final appDir = await getApplicationDocumentsDirectory();
-            final docsFolder = Directory('${appDir.path}/documents');
-            if (!docsFolder.existsSync()) {
-              await docsFolder.create(recursive: true);
-            }
-            final targetFile = File('${docsFolder.path}/${f.name}');
-
-            if (fileBytes != null && fileBytes.isNotEmpty) {
-              await targetFile.writeAsBytes(fileBytes, flush: true);
-              finalPath = targetFile.path;
-              fileSize = fileBytes.length;
-            } else if (f.path != null && f.path!.isNotEmpty) {
-              final sourceFile = File(f.path!);
-              if (await sourceFile.exists()) {
-                await sourceFile.copy(targetFile.path);
-                finalPath = targetFile.path;
-                fileSize = await targetFile.length();
-              }
-            }
-          } catch (err) {
-            debugPrint('Erro ao copiar documento permanente: $err');
           }
+          if (fileBytes == null || fileBytes.isEmpty) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Não foi possível ler os bytes de "${f.name}". Documento não registrado.',
+                  ),
+                ),
+              );
+            }
+            return;
+          }
+          final appDir = await getApplicationDocumentsDirectory();
+          final docsFolder = Directory('${appDir.path}/documents');
+          if (!docsFolder.existsSync()) {
+            await docsFolder.create(recursive: true);
+          }
+          final safeBase = f.name.trim().replaceAll(
+            RegExp(r'[\\/:*?"<>|]'),
+            '_',
+          );
+          final targetFile = File(
+            '${docsFolder.path}/${DateTime.now().microsecondsSinceEpoch}_$safeBase',
+          );
+          await targetFile.writeAsBytes(fileBytes, flush: true);
+          finalPath = targetFile.path;
+          fileSize = fileBytes.length;
+        } else if (fileBytes == null || fileBytes.isEmpty) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Não foi possível ler os bytes de "${f.name}" neste navegador.',
+                ),
+              ),
+            );
+          }
+          return;
         }
 
         final fileExt = f.name.contains('.')
@@ -4689,7 +4712,8 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           documentBytes: fileBytes,
         );
 
-        if (fileBytes != null && fileBytes.isNotEmpty) {
+        final canPersistKv = !kIsWeb || fileBytes.length <= 4 * 1024 * 1024;
+        if (canPersistKv) {
           try {
             final appDb = ref.read(databaseProvider);
             await appDb
@@ -4708,11 +4732,15 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
               st,
             );
           }
+        } else {
+          cacheWebLargeDocumentBytes(registeredDoc.id, fileBytes, pin: true);
         }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Documento registrado na Base de Conhecimento!'),
+            SnackBar(
+              content: Text(
+                canPersistKv ? 'Documento registrado na Base de Conhecimento!' : 'Documento > 4 MB registrado! Mantido em RAM nesta sessão até concluir o envio E2EE.',
+              ),
             ),
           );
         }
@@ -4958,6 +4986,23 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           doc.filePath.startsWith('gdrive://') ||
           doc.filePath.startsWith('e2ee://');
       if (isRemotePointer) {
+        final primaryEmail =
+            await GdriveE2eeMediaBridge.resolvePrimaryEmailIfConfigured(appDb);
+        if ((driveRef != null || doc.filePath.startsWith('gdrive://')) &&
+            primaryEmail == null) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Este documento está no Google Drive cifrado, mas nenhuma conta Google está conectada neste navegador/aparelho. Conecte em Ajustes → Google para baixar.',
+                ),
+                backgroundColor: Colors.orange,
+                duration: Duration(seconds: 6),
+              ),
+            );
+          }
+          return;
+        }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -4971,13 +5016,12 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
           );
         }
         try {
-          final ok = await ref
-              .read(supabaseSyncServiceProvider)
-              .downloadEncryptedMediaOnDemand(
-                tableName: 'knowledge_documents',
-                entityId: doc.id,
-                interactive: true,
-              );
+          final syncSvc = ref.read(supabaseSyncServiceProvider);
+          final ok = await syncSvc.downloadEncryptedMediaOnDemand(
+            tableName: 'knowledge_documents',
+            entityId: doc.id,
+            interactive: true,
+          );
           if (ok) {
             final refreshed = await (appDb.select(
               appDb.knowledgeDocuments,
@@ -5002,12 +5046,14 @@ class _KnowledgeBaseScreenState extends ConsumerState<KnowledgeBaseScreen>
               }
             }
           } else if (mounted) {
+            final detail = syncSvc.lastMediaTransferError?.trim();
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
+              SnackBar(
                 content: Text(
-                  'Não foi possível baixar o arquivo: verifique conexão, chave E2EE ou Google Drive padrão.',
+                  detail != null && detail.isNotEmpty ? detail : 'Não foi possível baixar o arquivo: verifique conexão, chave E2EE ou Google Drive padrão.',
                 ),
                 backgroundColor: Colors.orange,
+                duration: const Duration(seconds: 6),
               ),
             );
           }

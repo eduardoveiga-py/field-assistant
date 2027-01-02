@@ -11,6 +11,7 @@ import '../../core/app_theme.dart';
 import '../../core/spellcheck/pt_br_spellcheck_service.dart';
 import '../../database/app_database.dart';
 import '../../references/app_reference.dart';
+import '../../sync/media_bytes.dart';
 import '../providers.dart';
 import 'app_inline_image_view.dart';
 import 'app_reference_picker_dialog.dart';
@@ -1289,22 +1290,41 @@ class _RichMarkdownToolbarState extends State<RichMarkdownToolbar> {
       if (files.isEmpty) return;
       final picked = files.first;
       final bytes = await picked.readAsBytes();
+      final lower = picked.name.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : (lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
       if (bytes.isNotEmpty && (kIsWeb || picked.path == null)) {
-        final lower = picked.name.toLowerCase();
-        final mime = lower.endsWith('.png')
-            ? 'image/png'
-            : (lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
         final dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
         _insertPictureMarkdownOrVisual(caption: picked.name, src: dataUrl);
         return;
       }
-      final path = picked.path;
-      if (path != null && path.isNotEmpty) {
-        _insertPictureMarkdownOrVisual(caption: picked.name, src: path);
-        return;
+      if (!kIsWeb && bytes.isNotEmpty) {
+        try {
+          final baseDir = await resolveDefaultDocumentsDir();
+          if (baseDir.isNotEmpty) {
+            final safeName = picked.name.trim().replaceAll(
+              RegExp(r'[\\/:*?"<>|]'),
+              '_',
+            );
+            final saved = await saveMediaBytes(
+              baseDir: baseDir,
+              subDir: 'documents',
+              fileName: '${DateTime.now().microsecondsSinceEpoch}_$safeName',
+              bytes: bytes,
+              mimeType: mime,
+            );
+            if (saved != null && saved.isNotEmpty) {
+              _insertPictureMarkdownOrVisual(caption: picked.name, src: saved);
+              return;
+            }
+          }
+        } catch (err) {
+          debugPrint('Falha ao copiar imagem da toolbar para Documents: $err');
+        }
       }
       if (bytes.isNotEmpty) {
-        final dataUrl = 'data:image/jpeg;base64,${base64Encode(bytes)}';
+        final dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
         _insertPictureMarkdownOrVisual(caption: picked.name, src: dataUrl);
       }
     } catch (e) {

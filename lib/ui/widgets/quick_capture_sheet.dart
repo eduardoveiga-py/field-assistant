@@ -204,52 +204,83 @@ class _QuickCaptureSheetState extends ConsumerState<QuickCaptureSheet>
         String finalPath = f.path ?? f.name;
         int fileSize = f.lengthSync() ?? (await f.length()) ?? 0;
 
-        if (!kIsWeb) {
-          try {
-            final appDir = await getApplicationDocumentsDirectory();
-            final docsFolder = Directory('${appDir.path}/documents');
-            if (!docsFolder.existsSync()) {
-              await docsFolder.create(recursive: true);
-            }
-            final targetFile = File('${docsFolder.path}/${f.name}');
-            Uint8List? bytes;
-            try {
-              bytes = await f.readAsBytes();
-            } catch (e, st) {
-              AppLogger.debug(
-                'Falha ao ler bytes diretos em quick capture (${f.name}): $e',
-                st,
+        if (kIsWeb) {
+          final bytes = await f.readAsBytes();
+          if (bytes.isEmpty) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Não foi possível ler os bytes do arquivo.'),
+                ),
               );
             }
-            if ((bytes == null || bytes.isEmpty) &&
-                f.path != null &&
-                f.path!.isNotEmpty) {
-              final sf = File(f.path!);
-              if (await sf.exists()) {
-                try {
-                  bytes = await sf.readAsBytes();
-                } catch (e, st) {
-                  AppLogger.debug(
-                    'Falha ao ler arquivo local em quick capture (${f.path}): $e',
-                    st,
-                  );
-                }
-              }
+            return;
+          }
+          if (bytes.length > 3 * 1024 * 1024) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Na Web/PWA, captura rápida aceita até 3 MB. Registre arquivos maiores pela Base de Conhecimento.',
+                  ),
+                ),
+              );
             }
-            if (bytes != null && bytes.isNotEmpty) {
-              await targetFile.writeAsBytes(bytes, flush: true);
-              finalPath = targetFile.path;
-              fileSize = bytes.length;
-            } else if (f.path != null && f.path!.isNotEmpty) {
-              final sf = File(f.path!);
-              if (await sf.exists()) {
-                await sf.copy(targetFile.path);
-                finalPath = targetFile.path;
-                fileSize = await targetFile.length();
-              }
+            return;
+          }
+          final lower = f.name.toLowerCase();
+          final mime = lower.endsWith('.pdf')
+              ? 'application/pdf'
+              : (lower.endsWith('.txt')
+                    ? 'text/plain'
+                    : 'application/octet-stream');
+          finalPath = 'data:$mime;base64,${base64Encode(bytes)}';
+          fileSize = bytes.length;
+        } else {
+          final appDir = await getApplicationDocumentsDirectory();
+          final docsFolder = Directory('${appDir.path}/documents');
+          if (!docsFolder.existsSync()) {
+            await docsFolder.create(recursive: true);
+          }
+          final safeBase = f.name.trim().replaceAll(
+            RegExp(r'[\\/:*?"<>|]'),
+            '_',
+          );
+          final targetFile = File(
+            '${docsFolder.path}/${DateTime.now().microsecondsSinceEpoch}_$safeBase',
+          );
+          Uint8List? bytes;
+          try {
+            bytes = await f.readAsBytes();
+          } catch (e, st) {
+            AppLogger.debug(
+              'Falha ao ler bytes diretos em quick capture (${f.name}): $e',
+              st,
+            );
+          }
+          if ((bytes == null || bytes.isEmpty) &&
+              f.path != null &&
+              f.path!.isNotEmpty) {
+            final sf = File(f.path!);
+            if (await sf.exists()) {
+              bytes = await sf.readAsBytes();
             }
-          } catch (e) {
-            debugPrint('Erro ao persistir documento no quick capture: $e');
+          }
+          if (bytes != null && bytes.isNotEmpty) {
+            await targetFile.writeAsBytes(bytes, flush: true);
+            finalPath = targetFile.path;
+            fileSize = bytes.length;
+          } else {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Não foi possível copiar "${f.name}" para os documentos do app.',
+                  ),
+                ),
+              );
+            }
+            return;
           }
         }
 
