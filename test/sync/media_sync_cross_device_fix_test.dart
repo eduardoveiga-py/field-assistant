@@ -578,5 +578,101 @@ void main() {
       expect(skipRes.success, isTrue);
       expect(driveServer.patchHits, patchBefore);
     });
+
+    test('preserves real Google Drive diagnostic when Supabase Storage fallback returns 404 NoSuchKey', () async {
+      RecoveryKeyStore.resetForTesting();
+      const ownerId = '33333333-3333-3333-3333-333333333333';
+      final phrase = RecoveryCrypto.createPhrase();
+      final store = RecoveryKeyStore(storage: const FlutterSecureStorage());
+      await store.install(owner: ownerId, phrase: phrase, confirmation: phrase);
+
+      final now = DateTime.now().toUtc();
+      await db
+          .into(db.knowledgeDocuments)
+          .insert(
+            KnowledgeDocumentsCompanion.insert(
+              id: 'doc-no-such-key',
+              title: 'S-24 01.jpeg',
+              fileName: 'S-24 01.jpeg',
+              fileType: 'jpeg',
+              fileSize: 126000,
+              filePath: 'doc_bytes://doc-no-such-key',
+              category: const drift.Value('hourglass_cong_account'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+
+      final storage404Client = SupabaseClient(
+        'https://example.supabase.co',
+        'anon-key',
+        httpClient: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'statusCode': '404',
+              'error': 'not_found',
+              'message': 'Object not found',
+              'code': 'NoSuchKey',
+            }),
+            400,
+            headers: {'content-type': 'application/json'},
+          ),
+        ),
+      );
+      final e2ee = E2eeService(
+        client: storage404Client,
+        db: db,
+        keyStore: store,
+      );
+
+      // Case 1: Drive auth missing (throws StateError) + Storage returns NoSuchKey
+      final unauthDriveBridge = GdriveE2eeMediaBridge(
+        driveFactory: (_) => GoogleDriveAppDataService(
+          tokenProvider: ({bool interactive = false}) async => null,
+        ),
+      );
+      final syncDriveFail = SupabaseSyncService(
+        db: db,
+        repository: AppRepository(db),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        clientOverride: storage404Client,
+        allowEncryptedSyncForTesting: true,
+        authenticatedOwnerOverrideForTesting: ownerId,
+        e2eeServiceOverride: e2ee,
+        gdriveMediaBridgeOverride: unauthDriveBridge,
+      );
+      final okDriveFail = await syncDriveFail.downloadEncryptedMediaOnDemand(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-no-such-key',
+        ownerIdOverride: ownerId,
+      );
+      expect(okDriveFail, isFalse);
+      expect(syncDriveFail.lastMediaTransferError, contains('Google Drive'));
+      expect(
+        syncDriveFail.lastMediaTransferError,
+        isNot(contains('NoSuchKey')),
+      );
+
+      // Case 2: No primary Google account configured locally + Storage returns NoSuchKey
+      final syncNoGoogle = SupabaseSyncService(
+        db: db,
+        repository: AppRepository(db),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        clientOverride: storage404Client,
+        allowEncryptedSyncForTesting: true,
+        authenticatedOwnerOverrideForTesting: ownerId,
+        e2eeServiceOverride: e2ee,
+      );
+      final okNoGoogle = await syncNoGoogle.downloadEncryptedMediaOnDemand(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-no-such-key',
+        ownerIdOverride: ownerId,
+      );
+      expect(okNoGoogle, isFalse);
+      expect(syncNoGoogle.lastMediaTransferError, contains('Configurações'));
+      expect(syncNoGoogle.lastMediaTransferError, isNot(contains('NoSuchKey')));
+    });
   });
 }

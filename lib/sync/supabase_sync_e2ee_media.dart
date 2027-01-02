@@ -325,6 +325,13 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
       }
     }
 
+    if (driveRef == null &&
+        useDrivePref &&
+        primaryEmail == null &&
+        !hasCustomDriveBridge) {
+      lastMediaTransferError ??= 'Conta Google Padrão não conectada neste navegador/aparelho. Conecte em Configurações → Google e autorize o Google Drive (drive.appdata) para baixar anexos cifrados.';
+    }
+
     // Descoberta auto-curativa no appDataFolder caso o ponteiro local ainda não exista.
     if (driveRef == null && canQueryDrive) {
       try {
@@ -346,9 +353,12 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
             interactive: interactiveDrive,
           );
         }
+        // Arquivo ainda não existe em appDataFolder do Google Drive.
+        lastMediaTransferError ??=
+            'Arquivo não encontrado no Google Drive (appDataFolder) da conta "$primaryEmail". Confirme se o aparelho de origem concluiu o envio (Sincronizar) e se ambos usam a mesma Conta Google Padrão.';
       } catch (e, st) {
         lastMediaTransferError =
-            'Não foi possível acessar o Google Drive para localizar o arquivo ($tableName/$entityId): $e';
+            'Não foi possível acessar o Google Drive ($primaryEmail): $e';
         AppLogger.warning(
           'Falha na descoberta auto-curativa no Google Drive ($tableName/$entityId)',
           e,
@@ -363,7 +373,22 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
             'Arquivo ainda não encontrado no Google Drive nem no Supabase ($tableName/$entityId).',
       );
     }
-    return transfer.downloadDecrypted(bucket: bucket, mediaId: mediaId);
+    try {
+      return await transfer.downloadDecrypted(bucket: bucket, mediaId: mediaId);
+    } catch (e) {
+      final errLower = e.toString().toLowerCase();
+      final isStorageNotFound =
+          errLower.contains('nosuchkey') ||
+          errLower.contains('object not found') ||
+          errLower.contains('"statuscode":"404"') ||
+          errLower.contains('statuscode: 404');
+      if (isStorageNotFound &&
+          lastMediaTransferError != null &&
+          lastMediaTransferError!.isNotEmpty) {
+        throw StateError(lastMediaTransferError!);
+      }
+      rethrow;
+    }
   }
 
   Future<Uint8List?> _readKnowledgeDocumentLocalBytes(
@@ -1058,8 +1083,15 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
 
       return true;
     } catch (e, st) {
-      lastMediaTransferError =
-          'Falha ao baixar/decifrar mídia ($tableName/$entityId): $e';
+      if (e is StateError &&
+          lastMediaTransferError != null &&
+          lastMediaTransferError!.isNotEmpty &&
+          e.message == lastMediaTransferError) {
+        // Mantém o diagnóstico legível (Drive não conectado / pendente / não encontrado).
+      } else {
+        lastMediaTransferError =
+            'Falha ao baixar/decifrar mídia ($tableName/$entityId): $e';
+      }
       AppLogger.warning(
         'Download de mídia E2EE adiado ($tableName/$entityId); marcado para retentativa',
         e,

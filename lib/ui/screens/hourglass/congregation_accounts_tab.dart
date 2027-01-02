@@ -26,6 +26,7 @@ import '../../../pdf/saved_signatures_store.dart';
 import '../../../pdf/statement_cutoff_service.dart';
 import '../../../pdf/web_pdf_rasterizer.dart';
 import '../../../reports/binary_file_saver.dart';
+import '../../../sync/gdrive_e2ee_media_bridge.dart';
 import '../../../sync/supabase_sync_service.dart';
 import '../../providers.dart';
 import '../../widgets/pdf_signature_dialog.dart';
@@ -120,22 +121,31 @@ class _CongregationAccountsTabState
   void _triggerSyncAfterDocMutation() {
     try {
       final sync = _syncService;
-      unawaited(
-        sync.sync().catchError((Object e, StackTrace st) {
+      unawaited(() async {
+        try {
+          await sync.sync();
+          if (!mounted) return;
+          final pending = await GdriveE2eeMediaBridge.listPendingDriveUploads(
+            _repo.db,
+          );
+          if (!mounted) return;
+          if (pending.isNotEmpty) {
+            final reason = sync.lastMediaTransferError?.trim();
+            _snack(
+              reason != null && reason.isNotEmpty
+                  ? '${pending.length} anexo(s) pendente(s) no Google Drive: $reason'
+                  : '${pending.length} anexo(s) salvo(s) apenas neste aparelho (aguardando autorização/envio ao Google Drive em Configurações → Google).',
+              error: true,
+            );
+          }
+        } catch (e, st) {
           AppLogger.warning(
             'Sincronização pós-anexo de contas falhou (ficará na fila para retentativa)',
             e,
             st,
           );
-          return const SyncProcessResult(
-            totalProcessed: 0,
-            successCount: 0,
-            failureCount: 1,
-            conflictCount: 0,
-            message: 'Sincronização pendente.',
-          );
-        }),
-      );
+        }
+      }());
     } catch (e, st) {
       AppLogger.debug('Sync indisponível no contexto atual: $e', st);
     }

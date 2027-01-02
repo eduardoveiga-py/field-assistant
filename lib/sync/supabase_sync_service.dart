@@ -928,6 +928,13 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
             entityId: entityId,
           );
           if (remoteOpened != null) {
+            final storage =
+                (remoteOpened.data['e2ee_media_storage'] ??
+                        remoteOpened.data['e2eeMediaStorage'])
+                    ?.toString();
+            if (storage == 'pending_drive_upload') {
+              lastMediaTransferError = 'O arquivo foi registrado pelo outro aparelho, mas ainda aguarda envio ao Google Drive lá. Abra o app no aparelho de origem (com internet e Drive autorizado) e toque em Sincronizar.';
+            }
             await GdriveE2eeMediaBridge.saveReferenceFromRemotePayload(
               db,
               tableName: tableName,
