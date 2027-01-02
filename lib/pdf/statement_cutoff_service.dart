@@ -4,6 +4,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../hourglass/pdf_text_extractor.dart';
+import '../hourglass/statement_reconciliation_engine.dart';
 import '../official_docs/official_doc_fonts.dart';
 import 'pdf_annotation_service.dart';
 
@@ -30,12 +31,33 @@ class StatementCutoffLine {
   final StatementDimSide dimSide;
   final String label;
 
+  /// Data de referência na linha de corte (`DD/MM/AAAA`), quando identificada ou informada.
+  final String? cutoffDateBr;
+
+  /// Saldo exato no ponto de corte (centavos), alimentando o item 1 do mês que fecha
+  /// e servindo de partida para o mês seguinte.
+  final int? balanceAtCutoffCents;
+
+  /// Origem do saldo no corte: `'tx_above'`, `'tx_below'` ou `'manual'`.
+  final String? balanceSource;
+
+  /// Mês complementar vinculado quando o mesmo extrato cobre dois meses (`YYYY-MM`).
+  final String? linkedMonthKey;
+
+  /// SHA-256 do PDF original textual preservado (nunca destruído pelo corte visual).
+  final String? originalSha256;
+
   const StatementCutoffLine({
     required this.id,
     required this.pageIndex,
     required this.yNorm,
     required this.dimSide,
     this.label = '',
+    this.cutoffDateBr,
+    this.balanceAtCutoffCents,
+    this.balanceSource,
+    this.linkedMonthKey,
+    this.originalSha256,
   });
 
   StatementCutoffLine copyWith({
@@ -44,6 +66,11 @@ class StatementCutoffLine {
     double? yNorm,
     StatementDimSide? dimSide,
     String? label,
+    String? cutoffDateBr,
+    int? balanceAtCutoffCents,
+    String? balanceSource,
+    String? linkedMonthKey,
+    String? originalSha256,
   }) {
     return StatementCutoffLine(
       id: id ?? this.id,
@@ -51,6 +78,31 @@ class StatementCutoffLine {
       yNorm: (yNorm ?? this.yNorm).clamp(0.02, 0.98).toDouble(),
       dimSide: dimSide ?? this.dimSide,
       label: label ?? this.label,
+      cutoffDateBr: cutoffDateBr ?? this.cutoffDateBr,
+      balanceAtCutoffCents: balanceAtCutoffCents ?? this.balanceAtCutoffCents,
+      balanceSource: balanceSource ?? this.balanceSource,
+      linkedMonthKey: linkedMonthKey ?? this.linkedMonthKey,
+      originalSha256: originalSha256 ?? this.originalSha256,
+    );
+  }
+
+  /// Constrói a linha complementar no mês adjacente usando o mesmo ponto/data/saldo.
+  StatementCutoffLine buildComplementaryForMonth(String adjacentMonthKey) {
+    return StatementCutoffLine(
+      id: '${id}_comp_$adjacentMonthKey',
+      pageIndex: pageIndex,
+      yNorm: yNorm,
+      dimSide: dimSide == StatementDimSide.below
+          ? StatementDimSide.above
+          : StatementDimSide.below,
+      label: dimSide == StatementDimSide.below
+          ? 'Início $adjacentMonthKey'
+          : 'Fim $adjacentMonthKey',
+      cutoffDateBr: cutoffDateBr,
+      balanceAtCutoffCents: balanceAtCutoffCents,
+      balanceSource: balanceSource,
+      linkedMonthKey: adjacentMonthKey,
+      originalSha256: originalSha256,
     );
   }
 
@@ -60,6 +112,16 @@ class StatementCutoffLine {
     'yNorm': yNorm,
     'dimSide': dimSide.name,
     'label': label,
+    if (cutoffDateBr != null && cutoffDateBr!.isNotEmpty)
+      'cutoffDateBr': cutoffDateBr,
+    if (balanceAtCutoffCents != null)
+      'balanceAtCutoffCents': balanceAtCutoffCents,
+    if (balanceSource != null && balanceSource!.isNotEmpty)
+      'balanceSource': balanceSource,
+    if (linkedMonthKey != null && linkedMonthKey!.isNotEmpty)
+      'linkedMonthKey': linkedMonthKey,
+    if (originalSha256 != null && originalSha256!.isNotEmpty)
+      'originalSha256': originalSha256,
   };
 
   static StatementCutoffLine? fromJson(dynamic raw) {
@@ -80,6 +142,11 @@ class StatementCutoffLine {
       yNorm: yNorm,
       dimSide: side,
       label: raw['label']?.toString() ?? '',
+      cutoffDateBr: raw['cutoffDateBr']?.toString(),
+      balanceAtCutoffCents: (raw['balanceAtCutoffCents'] as num?)?.toInt(),
+      balanceSource: raw['balanceSource']?.toString(),
+      linkedMonthKey: raw['linkedMonthKey']?.toString(),
+      originalSha256: raw['originalSha256']?.toString(),
     );
   }
 
@@ -196,8 +263,73 @@ class StatementCutoffService {
     final text =
         (preExtractedText != null && preExtractedText.trim().isNotEmpty)
         ? preExtractedText
-        : PdfTextExtractor.extractText(pdfBytes);
+        : PdfTextExtractor.extractPagesText(pdfBytes).join('\f');
     return detectTorreDeVigiaPagesFromText(text);
+  }
+
+  /// Sugere linhas de corte com data e saldo diretamente a partir das transações
+  /// parseadas do extrato (quando abrange dois ou mais meses).
+  static List<StatementCutoffLine> suggestCutoffsForMonth({
+    required ParsedStatement statement,
+    required String targetMonthKey,
+  }) {
+    if (statement.transactions.isEmpty) return const [];
+    final sorted = List<StatementTransaction>.from(statement.transactions)
+      ..sort((a, b) => a.date.compareTo(b.date));
+    final suggestions = <StatementCutoffLine>[];
+    final prevMonthTxs = sorted
+        .where((t) => t.monthKey.compareTo(targetMonthKey) < 0)
+        .toList();
+    final targetTxs = sorted
+        .where((t) => t.monthKey == targetMonthKey)
+        .toList();
+    final nextMonthTxs = sorted
+        .where((t) => t.monthKey.compareTo(targetMonthKey) > 0)
+        .toList();
+
+    if (prevMonthTxs.isNotEmpty && targetTxs.isNotEmpty) {
+      final firstTarget = targetTxs.first;
+      final lastPrev = prevMonthTxs.last;
+      suggestions.add(
+        StatementCutoffLine(
+          id: 'sug_start_$targetMonthKey',
+          pageIndex: firstTarget.pageIndex,
+          yNorm: 0.35,
+          dimSide: StatementDimSide.above,
+          label: 'Início $targetMonthKey',
+          cutoffDateBr: lastPrev.dateBr,
+          balanceAtCutoffCents: lastPrev.runningBalanceCents,
+          balanceSource: lastPrev.runningBalanceCents != null
+              ? 'tx_above'
+              : null,
+          linkedMonthKey: lastPrev.monthKey,
+          originalSha256: statement.sha256,
+        ),
+      );
+    }
+
+    if (targetTxs.isNotEmpty && nextMonthTxs.isNotEmpty) {
+      final lastTarget = targetTxs.last;
+      final firstNext = nextMonthTxs.first;
+      suggestions.add(
+        StatementCutoffLine(
+          id: 'sug_end_$targetMonthKey',
+          pageIndex: lastTarget.pageIndex,
+          yNorm: 0.65,
+          dimSide: StatementDimSide.below,
+          label: 'Fim $targetMonthKey',
+          cutoffDateBr: lastTarget.dateBr,
+          balanceAtCutoffCents: lastTarget.runningBalanceCents,
+          balanceSource: lastTarget.runningBalanceCents != null
+              ? 'tx_above'
+              : null,
+          linkedMonthKey: firstNext.monthKey,
+          originalSha256: statement.sha256,
+        ),
+      );
+    }
+
+    return suggestions;
   }
 
   /// Versão pura para testes unitários: retorna índices de página (0-based) ou
