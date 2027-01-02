@@ -206,7 +206,12 @@ class GmailOAuthService {
         return null;
       }
 
-      // Plataformas móveis nativas (iOS e Android)
+      // Plataformas móveis nativas (iOS e Android) — guard para Desktop sem suporte
+      if (!_googleSignIn.supportsAuthenticate()) {
+        throw UnsupportedError(
+          'Autenticação interativa do Google Sign-In não é suportada nesta plataforma desktop.',
+        );
+      }
       final account = await _googleSignIn.authenticate(scopeHint: targetScopes);
 
       String? token;
@@ -304,7 +309,6 @@ class GmailOAuthService {
     final combinedScopes = <String>{
       if (gmailAccounts.isNotEmpty) ...defaultScopes,
       if (includeCalendar) ...[
-        calendarScope,
         GoogleMasterAccountService.calendarEventsScope,
         calendarReadonlyScope,
         userEmailScope,
@@ -338,6 +342,7 @@ class GmailOAuthService {
       }
 
       final nowPlus55 = DateTime.now().add(const Duration(minutes: 55));
+      var matchedPrimary = false;
       for (final acc in gmailNeedingRefresh) {
         if (effectiveEmail.isEmpty ||
             acc.email.trim().toLowerCase() == effectiveEmail) {
@@ -349,9 +354,12 @@ class GmailOAuthService {
               scopes: combinedScopes,
             ),
           );
+          if (primaryAccountId == null || acc.id == primaryAccountId) {
+            matchedPrimary = true;
+          }
         }
       }
-      if (includeCalendar) {
+      if (includeCalendar && (matchedPrimary || effectiveEmail.isEmpty)) {
         await _tokenStore.saveNamedTokenBundle(
           calendarTokenBundleKey,
           OAuthTokenBundle(
@@ -424,7 +432,6 @@ class GmailOAuthService {
     final coversRequired =
         requiredScopes == null ||
         requiredScopes.isEmpty ||
-        (bundle != null && bundle.scopes.isEmpty) ||
         GoogleMasterAccountService.bundleCoversScopes(bundle, requiredScopes);
 
     if (bundle != null &&

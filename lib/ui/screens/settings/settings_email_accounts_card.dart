@@ -850,17 +850,23 @@ class _PrimaryGoogleAccountBannerState
           future: const OAuthTokenStore().readTokenBundle(primary.id),
           builder: (context, tokenSnap) {
             final bundle = tokenSnap.data;
+            final hasGmail = GoogleMasterAccountService.bundleCoversScopes(
+              bundle,
+              GoogleMasterAccountService.gmailOnlyScopes,
+            );
             final hasDrive = GoogleMasterAccountService.bundleCoversScopes(
               bundle,
               const [GoogleMasterAccountService.driveAppDataScope],
             );
-            final hasCalendar = GoogleMasterAccountService.bundleCoversScopes(
-              bundle,
-              const [
-                'https://www.googleapis.com/auth/calendar',
-                'https://www.googleapis.com/auth/calendar.events',
-              ],
-            );
+            final hasCalendar =
+                bundle != null &&
+                bundle.accessToken.isNotEmpty &&
+                bundle.scopes.any(
+                  (s) =>
+                      s == 'https://www.googleapis.com/auth/calendar' ||
+                      s == 'https://www.googleapis.com/auth/calendar.events' ||
+                      s == 'https://www.googleapis.com/auth/calendar.readonly',
+                );
 
             return Container(
               key: const ValueKey('primary_google_account_banner'),
@@ -902,7 +908,7 @@ class _PrimaryGoogleAccountBannerState
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      const _ServiceScopeChip(label: 'Gmail', active: true),
+                      _ServiceScopeChip(label: 'Gmail', active: hasGmail),
                       _ServiceScopeChip(
                         label: 'Drive appData',
                         active: hasDrive,

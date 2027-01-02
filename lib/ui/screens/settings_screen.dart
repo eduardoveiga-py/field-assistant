@@ -39,9 +39,11 @@ import '../../sync/crypto/e2ee_service.dart';
 import '../../sync/supabase_config.dart';
 import '../../sync/supabase_keepalive_service.dart';
 import '../../sync/supabase_media_migration_service.dart';
+import '../../sync/media_integrity_scanner.dart';
 import '../../sync/supabase_sync_service.dart';
 import '../../sync/sync_owner_guard.dart';
 import '../../core/google_master_account_service.dart';
+import '../../google/google_auth_coordinator.dart';
 import '../../google/google_drive_appdata_service.dart';
 
 import 'package:url_launcher/url_launcher.dart';

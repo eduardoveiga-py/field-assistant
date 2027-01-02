@@ -1126,6 +1126,8 @@ class _EncryptedMediaDriveStoragePanelState
   bool _busy = false;
   String? _statusMessage;
   bool _statusIsError = false;
+  GoogleAuthUnifiedStatus? _googleStatus;
+  MediaIntegrityReport? _integrityReport;
 
   @override
   void initState() {
@@ -1146,15 +1148,51 @@ class _EncryptedMediaDriveStoragePanelState
       );
       final migratable = await const SupabaseMediaMigrationService()
           .inspectMigratableSupabaseMedia(widget.db);
+      final googleStatus = await GoogleAuthCoordinator.inspectStatus(widget.db);
+      final lastReport = await MediaIntegrityScanner.loadLastReport(widget.db);
       if (!mounted) return;
       setState(() {
         _drivePreferred = drivePref;
         _policies = policies;
         _pendingUploadCount = pending.length;
         _migratableCount = migratable.length;
+        _googleStatus = googleStatus;
+        _integrityReport = lastReport;
       });
     } catch (e, st) {
       AppLogger.warning('Falha ao carregar preferências Drive/Mídia', e, st);
+    }
+  }
+
+  Future<void> _runIntegrityScan() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _statusIsError = false;
+      _statusMessage = 'Verificando integridade de todos os anexos...';
+    });
+    try {
+      final report = await MediaIntegrityScanner(
+        db: widget.db,
+        syncService: widget.syncService,
+      ).scanAndRepair(autoRepair: true, interactiveDrive: true);
+      await _load();
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _integrityReport = report;
+        _statusIsError = report.hasUnresolvedIssues;
+        _statusMessage =
+            '${report.headlineSummary}${report.repairedCount > 0 ? ' (${report.repairedCount} reparado(s))' : ''}';
+      });
+    } catch (e, st) {
+      AppLogger.warning('Erro no verificador de integridade de mídia', e, st);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _statusIsError = true;
+        _statusMessage = 'Erro ao verificar anexos: $e';
+      });
     }
   }
 
@@ -1427,8 +1465,58 @@ class _EncryptedMediaDriveStoragePanelState
                   icon: const Icon(Icons.cloud_upload_outlined, size: 16),
                   label: Text('Enviar $_pendingUploadCount Pendência(s)'),
                 ),
+              FilledButton.tonalIcon(
+                key: const ValueKey('run_media_integrity_scan_btn'),
+                onPressed: _busy ? null : _runIntegrityScan,
+                icon: const Icon(Icons.health_and_safety_outlined, size: 16),
+                label: const Text('Verificar e reparar agora'),
+              ),
             ],
           ),
+          if (_drivePreferred &&
+              _googleStatus != null &&
+              (!_googleStatus!.hasPrimaryAccount ||
+                  !_googleStatus!.hasDriveScope ||
+                  _googleStatus!.tokenExpired)) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const ValueKey('drive_auth_warning_banner'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.amber.shade700),
+              ),
+              child: Text(
+                _googleStatus!.message,
+                style: TextStyle(fontSize: 12, color: Colors.amber.shade900),
+              ),
+            ),
+          ],
+          if (_integrityReport != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Integridade (${_integrityReport!.checkedAt.toLocal().toString().substring(0, 16)}): ${_integrityReport!.headlineSummary}',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: _integrityReport!.hasUnresolvedIssues
+                    ? Colors.orange.shade900
+                    : Colors.green.shade800,
+              ),
+            ),
+            if (_integrityReport!.issues.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              for (final item in _integrityReport!.issues.take(5))
+                Text(
+                  '• ${item.label} — ${item.state.label}${item.repaired ? ' (reparado)' : ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11),
+                ),
+            ],
+          ],
         ],
       ),
     );

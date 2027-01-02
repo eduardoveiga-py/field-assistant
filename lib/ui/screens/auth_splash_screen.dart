@@ -15,14 +15,15 @@ import '../../appointments/google_calendar_provider.dart';
 import '../../core/app_logger.dart';
 import '../../core/app_theme.dart';
 import '../../core/app_version.dart';
-import '../../core/google_master_account_service.dart';
 import '../../database/app_database.dart';
 import '../../sync/supabase_keepalive_service.dart';
+import '../../google/google_auth_coordinator.dart';
 import '../../inbox/email_account_model.dart';
 import '../../inbox/email_sync_coordinator.dart';
 import '../../inbox/gmail_oauth_service.dart';
 import '../../inbox/microsoft_oauth_service.dart';
 import '../../inbox/oauth_token_store.dart';
+import '../../sync/media_integrity_scanner.dart';
 import '../../sync/supabase_sync_service.dart';
 import '../../sync/sync_owner_guard.dart';
 import '../../sync/native_auth_callback.dart';
@@ -282,33 +283,41 @@ class _AuthGateShellState extends ConsumerState<AuthGateShell>
       // para que a sessão inteira funcione sem reaberturas repetidas do diálogo do Google.
       syncTasks.add(() async {
         try {
-          final accounts = await EmailAccountsManager.loadAccounts(db);
-          final gmailTargets = accounts
-              .where((a) => a.isActive && a.incomingProtocol == 'gmail_api')
-              .map((a) => (id: a.id, email: a.email))
-              .toList();
-          final primaryGoogle =
-              await GoogleMasterAccountService.resolvePrimaryGoogleAccount(db);
           final hasGoogleCalendar = await GoogleCalendarProvider(db: db)
               .isAuthorized()
               .timeout(
                 const Duration(milliseconds: 400),
                 onTimeout: () => false,
               );
-          if (gmailTargets.isNotEmpty || hasGoogleCalendar) {
-            await GmailOAuthService()
-                .warmUpSessionOnSplash(
-                  gmailAccounts: gmailTargets,
-                  includeCalendar: hasGoogleCalendar,
-                  includeDrive: primaryGoogle != null,
-                  primaryAccountId: primaryGoogle?.id,
-                )
-                .timeout(const Duration(seconds: 4), onTimeout: () => false);
-          }
+          await GoogleAuthCoordinator.warmUpAllOnSplash(
+            db,
+            gmailService: GmailOAuthService(),
+            includeCalendar: hasGoogleCalendar,
+          );
         } catch (e, st) {
           AppLogger.warning(
             'Falha não-bloqueante ao restaurar sessão Google na SplashScreen',
             e,
+            st,
+          );
+        }
+      }());
+      // Verificador de integridade de mídia roda de forma não-bloqueante em background
+      // (respeita offline e cofre E2EE fechado sem travar a entrada do usuário).
+      unawaited(() async {
+        try {
+          final syncSvc = ref.read(supabaseSyncServiceProvider);
+          final scanner = MediaIntegrityScanner(
+            db: db,
+            syncService: hasSession ? syncSvc : null,
+          );
+          await scanner.scanAndRepair(
+            autoRepair: hasSession,
+            interactiveDrive: false,
+          );
+        } catch (e, st) {
+          AppLogger.debug(
+            'Verificação automática de integridade de mídia adiada: $e',
             st,
           );
         }
