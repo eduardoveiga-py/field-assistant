@@ -144,26 +144,63 @@ class GdriveE2eeMediaBridge {
     return null;
   }
 
+  static String remoteBlobFileName(String bucket, String mediaId) =>
+      'fa_${_sanitizeFileSegment(bucket)}_${_sanitizeFileSegment(mediaId)}.enc';
+
+  static Future<void> deleteReference(
+    AppDatabase db,
+    String tableName,
+    String entityId,
+  ) async {
+    await (db.delete(
+      db.appKvStore,
+    )..where((t) => t.key.equals(refKvKey(tableName, entityId)))).go();
+  }
+
   static Future<void> saveReferenceFromRemotePayload(
     AppDatabase db, {
     required String tableName,
     required String entityId,
     required Map<String, dynamic> remoteRecord,
   }) async {
-    if (remoteRecord['e2ee_media_storage']?.toString() != 'gdrive_appdata') {
+    final storage =
+        (remoteRecord['e2ee_media_storage'] ?? remoteRecord['e2eeMediaStorage'])
+            ?.toString();
+    if (storage != 'gdrive_appdata') {
       return;
     }
-    final fileId = remoteRecord['e2ee_drive_file_id']?.toString().trim() ?? '';
+    final fileId =
+        (remoteRecord['e2ee_drive_file_id'] ?? remoteRecord['e2eeDriveFileId'])
+            ?.toString()
+            .trim() ??
+        '';
     if (fileId.isEmpty) return;
     final ref = GdriveMediaReference(
       tableName: tableName,
       entityId: entityId,
-      bucket: remoteRecord['e2ee_media_bucket']?.toString() ?? tableName,
-      mediaId: remoteRecord['e2ee_media_id']?.toString() ?? entityId,
+      bucket:
+          (remoteRecord['e2ee_media_bucket'] ?? remoteRecord['e2eeMediaBucket'])
+              ?.toString() ??
+          tableName,
+      mediaId:
+          (remoteRecord['e2ee_media_id'] ?? remoteRecord['e2eeMediaId'])
+              ?.toString() ??
+          entityId,
       fileId: fileId,
-      ownerEmail: remoteRecord['e2ee_drive_owner_email']?.toString() ?? '',
-      sha256: remoteRecord['e2ee_media_sha256']?.toString() ?? '',
-      sizeBytes: (remoteRecord['e2ee_media_bytes'] as num?)?.toInt() ?? 0,
+      ownerEmail:
+          (remoteRecord['e2ee_drive_owner_email'] ??
+                  remoteRecord['e2eeDriveOwnerEmail'])
+              ?.toString() ??
+          '',
+      sha256:
+          (remoteRecord['e2ee_media_sha256'] ?? remoteRecord['e2eeMediaSha256'])
+              ?.toString() ??
+          '',
+      sizeBytes:
+          ((remoteRecord['e2ee_media_bytes'] ?? remoteRecord['e2eeMediaBytes'])
+                  as num?)
+              ?.toInt() ??
+          0,
       updatedAt: DateTime.now().toUtc(),
     );
     await saveReference(db, ref);
@@ -338,8 +375,7 @@ class GdriveE2eeMediaBridge {
       plaintextBytes: plaintextBytes,
     );
 
-    final remoteName =
-        'fa_${_sanitizeFileSegment(bucket)}_${_sanitizeFileSegment(mediaId)}.enc';
+    final remoteName = remoteBlobFileName(bucket, mediaId);
     final blobRef = await drive.uploadEncryptedBlob(
       remoteName: remoteName,
       encryptedBytes: sealed,
@@ -366,6 +402,52 @@ class GdriveE2eeMediaBridge {
     );
     await saveReference(db, reference);
     await clearPendingDriveUpload(db, tableName, entityId);
+    return reference;
+  }
+
+  /// Descoberta auto-curativa no `appDataFolder` da Conta Google Padrão quando
+  /// o ponteiro local (`gdrive_media_ref_v1|...`) ainda não chegou ou foi perdido.
+  Future<GdriveMediaReference?> findLatestMediaReference({
+    required AppDatabase db,
+    required String tableName,
+    required String entityId,
+    required String bucket,
+    required String mediaId,
+    String? ownerEmailHint,
+    bool interactive = false,
+  }) async {
+    final drive = _resolveDrive(db);
+    final targetName = remoteBlobFileName(bucket, mediaId);
+    final matches = await drive.listAppDataFiles(
+      exactName: targetName,
+      pageSize: 20,
+      interactive: interactive,
+    );
+    if (matches.isEmpty) return null;
+    matches.sort((a, b) {
+      final at = a.modifiedTime ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final bt = b.modifiedTime ?? DateTime.fromMillisecondsSinceEpoch(0);
+      return bt.compareTo(at);
+    });
+    final newest = matches.first;
+    final resolvedEmail =
+        ownerEmailHint ?? (await resolvePrimaryEmailIfConfigured(db)) ?? '';
+    final reference = GdriveMediaReference(
+      tableName: tableName,
+      entityId: entityId,
+      bucket: newest.appProperties['fa_bucket']?.trim().isNotEmpty == true
+          ? newest.appProperties['fa_bucket']!.trim()
+          : bucket,
+      mediaId: newest.appProperties['fa_id']?.trim().isNotEmpty == true
+          ? newest.appProperties['fa_id']!.trim()
+          : mediaId,
+      fileId: newest.fileId,
+      ownerEmail: resolvedEmail,
+      sha256: newest.appProperties['fa_sha256']?.trim() ?? '',
+      sizeBytes: newest.sizeBytes,
+      updatedAt: newest.modifiedTime?.toUtc() ?? DateTime.now().toUtc(),
+    );
+    await saveReference(db, reference);
     return reference;
   }
 

@@ -100,6 +100,8 @@ abstract class _SupabaseSyncServiceBase {
   E2eeService get e2eeService;
   GdriveE2eeMediaBridge get gdriveMediaBridge;
   bool get hasCustomDriveBridge;
+  String? get lastMediaTransferError;
+  set lastMediaTransferError(String? value);
   bool get allowLegacySyncForTesting;
   bool get allowEncryptedSyncForTesting;
   String? get authenticatedOwnerOverrideForTesting;
@@ -462,6 +464,9 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
 
   @override
   bool get hasCustomDriveBridge => _hasCustomDriveBridge;
+
+  @override
+  String? lastMediaTransferError;
 
   /// Apenas testes legados com cliente simulado; nunca habilita transferência em release.
   @visibleForTesting
@@ -886,6 +891,7 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
     String? ownerIdOverride,
     bool interactive = true,
   }) async {
+    lastMediaTransferError = null;
     SupabaseClient? client = clientOverride;
     if (client == null && isInitialized) {
       client = Supabase.instance.client;
@@ -897,11 +903,45 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
         _resolveAuthenticatedUserId(client) ??
         await SyncOwnerGuard.getBoundOwnerId(db);
     if (ownerId == null || ownerId.isEmpty) {
+      lastMediaTransferError = 'Conta Supabase não conectada neste dispositivo para baixar o arquivo.';
       return false;
     }
     final key = await e2eeService.getKey(ownerId);
     if (key == null) {
+      lastMediaTransferError = 'Chave E2EE ausente neste dispositivo. Restaure sua frase-chave nas Configurações.';
       return false;
+    }
+    // Se o ponteiro do Drive ainda não estiver salvo localmente (ex.: revisão
+    // ignorada pelo cursor ou upload concluído após o último sync), consulta o
+    // registro cifrado mais recente antes de tentar baixar.
+    final existingRef = await GdriveE2eeMediaBridge.loadReference(
+      db,
+      tableName,
+      entityId,
+    );
+    if (existingRef == null && client != null) {
+      try {
+        final recordSync = await e2eeService.getRecordSync(ownerId);
+        if (recordSync != null) {
+          final remoteOpened = await recordSync.readWithRecord(
+            entityType: tableName,
+            entityId: entityId,
+          );
+          if (remoteOpened != null) {
+            await GdriveE2eeMediaBridge.saveReferenceFromRemotePayload(
+              db,
+              tableName: tableName,
+              entityId: entityId,
+              remoteRecord: remoteOpened.data,
+            );
+          }
+        }
+      } catch (e, st) {
+        AppLogger.debug(
+          'Falha não-bloqueante ao atualizar metadados remotos antes do download ($tableName/$entityId): $e',
+          st,
+        );
+      }
     }
     final transfer = client != null
         ? await _getEncryptedMediaTransfer(client, ownerId)
@@ -972,6 +1012,17 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
           plaintextBytes: mediaInfo.bytes,
           ownerEmailHint: primaryEmail,
         );
+        final pointerUri = 'gdrive://${mediaInfo.bucket}/${mediaInfo.mediaId}';
+        if (item.tableName == 'knowledge_documents') {
+          cleanPayload['filePath'] = pointerUri;
+        } else if (item.tableName == 'ticuna_words' ||
+            item.tableName == 'ticuna_phrases') {
+          cleanPayload['audio_path'] = pointerUri;
+          cleanPayload['audioPath'] = pointerUri;
+        } else if (item.tableName == 'person_photos') {
+          cleanPayload['filePath'] = pointerUri;
+          cleanPayload['imageData'] = '';
+        }
         cleanPayload['e2ee_media_storage'] = 'gdrive_appdata';
         cleanPayload['e2ee_drive_file_id'] = ref.fileId;
         cleanPayload['e2ee_drive_owner_email'] = ref.ownerEmail;
@@ -979,6 +1030,7 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
         cleanPayload['e2ee_media_bytes'] = ref.sizeBytes;
         cleanPayload['e2ee_media_bucket'] = mediaInfo.bucket;
         cleanPayload['e2ee_media_id'] = mediaInfo.mediaId;
+        cleanPayload.remove('e2ee_media_version');
         await repository.recordSyncOperation(
           entityType: item.tableName,
           entityId: item.entityId,
@@ -987,6 +1039,8 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
         );
         flushed++;
       } catch (e, st) {
+        lastMediaTransferError =
+            'Falha ao enviar "${item.tableName}/${item.entityId}" ao Google Drive: $e';
         AppLogger.warning(
           'Ainda não foi possível reenviar mídia pendente ${item.tableName}/${item.entityId} para o Drive',
           e,

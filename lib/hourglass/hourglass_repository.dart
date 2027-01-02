@@ -1394,22 +1394,61 @@ class HourglassRepository {
   Future<void> transferTerritoryAddress({
     required int addressId,
     required int targetTerritoryId,
+  }) => transferManyTerritoryAddresses(
+    addressIds: [addressId],
+    targetTerritoryId: targetTerritoryId,
+  );
+
+  /// Transfere um ou mais endereços diretamente para outro cartão de território,
+  /// preservando a ordem relativa, etiquetas, DNC, GPS e histórico de ciclos.
+  Future<int> transferManyTerritoryAddresses({
+    required List<int> addressIds,
+    required int targetTerritoryId,
   }) async {
+    if (addressIds.isEmpty) return 0;
+    final idSet = addressIds.toSet();
     final ws = await loadWorkspace();
-    final targetMaxSort = ws.territoryAddresses
+    final targetExists = ws.territories.any((t) => t.id == targetTerritoryId);
+    if (!targetExists) {
+      throw ArgumentError('Cartão destino #$targetTerritoryId não encontrado.');
+    }
+
+    var nextSort = ws.territoryAddresses
         .where((a) => a.territoryId == targetTerritoryId)
         .fold<int>(0, (prev, e) => e.sortOrder > prev ? e.sortOrder : prev);
+
+    // Mantém a ordem de exibição original dos endereços transferidos.
+    final toMove =
+        ws.territoryAddresses
+            .where(
+              (a) => idSet.contains(a.id) && a.territoryId != targetTerritoryId,
+            )
+            .toList()
+          ..sort((a, b) {
+            final byOrder = a.sortOrder.compareTo(b.sortOrder);
+            return byOrder != 0 ? byOrder : a.id.compareTo(b.id);
+          });
+
+    if (toMove.isEmpty) return 0;
+
+    final newOrderById = <int, int>{};
+    for (final a in toMove) {
+      nextSort++;
+      newOrderById[a.id] = nextSort;
+    }
+
     final updated = [
       for (final a in ws.territoryAddresses)
-        if (a.id == addressId)
+        if (newOrderById.containsKey(a.id))
           a.copyWith(
             territoryId: targetTerritoryId,
-            sortOrder: targetMaxSort + 1,
+            sortOrder: newOrderById[a.id]!,
           )
         else
           a,
     ];
     await _saveAddressesSlice(ws.copyWith(territoryAddresses: updated));
+    return toMove.length;
   }
 
   Future<void> deleteTerritoryAddress(int addressId) async {

@@ -846,6 +846,135 @@ class _HourglassCityAddressesViewState
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 IconButton(
+                                  tooltip: 'Transferir para outro cartão',
+                                  icon: const Icon(
+                                    Icons.drive_file_move_outlined,
+                                    size: 18,
+                                  ),
+                                  onPressed: () async {
+                                    final others =
+                                        widget.workspace.territories
+                                            .where((t) => t.id != a.territoryId)
+                                            .toList()
+                                          ..sort(
+                                            (x, y) =>
+                                                HourglassWorkspace.compareNaturalTerritoryNumber(
+                                                  x.number,
+                                                  y.number,
+                                                ),
+                                          );
+                                    if (others.isEmpty) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Não há outro cartão disponível para transferência.',
+                                              ),
+                                            ),
+                                          );
+                                      return;
+                                    }
+                                    var q = '';
+                                    final target = await showDialog<HourglassTerritory>(
+                                      context: context,
+                                      builder: (dCtx) => StatefulBuilder(
+                                        builder: (dCtx, setD) {
+                                          final f = q.trim().toLowerCase();
+                                          final matches = others
+                                              .where(
+                                                (t) =>
+                                                    f.isEmpty ||
+                                                    t.number
+                                                        .toLowerCase()
+                                                        .contains(f) ||
+                                                    t.locality
+                                                        .toLowerCase()
+                                                        .contains(f),
+                                              )
+                                              .toList();
+                                          return AlertDialog(
+                                            title: const Text(
+                                              'Transferir para outro cartão',
+                                            ),
+                                            content: SizedBox(
+                                              width: 360,
+                                              height: 320,
+                                              child: Column(
+                                                children: [
+                                                  TextField(
+                                                    autofocus: true,
+                                                    onChanged: (v) =>
+                                                        setD(() => q = v),
+                                                    decoration:
+                                                        const InputDecoration(
+                                                          prefixIcon: Icon(
+                                                            Icons.search,
+                                                            size: 18,
+                                                          ),
+                                                          hintText: 'Buscar cartão destino...',
+                                                          isDense: true,
+                                                          border:
+                                                              OutlineInputBorder(),
+                                                        ),
+                                                  ),
+                                                  const SizedBox(height: 8),
+                                                  Expanded(
+                                                    child: ListView.builder(
+                                                      itemCount: matches.length,
+                                                      itemBuilder: (_, idx) {
+                                                        final t = matches[idx];
+                                                        return ListTile(
+                                                          dense: true,
+                                                          title: Text(t.number),
+                                                          subtitle:
+                                                              t
+                                                                  .locality
+                                                                  .isNotEmpty
+                                                              ? Text(t.locality)
+                                                              : null,
+                                                          onTap: () =>
+                                                              Navigator.pop(
+                                                                dCtx,
+                                                                t,
+                                                              ),
+                                                        );
+                                                      },
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            actions: [
+                                              TextButton(
+                                                onPressed: () =>
+                                                    Navigator.pop(dCtx),
+                                                child: const Text('Cancelar'),
+                                              ),
+                                            ],
+                                          );
+                                        },
+                                      ),
+                                    );
+                                    if (target == null || !context.mounted) {
+                                      return;
+                                    }
+                                    await ref
+                                        .read(hourglassRepositoryProvider)
+                                        .transferTerritoryAddress(
+                                          addressId: a.id,
+                                          targetTerritoryId: target.id,
+                                        );
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          'Endereço "${a.displayTitle}" transferido para ${target.number}.',
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                                IconButton(
                                   tooltip: 'Editar endereço',
                                   icon: const Icon(
                                     Icons.edit_outlined,

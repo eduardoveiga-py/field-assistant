@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -22,10 +23,13 @@ import '../../../notifications/local_reminder_service.dart';
 import '../../../official_docs/official_doc_models.dart';
 import '../../../pdf/pdf_annotation_service.dart';
 import '../../../pdf/saved_signatures_store.dart';
+import '../../../pdf/statement_cutoff_service.dart';
 import '../../../pdf/web_pdf_rasterizer.dart';
 import '../../../reports/binary_file_saver.dart';
+import '../../../sync/supabase_sync_service.dart';
 import '../../providers.dart';
 import '../../widgets/pdf_signature_dialog.dart';
+import '../../widgets/statement_cutoff_dialog.dart';
 import '../../widgets/universal_attachment_viewer.dart';
 import 'congregation_accounts_chart.dart';
 import 'congregation_templates_editor_dialog.dart';
@@ -110,6 +114,32 @@ class _CongregationAccountsTabState
 
   CongregationAccountsRepository get _repo =>
       ref.read(congregationAccountsRepoProvider);
+
+  SupabaseSyncService get _syncService => ref.read(supabaseSyncServiceProvider);
+
+  void _triggerSyncAfterDocMutation() {
+    try {
+      final sync = _syncService;
+      unawaited(
+        sync.sync().catchError((Object e, StackTrace st) {
+          AppLogger.warning(
+            'Sincronização pós-anexo de contas falhou (ficará na fila para retentativa)',
+            e,
+            st,
+          );
+          return const SyncProcessResult(
+            totalProcessed: 0,
+            successCount: 0,
+            failureCount: 1,
+            conflictCount: 0,
+            message: 'Sincronização pendente.',
+          );
+        }),
+      );
+    } catch (e, st) {
+      AppLogger.debug('Sync indisponível no contexto atual: $e', st);
+    }
+  }
 
   String _mimeFromName(String name) {
     final lower = name.toLowerCase();
@@ -218,8 +248,9 @@ class _CongregationAccountsTabState
       }
     }
     if (added > 0) {
+      _triggerSyncAfterDocMutation();
       _snack(
-        '$added $sourceLabel anexado(s), lido(s) automaticamente e padronizado(s) (sync E2EE).',
+        '$added $sourceLabel salvo(s), lido(s) automaticamente e enviado(s) para sincronização E2EE.',
       );
     }
   }
@@ -1335,13 +1366,14 @@ class _CongregationAccountsTabState
         newBytes: stampedBytes,
         newFileName: outName,
       );
+      _triggerSyncAfterDocMutation();
 
       if (!mounted) return;
       final whereLabel = layout.detectedByStructure && affectedPages.length > 1
           ? 'nas páginas ${affectedPages.map((i) => i + 1).join(' e ')}'
           : 'na página ${(layout.detectedByStructure ? (affectedPages.isNotEmpty ? affectedPages.first : fallbackPageIndex) : fallbackPageIndex) + 1}';
       _snack(
-        'Confronto gravado $whereLabel de "$outName" (salvo e sincronizado via E2EE)!',
+        'Confronto gravado $whereLabel de "$outName" e enviado para sincronização E2EE.',
         action: SnackBarAction(
           label: 'Visualizar',
           onPressed: () {
@@ -1369,11 +1401,15 @@ class _CongregationAccountsTabState
       final bytes = await _repo.loadDocumentBytes(
         doc.id,
         fetchRemoteIfMissing: true,
+        syncService: _syncService,
       );
       if (!mounted) return;
       if (bytes == null || bytes.isEmpty) {
+        final detail = _repo.lastLoadError?.trim();
         _snack(
-          'Arquivo "${doc.fileName}" ainda não está disponível localmente nem na nuvem E2EE.',
+          detail != null && detail.isNotEmpty
+              ? 'Não foi possível abrir "${doc.fileName}": $detail'
+              : 'Arquivo "${doc.fileName}" ainda não está disponível localmente nem na nuvem E2EE.',
           error: true,
         );
         return;
@@ -1396,10 +1432,14 @@ class _CongregationAccountsTabState
       final bytes = await _repo.loadDocumentBytes(
         doc.id,
         fetchRemoteIfMissing: true,
+        syncService: _syncService,
       );
       if (bytes == null || bytes.isEmpty) {
+        final detail = _repo.lastLoadError?.trim();
         _snack(
-          'Arquivo "${doc.fileName}" indisponível para download.',
+          detail != null && detail.isNotEmpty
+              ? 'Indisponível para download ("${doc.fileName}"): $detail'
+              : 'Arquivo "${doc.fileName}" indisponível para download.',
           error: true,
         );
         return;
@@ -1419,13 +1459,23 @@ class _CongregationAccountsTabState
     setState(() => _busy = true);
     Uint8List? bytes;
     try {
-      bytes = await _repo.loadDocumentBytes(doc.id, fetchRemoteIfMissing: true);
+      bytes = await _repo.loadDocumentBytes(
+        doc.id,
+        fetchRemoteIfMissing: true,
+        syncService: _syncService,
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
     if (!mounted) return;
     if (bytes == null || bytes.isEmpty) {
-      _snack('Arquivo indisponível para leitura.', error: true);
+      final detail = _repo.lastLoadError?.trim();
+      _snack(
+        detail != null && detail.isNotEmpty
+            ? 'Arquivo indisponível para leitura: $detail'
+            : 'Arquivo indisponível para leitura.',
+        error: true,
+      );
       return;
     }
     String? preText;
@@ -4273,8 +4323,9 @@ class _CongregationAccountsTabState
         newFileName: doc.fileName,
         signed: true,
       );
+      _triggerSyncAfterDocMutation();
       _snack(
-        'Extrato rubricado em todas as ${pages.length} página(s) (marcado como rubricado pelo Secretário e enfileirado p/ E2EE)!',
+        'Extrato rubricado em todas as ${pages.length} página(s) (marcado como rubricado pelo Secretário e enviado p/ sync E2EE).',
         action: SnackBarAction(
           label: 'Visualizar',
           onPressed: () => showUniversalAttachmentViewer(
@@ -4289,6 +4340,162 @@ class _CongregationAccountsTabState
     } catch (e, st) {
       AppLogger.warning('Falha ao rubricar extrato bancário', e, st);
       _snack('Erro ao rubricar extrato: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _editStatementCutoff(CongregationAccountDoc doc) async {
+    setState(() => _busy = true);
+    Uint8List? baseBytes;
+    bool hasOriginal = false;
+    List<RasterizedPdfPage> pages = const [];
+    List<int> suggestedPages = const [];
+    try {
+      final orig = await _repo.loadOriginalBytes(doc.id);
+      if (orig != null && orig.isNotEmpty) {
+        baseBytes = orig;
+        hasOriginal = true;
+      } else {
+        baseBytes = await _repo.loadDocumentBytes(
+          doc.id,
+          fetchRemoteIfMissing: true,
+          syncService: _syncService,
+        );
+      }
+      if (baseBytes == null || baseBytes.isEmpty) {
+        final detail = _repo.lastLoadError?.trim();
+        _snack(
+          detail != null && detail.isNotEmpty
+              ? 'Extrato indisponível: $detail'
+              : 'Extrato "${doc.fileName}" indisponível.',
+          error: true,
+        );
+        return;
+      }
+      pages = await PdfAnnotationService.rasterizePdf(baseBytes);
+      if (pages.isEmpty) {
+        _snack(
+          'Não foi possível renderizar as páginas do extrato.',
+          error: true,
+        );
+        return;
+      }
+      try {
+        String? preText;
+        if (kIsWeb && WebPdfRasterizer.isSupported) {
+          final t = await WebPdfRasterizer.extractText(baseBytes)
+              .timeout(const Duration(seconds: 10), onTimeout: () => '');
+          if (t.trim().isNotEmpty) preText = t;
+        }
+        suggestedPages = StatementCutoffService.detectTorreDeVigiaPages(
+          pdfBytes: baseBytes,
+          preExtractedText: preText,
+        );
+      } catch (e, st) {
+        AppLogger.debug(
+          'Sugestão automática Torre de Vigia indisponível: $e',
+          st,
+        );
+      }
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha ao abrir editor de corte mensal do extrato',
+        e,
+        st,
+      );
+      _snack('Erro ao abrir extrato: $e', error: true);
+      return;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (!mounted) return;
+
+    final monthLabel = doc.normalizedMonthKey.length == 7
+        ? CongregationAccountsState.monthLabel(doc.normalizedMonthKey)
+        : doc.periodKey;
+    final existingLines = StatementCutoffLine.listFromMeta(doc.sourceMeta);
+    final initialOpacity =
+        (doc.sourceMeta?['statementDimOpacity'] as num?)?.toDouble() ??
+        StatementCutoffService.defaultDimOpacity;
+    final initialDimOutside =
+        doc.sourceMeta?['statementDimOutsidePages'] as bool? ?? true;
+
+    final result = await showStatementCutoffDialog(
+      context,
+      documentTitle: doc.fileName,
+      monthLabel: monthLabel,
+      pages: pages,
+      initialLines: existingLines,
+      initialDimOpacity: initialOpacity,
+      initialDimOutsidePages: initialDimOutside,
+      suggestedClosingPages: suggestedPages,
+      hasOriginalBackup: hasOriginal,
+    );
+    if (result == null || !mounted) return;
+
+    setState(() => _busy = true);
+    try {
+      if (result.restoreOriginal) {
+        final ok = await _repo.restoreOriginalDocumentBytes(doc.id);
+        if (ok) {
+          final cleanMeta =
+              Map<String, dynamic>.from(doc.sourceMeta ?? const {})
+                ..remove('statementCutoffs')
+                ..remove('statementDimOpacity')
+                ..remove('statementDimOutsidePages');
+          final restoredBytes = await _repo.loadDocumentBytes(doc.id);
+          if (restoredBytes != null && restoredBytes.isNotEmpty) {
+            await _repo.replaceDocumentBytes(
+              docId: doc.id,
+              newBytes: restoredBytes,
+              newFileName: doc.fileName,
+              sourceMeta: cleanMeta,
+            );
+          }
+          _triggerSyncAfterDocMutation();
+          _snack('Extrato restaurado para a versão original limpa!');
+        } else {
+          _snack('Cópia original não encontrada.', error: true);
+        }
+        return;
+      }
+
+      await _repo.preserveOriginalBytesIfMissing(doc.id, baseBytes);
+      final stampedBytes =
+          await StatementCutoffService.applyStatementCutoffsToPdf(
+            pages: pages,
+            lines: result.lines,
+            dimOpacity: result.dimOpacity,
+            dimOutsidePages: result.dimOutsidePages,
+          );
+      final updatedMeta = Map<String, dynamic>.from(doc.sourceMeta ?? const {})
+        ..['statementCutoffs'] = [for (final l in result.lines) l.toJson()]
+        ..['statementDimOpacity'] = result.dimOpacity
+        ..['statementDimOutsidePages'] = result.dimOutsidePages;
+      await _repo.replaceDocumentBytes(
+        docId: doc.id,
+        newBytes: stampedBytes,
+        newFileName: doc.fileName,
+        sourceMeta: updatedMeta,
+      );
+      _triggerSyncAfterDocMutation();
+      _snack(
+        'Traço vermelho aplicado em "${doc.fileName}" (${result.lines.length} corte(s)) e enviado p/ sync E2EE.',
+        action: SnackBarAction(
+          label: 'Visualizar',
+          onPressed: () => showUniversalAttachmentViewer(
+            context,
+            filePath: doc.fileName,
+            title: doc.fileName,
+            fileType: 'pdf',
+            bytes: stampedBytes,
+          ),
+        ),
+      );
+    } catch (e, st) {
+      AppLogger.warning('Falha ao aplicar corte mensal no extrato', e, st);
+      _snack('Erro ao aplicar traço vermelho: $e', error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -4423,6 +4630,16 @@ class _CongregationAccountsTabState
               tooltip: 'Ler valores do PDF',
               icon: const Icon(Icons.auto_fix_high_outlined, size: 18),
               onPressed: () => _extractPdfIntoMonth(doc),
+            ),
+          if (doc.slotKey == 'extratos_bancarios' && doc.isPdf)
+            IconButton(
+              tooltip: 'Demarcar corte do mês (traço vermelho)',
+              icon: const Icon(
+                Icons.horizontal_rule_rounded,
+                size: 19,
+                color: Color(StatementCutoffService.lineColorArgb),
+              ),
+              onPressed: _busy ? null : () => _editStatementCutoff(doc),
             ),
           if (doc.slotKey == 'extratos_bancarios' && doc.isPdf)
             IconButton(
