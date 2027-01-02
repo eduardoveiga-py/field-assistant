@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:flutter/foundation.dart';
@@ -130,6 +131,7 @@ abstract class _SupabaseSyncServiceBase {
     dynamic deletedAtVal,
   );
   Future<Map<String, dynamic>?> _getLocalMap(String table, String id);
+  Future<Map<String, dynamic>?> _getRawLocalMap(String table, String id);
 
   Future<String> _resolveBaseDocsDir();
   Future<bool> _uploadVoiceNoteAudio(
@@ -1075,12 +1077,41 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
             cleanPayload['e2ee_media_bucket'] = existingDrive.bucket;
             cleanPayload['e2ee_media_id'] = existingDrive.mediaId;
             cleanPayload.remove('e2ee_media_version');
-            await repository.recordSyncOperation(
-              entityType: item.tableName,
-              entityId: item.entityId,
-              operation: 'UPDATE',
-              payload: cleanPayload,
-            );
+            final existingFailed =
+                await (db.select(db.syncQueue)..where(
+                      (t) =>
+                          t.entityType.equals(item.tableName) &
+                          t.entityId.equals(item.entityId) &
+                          (t.status.equals('failed') |
+                              t.status.equals('pending')),
+                    ))
+                    .get();
+            if (existingFailed.isNotEmpty) {
+              final primaryOp = existingFailed.first;
+              await (db.update(
+                db.syncQueue,
+              )..where((t) => t.id.equals(primaryOp.id))).write(
+                SyncQueueCompanion(
+                  payload: drift.Value(jsonEncode(cleanPayload)),
+                  status: const drift.Value('pending'),
+                  attempts: const drift.Value(0),
+                  lastError: const drift.Value(null),
+                  lastAttemptAt: const drift.Value(null),
+                ),
+              );
+              for (var i = 1; i < existingFailed.length; i++) {
+                await (db.delete(
+                  db.syncQueue,
+                )..where((t) => t.id.equals(existingFailed[i].id))).go();
+              }
+            } else {
+              await repository.recordSyncOperation(
+                entityType: item.tableName,
+                entityId: item.entityId,
+                operation: 'UPDATE',
+                payload: cleanPayload,
+              );
+            }
             await GdriveE2eeMediaBridge.clearPendingDriveUpload(
               db,
               item.tableName,
@@ -1132,12 +1163,40 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
         cleanPayload['e2ee_media_bucket'] = mediaInfo.bucket;
         cleanPayload['e2ee_media_id'] = mediaInfo.mediaId;
         cleanPayload.remove('e2ee_media_version');
-        await repository.recordSyncOperation(
-          entityType: item.tableName,
-          entityId: item.entityId,
-          operation: 'UPDATE',
-          payload: cleanPayload,
-        );
+        final existingFailed =
+            await (db.select(db.syncQueue)..where(
+                  (t) =>
+                      t.entityType.equals(item.tableName) &
+                      t.entityId.equals(item.entityId) &
+                      (t.status.equals('failed') | t.status.equals('pending')),
+                ))
+                .get();
+        if (existingFailed.isNotEmpty) {
+          final primaryOp = existingFailed.first;
+          await (db.update(
+            db.syncQueue,
+          )..where((t) => t.id.equals(primaryOp.id))).write(
+            SyncQueueCompanion(
+              payload: drift.Value(jsonEncode(cleanPayload)),
+              status: const drift.Value('pending'),
+              attempts: const drift.Value(0),
+              lastError: const drift.Value(null),
+              lastAttemptAt: const drift.Value(null),
+            ),
+          );
+          for (var i = 1; i < existingFailed.length; i++) {
+            await (db.delete(
+              db.syncQueue,
+            )..where((t) => t.id.equals(existingFailed[i].id))).go();
+          }
+        } else {
+          await repository.recordSyncOperation(
+            entityType: item.tableName,
+            entityId: item.entityId,
+            operation: 'UPDATE',
+            payload: cleanPayload,
+          );
+        }
         flushed++;
       } catch (e, st) {
         lastMediaTransferError =
@@ -1199,7 +1258,7 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
         return (bucket: 'person_photos', mediaId: entityId, bytes: bytes);
       case 'ticuna_words':
       case 'ticuna_phrases':
-        final rowMap = await _getLocalMap(tableName, entityId);
+        final rowMap = await _getRawLocalMap(tableName, entityId);
         final audioPath =
             rowMap?['audio_path']?.toString() ??
             rowMap?['audioPath']?.toString() ??
@@ -1216,6 +1275,23 @@ class SupabaseSyncService extends _SupabaseSyncServiceBase
           bucket: 'ticuna_audio',
           mediaId: '${tableName}_$entityId',
           bytes: bytes,
+        );
+      case 'inbox_entries':
+        final rowMap = await _getRawLocalMap(tableName, entityId);
+        if (rowMap == null) return null;
+        final offloadBytes = Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({
+              'metadata': rowMap['metadata'],
+              'attachments': rowMap['attachments'],
+            }),
+          ),
+        );
+        if (offloadBytes.isEmpty) return null;
+        return (
+          bucket: 'knowledge_vault',
+          mediaId: 'inbox_meta_$entityId',
+          bytes: offloadBytes,
         );
       default:
         return null;

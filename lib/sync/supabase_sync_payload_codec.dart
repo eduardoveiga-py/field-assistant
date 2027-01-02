@@ -22,6 +22,26 @@ class SupabaseSyncPayloadCodec {
   /// Sanitiza o payload antes de enviar para a nuvem.
   /// Para notas de voz, remove caminhos de arquivos locais da memória flash do dispositivo
   /// garantindo estrita privacidade e evitando vazamento de diretórios locais.
+  static bool _isSafePortablePath(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return true;
+    return trimmed.startsWith('gdrive://') ||
+        trimmed.startsWith('e2ee://') ||
+        trimmed.startsWith('doc_bytes://') ||
+        trimmed.startsWith('http://') ||
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('data:') ||
+        trimmed.startsWith('app://') ||
+        trimmed.startsWith('assets/');
+  }
+
+  static void _stripIfLocalPath(Map<String, dynamic> map, String key) {
+    final val = map[key];
+    if (val is String && val.isNotEmpty && !_isSafePortablePath(val)) {
+      map.remove(key);
+    }
+  }
+
   static Map<String, dynamic> sanitizePayload(
     String entityType,
     Map<String, dynamic> payload,
@@ -34,6 +54,31 @@ class SupabaseSyncPayloadCodec {
     if (entityType == 'voice_notes' || entityType == 'voiceNotes') {
       sanitized.remove('audio_file_path');
       sanitized.remove('audioFilePath');
+    }
+    if (entityType == 'ticuna_words' ||
+        entityType == 'ticunaWords' ||
+        entityType == 'ticuna_phrases' ||
+        entityType == 'ticunaPhrases') {
+      _stripIfLocalPath(sanitized, 'audio_path');
+      _stripIfLocalPath(sanitized, 'audioPath');
+    }
+    if (entityType == 'knowledge_documents' ||
+        entityType == 'knowledgeDocuments') {
+      _stripIfLocalPath(sanitized, 'file_path');
+      _stripIfLocalPath(sanitized, 'filePath');
+    }
+    if (entityType == 'knowledge_resources' ||
+        entityType == 'knowledgeResources') {
+      _stripIfLocalPath(sanitized, 'local_asset_path');
+      _stripIfLocalPath(sanitized, 'localAssetPath');
+    }
+    if (entityType == 'inbox_entries' || entityType == 'inboxEntries') {
+      _stripIfLocalPath(sanitized, 'media_path');
+      _stripIfLocalPath(sanitized, 'mediaPath');
+    }
+    if (entityType == 'person_photos' || entityType == 'personPhotos') {
+      _stripIfLocalPath(sanitized, 'file_path');
+      _stripIfLocalPath(sanitized, 'filePath');
     }
     if (entityType == 'email_accounts' || entityType == 'emailAccounts') {
       for (final secretKey in [

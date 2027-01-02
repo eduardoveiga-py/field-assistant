@@ -363,6 +363,29 @@ mixin _SupabaseSyncRemoteApplier on _SupabaseSyncServiceBase {
                 : remoteRev >= localRev;
 
             if (isRemoteNewer) {
+              if (table == 'knowledge_documents') {
+                final incomingFp =
+                    (normalized['filePath'] ?? normalized['file_path'])
+                        ?.toString() ??
+                    '';
+                final localFp =
+                    (localMap['filePath'] ?? localMap['file_path'])
+                        ?.toString() ??
+                    '';
+                final incomingIsPtr =
+                    incomingFp.isEmpty ||
+                    incomingFp.startsWith('gdrive://') ||
+                    incomingFp.startsWith('e2ee://');
+                final localIsReal =
+                    localFp.isNotEmpty &&
+                    !localFp.startsWith('gdrive://') &&
+                    !localFp.startsWith('e2ee://') &&
+                    !localFp.startsWith('doc_bytes://');
+                if (incomingIsPtr && localIsReal) {
+                  normalized['filePath'] = localFp;
+                  normalized['file_path'] = localFp;
+                }
+              }
               await _updateLocalEntry(table, normalized);
               shouldDownloadMedia = true;
             }

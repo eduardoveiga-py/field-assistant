@@ -378,6 +378,10 @@ void main() {
       recordTransportOverride: recordTransport,
     );
     await e2eeB.restoreVault(ownerId, phraseA);
+    final dirB = await Directory.systemTemp.createTemp('fa_gdrive_b_');
+    addTearDown(() async {
+      if (await dirB.exists()) await dirB.delete(recursive: true);
+    });
     final syncB = SupabaseSyncService(
       db: dbB,
       repository: repoB,
@@ -388,6 +392,7 @@ void main() {
       authenticatedOwnerOverrideForTesting: ownerId,
       e2eeServiceOverride: e2eeB,
       gdriveMediaBridgeOverride: bridge,
+      documentsDirectoryProvider: () async => dirB.path,
     );
     final pullB = await syncB.sync();
     expect(pullB.failureCount, 0);
@@ -408,6 +413,12 @@ void main() {
     } else {
       expect(docB!.filePath, isNotEmpty);
       expect(docB.filePath, isNot(startsWith('gdrive://')));
+      final savedFile = File(docB.filePath);
+      expect(await savedFile.exists(), isTrue);
+      expect(
+        crypto.sha256.convert(await savedFile.readAsBytes()).toString(),
+        expectedSha,
+      );
     }
 
     // Aparelho C (Modo Sob Demanda): pull grava ponteiro sem baixar blob até pedir
@@ -435,6 +446,10 @@ void main() {
       ),
     );
 
+    final dirC = await Directory.systemTemp.createTemp('fa_gdrive_c_');
+    addTearDown(() async {
+      if (await dirC.exists()) await dirC.delete(recursive: true);
+    });
     final syncC = SupabaseSyncService(
       db: dbC,
       repository: repoC,
@@ -445,6 +460,7 @@ void main() {
       authenticatedOwnerOverrideForTesting: ownerId,
       e2eeServiceOverride: e2eeC,
       gdriveMediaBridgeOverride: spyPullBridge,
+      documentsDirectoryProvider: () async => dirC.path,
     );
     await syncC.sync();
     expect(driveServer.blobs.length, driveBlobsBeforePullC);
@@ -796,7 +812,8 @@ void main() {
       gdriveMediaBridgeOverride: downBridge,
     );
     final pushPendingRes = await syncDown.sync();
-    expect(pushPendingRes.failureCount, 0);
+    expect(pushPendingRes.failureCount, 4);
+    expect(pushPendingRes.errors, isNotEmpty);
     final pendingAfterDown =
         await GdriveE2eeMediaBridge.listPendingDriveUploads(db);
     expect(pendingAfterDown.length, 4);

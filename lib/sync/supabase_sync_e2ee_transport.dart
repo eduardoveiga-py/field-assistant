@@ -306,10 +306,30 @@ mixin _SupabaseSyncE2eeTransport on _SupabaseSyncServiceBase {
         await _markPendingMediaDownload(media.table, media.id);
         continue;
       }
-      await _downloadEncryptedMediaForTable(
+      final ok = await _downloadEncryptedMediaForTable(
         tableName: media.table,
         entityId: media.id,
         transfer: mediaTransfer,
+      );
+      if (!ok) {
+        failureCount++;
+        final detail = lastMediaTransferError?.trim();
+        errors.add(
+          detail != null && detail.isNotEmpty
+              ? detail
+              : 'Falha ao baixar mídia cifrada (${media.table}/${media.id}).',
+        );
+      }
+    }
+
+    // Reprocessa automaticamente pendências anteriores de download que ficaram marcadas em appKvStore.
+    try {
+      await retryPendingMediaDownloads();
+    } catch (e, st) {
+      AppLogger.warning(
+        'Falha não-bloqueante no retry automático de mídias pendentes',
+        e,
+        st,
       );
     }
 

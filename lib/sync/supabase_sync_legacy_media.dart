@@ -840,75 +840,93 @@ mixin _SupabaseSyncLegacyMedia on _SupabaseSyncServiceBase {
       if (e2eeTransfer == null) return 0;
     }
 
-    final pendingVoiceNotes = await (db.select(
-      db.appKvStore,
-    )..where((t) => t.key.like('pending_audio_download_%'))).get();
-
-    int recovered = 0;
-    for (final row in pendingVoiceNotes) {
-      final id = row.key.replaceFirst('pending_audio_download_', '');
-      final ok = e2eeTransfer != null
-          ? await _downloadEncryptedMediaForTable(
-              tableName: 'voice_notes',
-              entityId: id,
-              transfer: e2eeTransfer,
-            )
-          : await _downloadVoiceNoteAudio(id, client);
-      if (ok) recovered++;
+    Future<bool> shouldAutoRetry(String tableName) async {
+      final cat = MediaSyncPreferenceService.categoryForTable(tableName);
+      if (cat == null) return true;
+      final policy = await MediaSyncPreferenceService.getPolicy(db, cat);
+      return policy == MediaDownloadPolicy.autoAlways;
     }
 
-    final pendingTicuna = await (db.select(
-      db.appKvStore,
-    )..where((t) => t.key.like('pending_ticuna_audio_download_%'))).get();
+    int recovered = 0;
+    if (await shouldAutoRetry('voice_notes')) {
+      final pendingVoiceNotes = await (db.select(
+        db.appKvStore,
+      )..where((t) => t.key.like('pending_audio_download_%'))).get();
 
-    for (final row in pendingTicuna) {
-      final suffix = row.key.replaceFirst('pending_ticuna_audio_download_', '');
-      final parts = suffix.split('_');
-      // Esperado: ticuna_words_ID ou ticuna_phrases_ID
-      if (parts.length >= 3) {
-        final table = '${parts[0]}_${parts[1]}';
-        final id = parts.sublist(2).join('_');
+      for (final row in pendingVoiceNotes) {
+        final id = row.key.replaceFirst('pending_audio_download_', '');
         final ok = e2eeTransfer != null
             ? await _downloadEncryptedMediaForTable(
-                tableName: table,
+                tableName: 'voice_notes',
                 entityId: id,
                 transfer: e2eeTransfer,
               )
-            : await _downloadTicunaAudio(id, table, client);
+            : await _downloadVoiceNoteAudio(id, client);
         if (ok) recovered++;
       }
     }
 
-    final pendingDocs = await (db.select(
-      db.appKvStore,
-    )..where((t) => t.key.like('pending_doc_download_%'))).get();
+    if (await shouldAutoRetry('ticuna_words')) {
+      final pendingTicuna = await (db.select(
+        db.appKvStore,
+      )..where((t) => t.key.like('pending_ticuna_audio_download_%'))).get();
 
-    for (final row in pendingDocs) {
-      final id = row.key.replaceFirst('pending_doc_download_', '');
-      final ok = e2eeTransfer != null
-          ? await _downloadEncryptedMediaForTable(
-              tableName: 'knowledge_documents',
-              entityId: id,
-              transfer: e2eeTransfer,
-            )
-          : await _downloadKnowledgeDocument(id, client);
-      if (ok) recovered++;
+      for (final row in pendingTicuna) {
+        final suffix = row.key.replaceFirst(
+          'pending_ticuna_audio_download_',
+          '',
+        );
+        final parts = suffix.split('_');
+        // Esperado: ticuna_words_ID ou ticuna_phrases_ID
+        if (parts.length >= 3) {
+          final table = '${parts[0]}_${parts[1]}';
+          final id = parts.sublist(2).join('_');
+          final ok = e2eeTransfer != null
+              ? await _downloadEncryptedMediaForTable(
+                  tableName: table,
+                  entityId: id,
+                  transfer: e2eeTransfer,
+                )
+              : await _downloadTicunaAudio(id, table, client);
+          if (ok) recovered++;
+        }
+      }
     }
 
-    final pendingPhotos = await (db.select(
-      db.appKvStore,
-    )..where((t) => t.key.like('pending_photo_download_%'))).get();
+    if (await shouldAutoRetry('knowledge_documents')) {
+      final pendingDocs = await (db.select(
+        db.appKvStore,
+      )..where((t) => t.key.like('pending_doc_download_%'))).get();
 
-    for (final row in pendingPhotos) {
-      final id = row.key.replaceFirst('pending_photo_download_', '');
-      final ok = e2eeTransfer != null
-          ? await _downloadEncryptedMediaForTable(
-              tableName: 'person_photos',
-              entityId: id,
-              transfer: e2eeTransfer,
-            )
-          : await _downloadPersonPhoto(id, client);
-      if (ok) recovered++;
+      for (final row in pendingDocs) {
+        final id = row.key.replaceFirst('pending_doc_download_', '');
+        final ok = e2eeTransfer != null
+            ? await _downloadEncryptedMediaForTable(
+                tableName: 'knowledge_documents',
+                entityId: id,
+                transfer: e2eeTransfer,
+              )
+            : await _downloadKnowledgeDocument(id, client);
+        if (ok) recovered++;
+      }
+    }
+
+    if (await shouldAutoRetry('person_photos')) {
+      final pendingPhotos = await (db.select(
+        db.appKvStore,
+      )..where((t) => t.key.like('pending_photo_download_%'))).get();
+
+      for (final row in pendingPhotos) {
+        final id = row.key.replaceFirst('pending_photo_download_', '');
+        final ok = e2eeTransfer != null
+            ? await _downloadEncryptedMediaForTable(
+                tableName: 'person_photos',
+                entityId: id,
+                transfer: e2eeTransfer,
+              )
+            : await _downloadPersonPhoto(id, client);
+        if (ok) recovered++;
+      }
     }
 
     final pendingInboxMeta = await (db.select(

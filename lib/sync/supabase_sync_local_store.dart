@@ -797,6 +797,7 @@ mixin _SupabaseSyncLocalStore on _SupabaseSyncServiceBase {
     );
   }
 
+  @override
   Future<Map<String, dynamic>?> _getRawLocalMap(String table, String id) async {
     switch (table) {
       case 'people':

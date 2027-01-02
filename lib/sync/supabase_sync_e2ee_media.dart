@@ -98,6 +98,34 @@ Uint8List? _tryDecodeBase64Bytes(String raw, String sourceKey) {
   }
 }
 
+({String ext, String mime}) _detectImageFormat(Uint8List bytes) {
+  if (bytes.length >= 8 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47) {
+    return (ext: 'png', mime: 'image/png');
+  }
+  if (bytes.length >= 12 &&
+      bytes[0] == 0x52 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x46 &&
+      bytes[8] == 0x57 &&
+      bytes[9] == 0x45 &&
+      bytes[10] == 0x42 &&
+      bytes[11] == 0x50) {
+    return (ext: 'webp', mime: 'image/webp');
+  }
+  if (bytes.length >= 6 &&
+      bytes[0] == 0x47 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46) {
+    return (ext: 'gif', mime: 'image/gif');
+  }
+  return (ext: 'jpg', mime: 'image/jpeg');
+}
+
 mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
   @override
   Future<EncryptedMediaTransfer?> _getEncryptedMediaTransfer(
@@ -154,6 +182,7 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
     if (category != null) {
       final policy = await MediaSyncPreferenceService.getPolicy(db, category);
       if (policy == MediaDownloadPolicy.localOnly) {
+        cleanPayload['e2ee_media_storage'] = 'local_only';
         return EncryptedMediaUploadResult.none;
       }
     }
@@ -224,10 +253,12 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           newVersionId: '',
         );
       } catch (e, st) {
-        lastMediaTransferError =
+        final errText =
             'Falha ao enviar anexo ao Google Drive ($tableName/$entityId): $e';
+        lastMediaTransferError = errText;
+        errors.add(errText);
         AppLogger.warning(
-          'Upload E2EE no Google Drive adiado ($tableName/$entityId); marcado para retentativa sem enviar binário ao Supabase Storage',
+          'Upload E2EE no Google Drive falhou ($tableName/$entityId); mantido na fila local sem publicar ponteiro quebrado',
           e,
           st,
         );
@@ -238,15 +269,9 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           bucket: bucket,
           mediaId: mediaId,
         );
-        cleanPayload['e2ee_media_storage'] = 'pending_drive_upload';
-        cleanPayload['e2ee_media_bucket'] = bucket;
-        cleanPayload['e2ee_media_id'] = mediaId;
-        return EncryptedMediaUploadResult(
-          success: true,
-          bucket: bucket,
-          mediaId: mediaId,
-          newVersionId: '',
-        );
+        // Não publica ponteiro `pending_drive_upload` como sucesso — mantém na fila
+        // para retry automático com backoff e expõe o erro de forma honesta.
+        return EncryptedMediaUploadResult.failure;
       }
     }
 
@@ -301,6 +326,23 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
     );
 
     if (driveRef != null && driveRef.fileId.isNotEmpty) {
+      final refOwner = driveRef.ownerEmail.trim();
+      if (refOwner.isNotEmpty &&
+          primaryEmail != null &&
+          primaryEmail.trim().isNotEmpty &&
+          refOwner.toLowerCase() != primaryEmail.trim().toLowerCase() &&
+          !hasCustomDriveBridge) {
+        lastMediaTransferError =
+            'Conecte a conta Google "$refOwner" para baixar este anexo do Google Drive (conta atual neste aparelho: "$primaryEmail").';
+        throw StateError(lastMediaTransferError!);
+      }
+      if (refOwner.isNotEmpty &&
+          primaryEmail == null &&
+          !hasCustomDriveBridge) {
+        lastMediaTransferError =
+            'Conecte a conta Google "$refOwner" em Configurações → Google para baixar este anexo do Google Drive.';
+        throw StateError(lastMediaTransferError!);
+      }
       try {
         return await gdriveMediaBridge.downloadDecryptedMedia(
           db: db,
@@ -537,11 +579,18 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
             newVersionId: '',
           );
         }
-        final audioPath = snakeAudio ?? camelAudio;
+        var audioPath = snakeAudio ?? camelAudio;
+        if (audioPath == null || audioPath.isEmpty) {
+          final localRow = await _getRawLocalMap(tableName, entityId);
+          audioPath =
+              localRow?['audio_path']?.toString() ??
+              localRow?['audioPath']?.toString();
+        }
         if (audioPath != null &&
             audioPath.isNotEmpty &&
             !audioPath.startsWith('http') &&
-            !audioPath.startsWith('e2ee://')) {
+            !audioPath.startsWith('e2ee://') &&
+            !audioPath.startsWith('gdrive://')) {
           final bytes = await readMediaBytes(audioPath);
           if (bytes == null || bytes.isEmpty) {
             errors.add(
@@ -1017,6 +1066,15 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           owner: resolvedOwner,
           interactiveDrive: interactiveDrive,
         );
+        final expectedSha = doc.sha256Checksum?.trim().toLowerCase() ?? '';
+        if (expectedSha.isNotEmpty && expectedSha.length == 64) {
+          final actualSha = crypto.sha256.convert(bytes).toString();
+          if (actualSha != expectedSha) {
+            throw StateError(
+              'Falha de integridade SHA-256 ao baixar "${doc.fileName}" ($entityId).',
+            );
+          }
+        }
         final baseDir = await _resolveBaseDocsDir();
         final rawBaseName = doc.fileName.trim().isNotEmpty
             ? doc.fileName.trim()
@@ -1028,20 +1086,30 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
             ? '$entityId.pdf'
             : '${entityId}_$sanitizedName';
         _cacheWebLargeDocumentBytes(entityId, bytes);
-        if (!kIsWeb && baseDir.isNotEmpty) {
+        if (!kIsWeb) {
+          if (baseDir.isEmpty) {
+            lastMediaTransferError =
+                'Diretório local indisponível para gravar "${doc.fileName}".';
+            await _markPendingMediaDownload(tableName, entityId);
+            return false;
+          }
           final localPath = await saveMediaBytes(
             baseDir: baseDir,
             subDir: 'documents',
             fileName: safeName,
             bytes: bytes,
           );
-          if (localPath != null && localPath.isNotEmpty) {
-            await (db.update(
-              db.knowledgeDocuments,
-            )..where((t) => t.id.equals(entityId))).write(
-              KnowledgeDocumentsCompanion(filePath: drift.Value(localPath)),
-            );
+          if (localPath == null || localPath.isEmpty) {
+            lastMediaTransferError =
+                'Falha ao gravar "${doc.fileName}" no armazenamento local.';
+            await _markPendingMediaDownload(tableName, entityId);
+            return false;
           }
+          await (db.update(
+            db.knowledgeDocuments,
+          )..where((t) => t.id.equals(entityId))).write(
+            KnowledgeDocumentsCompanion(filePath: drift.Value(localPath)),
+          );
         } else if (bytes.length <= 4 * 1024 * 1024) {
           await db
               .into(db.appKvStore)
@@ -1052,6 +1120,13 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
                   updatedAt: drift.Value(DateTime.now().toUtc()),
                 ),
               );
+        } else {
+          // Mantido em RAM nesta sessão para visualização imediata, mas NÃO limpa a
+          // pendência nem retorna sucesso falso de persistência offline na Web (>4 MiB).
+          lastMediaTransferError =
+              'Documento "${doc.fileName}" (${(bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB) excede o limite persistente de 4 MB na Web/PWA; mantido apenas em memória nesta sessão.';
+          await _markPendingMediaDownload(tableName, entityId);
+          return false;
         }
         await _clearPendingMediaDownload(tableName, entityId);
         return true;
@@ -1068,34 +1143,51 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           owner: resolvedOwner,
           interactiveDrive: interactiveDrive,
         );
+        final imageFmt = _detectImageFormat(bytes);
         final baseDir = await _resolveBaseDocsDir();
-        if (!kIsWeb && baseDir.isNotEmpty) {
+        if (!kIsWeb) {
+          if (baseDir.isEmpty) {
+            lastMediaTransferError =
+                'Diretório local indisponível para gravar foto ($entityId).';
+            await _markPendingMediaDownload(tableName, entityId);
+            return false;
+          }
           final localPath = await saveMediaBytes(
             baseDir: baseDir,
             subDir: 'person_photos',
-            fileName: '$entityId.jpg',
+            fileName: '$entityId.${imageFmt.ext}',
             bytes: bytes,
+            mimeType: imageFmt.mime,
           );
-          if (localPath != null && localPath.isNotEmpty) {
-            await (db.update(
-              db.personPhotos,
-            )..where((t) => t.id.equals(entityId))).write(
-              PersonPhotosCompanion(
-                filePath: drift.Value(localPath),
-                imageData: const drift.Value(''),
-              ),
-            );
+          if (localPath == null || localPath.isEmpty) {
+            lastMediaTransferError =
+                'Falha ao gravar foto ($entityId) no armazenamento local.';
+            await _markPendingMediaDownload(tableName, entityId);
+            return false;
           }
+          await (db.update(
+            db.personPhotos,
+          )..where((t) => t.id.equals(entityId))).write(
+            PersonPhotosCompanion(
+              filePath: drift.Value(localPath),
+              imageData: const drift.Value(''),
+            ),
+          );
         } else if (bytes.length <= 3 * 1024 * 1024) {
           await (db.update(
             db.personPhotos,
           )..where((t) => t.id.equals(entityId))).write(
             PersonPhotosCompanion(
               imageData: drift.Value(
-                'data:image/jpeg;base64,${base64Encode(bytes)}',
+                'data:${imageFmt.mime};base64,${base64Encode(bytes)}',
               ),
             ),
           );
+        } else {
+          lastMediaTransferError =
+              'Foto ($entityId, ${(bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB) excede o limite de 3 MB na Web/PWA.';
+          await _markPendingMediaDownload(tableName, entityId);
+          return false;
         }
         await _clearPendingMediaDownload(tableName, entityId);
         return true;

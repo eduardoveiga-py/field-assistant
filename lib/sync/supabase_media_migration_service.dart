@@ -275,6 +275,7 @@ class SupabaseMediaMigrationService {
     loadLocalMap,
     GdriveE2eeMediaBridge gdriveBridge = const GdriveE2eeMediaBridge(),
     bool verifyRoundtripAfterUpload = true,
+    bool keepSupabaseBackup = false,
     void Function(int current, int total, String label)? onProgress,
   }) async {
     final candidates = await inspectMigratableSupabaseMedia(db);
@@ -359,6 +360,7 @@ class SupabaseMediaMigrationService {
 
         // Publica novo ponteiro gdrive_appdata via CAS E2EE antes de apagar no Supabase Storage.
         final rawRow = await loadLocalMap(item.tableName, item.entityId);
+        var pointerUpdated = false;
         if (rawRow != null) {
           final cleanPayload = SupabaseSyncPayloadCodec.normalizeRemotePayload(
             SupabaseSyncPayloadCodec.sanitizePayload(item.tableName, rawRow),
@@ -391,9 +393,10 @@ class SupabaseMediaMigrationService {
             revision: expectedRev + 1,
             envelope: writeRes.envelope,
           );
+          pointerUpdated = true;
         }
 
-        // Somente agora remove com segurança os blocos/manifestos antigos no Supabase Storage.
+        // Somente remove do Supabase quando: ponteiro atualizado, backup não solicitado e Drive verificado.
         final versionKey =
             'e2ee_media_version_v1_${item.tableName}_${item.entityId}';
         final verRow = await (db.select(
@@ -401,7 +404,7 @@ class SupabaseMediaMigrationService {
         )..where((t) => t.key.equals(versionKey))).getSingleOrNull();
         final versionId = verRow?.value.trim();
 
-        if (legacyTransfer != null) {
+        if (legacyTransfer != null && pointerUpdated && !keepSupabaseBackup) {
           if (versionId != null && versionId.isNotEmpty) {
             await legacyTransfer.purgeObsoleteVersion(
               bucket: item.bucket,
@@ -409,21 +412,39 @@ class SupabaseMediaMigrationService {
               versionId: versionId,
             );
           }
-          final rootManifest = legacyTransfer.manifestPath(item.mediaId);
-          final legacyTargets = <String>[
-            rootManifest,
-            for (var chunkIdx = 0; chunkIdx < 16; chunkIdx++)
-              '${legacyTransfer.owner}/e2ee/${item.mediaId}/chunk_$chunkIdx.enc',
-          ];
+          final folderPrefix = '${legacyTransfer.owner}/e2ee/${item.mediaId}';
+          final legacyTargets = <String>{
+            legacyTransfer.manifestPath(item.mediaId),
+          };
+          try {
+            final listed = await legacyTransfer.client.storage
+                .from(item.bucket)
+                .list(path: folderPrefix);
+            for (final obj in listed) {
+              if (obj.name.isNotEmpty && obj.name.endsWith('.enc')) {
+                legacyTargets.add('$folderPrefix/${obj.name}');
+              }
+            }
+          } catch (e, st) {
+            AppLogger.debug(
+              'Listagem dinâmica de chunks falhou ($folderPrefix); usando fallback 0..15: $e',
+              st,
+            );
+            for (var chunkIdx = 0; chunkIdx < 16; chunkIdx++) {
+              legacyTargets.add('$folderPrefix/chunk_$chunkIdx.enc');
+            }
+          }
           await legacyTransfer.client.storage
               .from(item.bucket)
-              .remove(legacyTargets);
+              .remove(legacyTargets.toList(growable: false));
           supabaseDeletedCount++;
         }
 
-        await (db.delete(
-          db.appKvStore,
-        )..where((t) => t.key.equals(versionKey))).go();
+        if (pointerUpdated) {
+          await (db.delete(
+            db.appKvStore,
+          )..where((t) => t.key.equals(versionKey))).go();
+        }
         migratedCount++;
       } catch (e, st) {
         AppLogger.warning(
