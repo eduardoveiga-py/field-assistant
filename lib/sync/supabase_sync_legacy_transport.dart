@@ -600,7 +600,7 @@ mixin _SupabaseSyncLegacyTransport on _SupabaseSyncServiceBase {
             final audioOk = await _uploadTicunaAudio(
               op.entityId,
               op.entityType,
-              cleanPayload,
+              rawPayload,
               client,
               errors,
             );

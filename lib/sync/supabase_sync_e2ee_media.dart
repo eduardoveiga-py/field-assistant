@@ -632,6 +632,7 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
           MediaSyncCategory.knowledgeDocuments,
         );
         if (docPolicy == MediaDownloadPolicy.localOnly) {
+          cleanPayload['e2ee_media_storage'] = 'local_only';
           return EncryptedMediaUploadResult.none;
         }
         final bytes = await _readKnowledgeDocumentLocalBytes(doc);

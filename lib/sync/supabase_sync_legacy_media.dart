@@ -95,9 +95,17 @@ mixin _SupabaseSyncLegacyMedia on _SupabaseSyncServiceBase {
   ) async {
     _assertPlaintextMediaAllowedInLegacyTestOnly();
     try {
+      final rawLocal = await _getRawLocalMap(
+        entityType == 'ticunaWords' || entityType == 'ticuna_words'
+            ? 'ticuna_words'
+            : 'ticuna_phrases',
+        id,
+      );
       final audioPath =
           cleanPayload['audio_path']?.toString() ??
-          cleanPayload['audioPath']?.toString();
+          cleanPayload['audioPath']?.toString() ??
+          rawLocal?['audio_path']?.toString() ??
+          rawLocal?['audioPath']?.toString();
       if (audioPath != null &&
           audioPath.isNotEmpty &&
           !audioPath.startsWith('http')) {

@@ -142,12 +142,19 @@ class SupabaseSyncPayloadCodec {
         entityType == 'ticuna_phrases' ||
         entityType == 'ticunaWords' ||
         entityType == 'ticunaPhrases') {
-      final audioPath = remote['audio_path']?.toString();
-      if (audioPath != null &&
-          audioPath.isNotEmpty &&
-          !audioPath.startsWith('http')) {
+      final rawAudioPath =
+          (localPayload['audio_path'] ?? localPayload['audioPath'])?.toString();
+      final existingRemote = remote['audio_path']?.toString();
+      final candidate = (existingRemote != null && existingRemote.isNotEmpty)
+          ? existingRemote
+          : rawAudioPath;
+      if (candidate != null &&
+          candidate.isNotEmpty &&
+          !_isSafePortablePath(candidate)) {
         final id = remote['id']?.toString() ?? '';
-        remote['audio_path'] = '${id}_pronunciation.m4a';
+        if (id.isNotEmpty) {
+          remote['audio_path'] = '${id}_pronunciation.m4a';
+        }
       }
       if (remote.containsKey('is_favorite') && remote['is_favorite'] is bool) {
         remote['is_favorite'] = (remote['is_favorite'] as bool) ? 1 : 0;
