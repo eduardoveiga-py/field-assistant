@@ -17,6 +17,14 @@ enum S24ReceiptType {
   final String targetSlotKey;
   const S24ReceiptType(this.label, this.targetSlotKey);
 
+  /// S-27b Ap. E §1: o fluxo do app oferece apenas Donativo e Pagamento
+  /// (as caixas "Depósito no cofre" e "Adiantamento" existem no formulário impresso
+  /// oficial, mas não devem ser marcadas no fluxo padrão).
+  static const List<S24ReceiptType> appSelectableTypes = [
+    S24ReceiptType.donativo,
+    S24ReceiptType.pagamento,
+  ];
+
   static S24ReceiptType fromName(String? raw) {
     for (final t in values) {
       if (t.name == raw) return t;
@@ -35,9 +43,11 @@ class S24ReceiptData {
   final int localCongregationCents; // Donativos — Despesas da congregação local
   final List<({String description, int amountCents})>
   extraLines; // 3 linhas extras
-  final String filledBy; // (Preenchido por)
-  final String checkedBy; // (Conferido por)
+  final String filledBy; // Nome exibido abaixo de (Preenchido por)
+  final String checkedBy; // Nome exibido abaixo de (Conferido por)
   final String? linkedDocId;
+  final bool isZeroReceipt; // Recibo zerado (§ 12)
+  final bool isSection49Adjustment; // Ajuste de diferença (§ 49)
 
   const S24ReceiptData({
     required this.id,
@@ -54,6 +64,8 @@ class S24ReceiptData {
     this.filledBy = '',
     this.checkedBy = '',
     this.linkedDocId,
+    this.isZeroReceipt = false,
+    this.isSection49Adjustment = false,
   });
 
   int get totalCents =>
@@ -72,6 +84,8 @@ class S24ReceiptData {
     String? filledBy,
     String? checkedBy,
     String? linkedDocId,
+    bool? isZeroReceipt,
+    bool? isSection49Adjustment,
   }) {
     return S24ReceiptData(
       id: id ?? this.id,
@@ -85,6 +99,9 @@ class S24ReceiptData {
       filledBy: filledBy ?? this.filledBy,
       checkedBy: checkedBy ?? this.checkedBy,
       linkedDocId: linkedDocId ?? this.linkedDocId,
+      isZeroReceipt: isZeroReceipt ?? this.isZeroReceipt,
+      isSection49Adjustment:
+          isSection49Adjustment ?? this.isSection49Adjustment,
     );
   }
 
@@ -102,6 +119,8 @@ class S24ReceiptData {
     'filledBy': filledBy,
     'checkedBy': checkedBy,
     if (linkedDocId != null) 'linkedDocId': linkedDocId,
+    if (isZeroReceipt) 'isZeroReceipt': true,
+    if (isSection49Adjustment) 'isSection49Adjustment': true,
   };
 
   factory S24ReceiptData.fromJson(Map<String, dynamic> json) {
@@ -132,13 +151,17 @@ class S24ReceiptData {
       filledBy: json['filledBy']?.toString() ?? '',
       checkedBy: json['checkedBy']?.toString() ?? '',
       linkedDocId: json['linkedDocId']?.toString(),
+      isZeroReceipt: json['isZeroReceipt'] == true,
+      isSection49Adjustment: json['isSection49Adjustment'] == true,
     );
   }
 }
 
 /// Gerador vetorial fiel ao formulário oficial **S-24-T 05/21** (`RECIBO`).
-/// Layout paisagem 210 × 125 mm, serifa clássica, 2×2 checkboxes, linhas tracejadas
-/// de valor e total, assinaturas `(Preenchido por)` / `(Conferido por)` e rodapé `S-24-T  05/21`.
+/// Layout paisagem 210 × 125 mm, serifa clássica, 2×2 checkboxes, valores alinhados
+/// à direita sobre a linha pontilhada, espaçamento calibrado sem vazio esticado,
+/// área livre acima das linhas de assinatura (suporta assinatura PNG cadastrada),
+/// nome impresso pequeno abaixo da legenda e rodapé `S-24-T  05/21`.
 class S24ReceiptPdfService {
   S24ReceiptPdfService._();
 
@@ -147,12 +170,16 @@ class S24ReceiptPdfService {
     125 * PdfPageFormat.mm,
   );
 
-  static String _fmtValue(int cents) {
-    if (cents == 0) return '';
+  static String _fmtValue(int cents, {bool showZero = false}) {
+    if (cents == 0 && !showZero) return '';
     return CongregationAccountsState.formatBrl(cents);
   }
 
-  static Future<Uint8List> generatePdfBytes(S24ReceiptData data) async {
+  static Future<Uint8List> generatePdfBytes(
+    S24ReceiptData data, {
+    Uint8List? filledBySignatureBytes,
+    Uint8List? checkedBySignatureBytes,
+  }) async {
     final serif = await OfficialDocFonts.loadPdfBundle('pt_serif');
     final pdf = pw.Document(
       title: 'Recibo S-24 (${data.dateBr})',
@@ -171,8 +198,18 @@ class S24ReceiptPdfService {
       extras.add((description: '', amountCents: 0));
     }
 
+    final filledSigImg =
+        filledBySignatureBytes != null && filledBySignatureBytes.isNotEmpty
+        ? pw.MemoryImage(filledBySignatureBytes)
+        : null;
+    final checkedSigImg =
+        checkedBySignatureBytes != null && checkedBySignatureBytes.isNotEmpty
+        ? pw.MemoryImage(checkedBySignatureBytes)
+        : null;
+
     pw.Widget checkboxItem(S24ReceiptType type) {
-      final checked = data.type == type;
+      final checked =
+          data.type == type && S24ReceiptType.appSelectableTypes.contains(type);
       return pw.Row(
         mainAxisSize: pw.MainAxisSize.min,
         children: [
@@ -201,16 +238,22 @@ class S24ReceiptPdfService {
           pw.SizedBox(width: 6),
           pw.Text(
             type.label,
-            style: pw.TextStyle(font: serif.base, fontSize: 12.2),
+            style: pw.TextStyle(font: serif.base, fontSize: 11.8),
           ),
         ],
       );
     }
 
-    pw.Widget dottedLine({String? text, bool bold = false}) {
+    pw.Widget dottedValueLine({
+      String? text,
+      bool bold = false,
+      double width = 104,
+      pw.Alignment alignment = pw.Alignment.bottomRight,
+    }) {
       return pw.Container(
-        width: 102,
-        padding: const pw.EdgeInsets.only(bottom: 1.5),
+        width: width,
+        height: 15,
+        padding: const pw.EdgeInsets.only(bottom: 0.8, right: 2),
         decoration: const pw.BoxDecoration(
           border: pw.Border(
             bottom: pw.BorderSide(
@@ -220,12 +263,16 @@ class S24ReceiptPdfService {
             ),
           ),
         ),
-        alignment: pw.Alignment.bottomCenter,
-        child: pw.Text(
-          text ?? '',
-          style: pw.TextStyle(
-            font: bold ? serif.bold : serif.base,
-            fontSize: 11.2,
+        alignment: alignment,
+        child: pw.FittedBox(
+          fit: pw.BoxFit.scaleDown,
+          alignment: alignment,
+          child: pw.Text(
+            text ?? '',
+            style: pw.TextStyle(
+              font: bold ? serif.bold : serif.base,
+              fontSize: 11.0,
+            ),
           ),
         ),
       );
@@ -235,19 +282,22 @@ class S24ReceiptPdfService {
       if (fixedLabel) {
         return pw.Text(
           label,
-          style: pw.TextStyle(font: serif.base, fontSize: 12.2),
+          style: pw.TextStyle(font: serif.base, fontSize: 11.8),
         );
       }
       return pw.Container(
-        padding: const pw.EdgeInsets.only(bottom: 1.5),
+        constraints: const pw.BoxConstraints(minHeight: 15),
+        padding: const pw.EdgeInsets.only(bottom: 0.8),
         decoration: const pw.BoxDecoration(
           border: pw.Border(
             bottom: pw.BorderSide(color: PdfColors.black, width: 0.7),
           ),
         ),
+        alignment: pw.Alignment.bottomLeft,
         child: pw.Text(
           label,
-          style: pw.TextStyle(font: serif.base, fontSize: 11.2),
+          maxLines: 2,
+          style: pw.TextStyle(font: serif.base, fontSize: 10.6),
         ),
       );
     }
@@ -257,9 +307,10 @@ class S24ReceiptPdfService {
       int cents, {
       bool fixedLabel = false,
       bool isTotal = false,
+      bool showZero = false,
     }) {
       return pw.Padding(
-        padding: const pw.EdgeInsets.only(bottom: 8.5),
+        padding: pw.EdgeInsets.only(bottom: isTotal ? 2.0 : 8.0),
         child: pw.Row(
           crossAxisAlignment: pw.CrossAxisAlignment.end,
           children: [
@@ -269,30 +320,36 @@ class S24ReceiptPdfService {
                       alignment: pw.Alignment.bottomRight,
                       child: pw.Text(
                         'TOTAL:',
-                        style: pw.TextStyle(font: serif.bold, fontSize: 13.0),
+                        style: pw.TextStyle(font: serif.bold, fontSize: 12.6),
                       ),
                     )
                   : solidDescLine(desc, fixedLabel: fixedLabel),
             ),
-            pw.SizedBox(width: 24),
-            dottedLine(
+            pw.SizedBox(width: 18),
+            dottedValueLine(
               text: isTotal
                   ? CongregationAccountsState.formatBrl(cents)
-                  : _fmtValue(cents),
+                  : _fmtValue(cents, showZero: showZero),
               bold: isTotal,
+              alignment: pw.Alignment.bottomRight,
             ),
           ],
         ),
       );
     }
 
-    pw.Widget signatureLine(String caption, String value) {
+    pw.Widget signatureLine(
+      String caption,
+      String printedName, {
+      pw.ImageProvider? signatureImage,
+    }) {
       return pw.Expanded(
         child: pw.Column(
           children: [
+            // Espaço livre acima da linha pontilhada para assinatura manuscrita ou PNG cadastrada
             pw.Container(
               width: double.infinity,
-              height: 18,
+              height: 30,
               padding: const pw.EdgeInsets.only(bottom: 2),
               decoration: const pw.BoxDecoration(
                 border: pw.Border(
@@ -304,25 +361,42 @@ class S24ReceiptPdfService {
                 ),
               ),
               alignment: pw.Alignment.bottomCenter,
-              child: pw.Text(
-                value,
-                style: pw.TextStyle(font: serif.base, fontSize: 10.5),
-              ),
+              child: signatureImage != null
+                  ? pw.Image(signatureImage, height: 26, fit: pw.BoxFit.contain)
+                  : pw.SizedBox.shrink(),
             ),
             pw.SizedBox(height: 3),
             pw.Text(
               caption,
-              style: pw.TextStyle(font: serif.base, fontSize: 9.2),
+              style: pw.TextStyle(font: serif.base, fontSize: 9.0),
             ),
+            if (printedName.trim().isNotEmpty) ...[
+              pw.SizedBox(height: 1.5),
+              pw.Text(
+                printedName.trim(),
+                maxLines: 2,
+                textAlign: pw.TextAlign.center,
+                style: pw.TextStyle(
+                  font: serif.base,
+                  fontSize: 7.8,
+                  color: PdfColors.grey700,
+                ),
+              ),
+            ],
           ],
         ),
       );
     }
 
+    final showZeroFixed =
+        data.isZeroReceipt &&
+        data.totalCents == 0 &&
+        data.type == S24ReceiptType.donativo;
+
     pdf.addPage(
       pw.Page(
         pageFormat: s24PageFormat,
-        margin: const pw.EdgeInsets.fromLTRB(34, 22, 34, 18),
+        margin: const pw.EdgeInsets.fromLTRB(34, 20, 34, 16),
         build: (_) => pw.Column(
           crossAxisAlignment: pw.CrossAxisAlignment.stretch,
           children: [
@@ -347,18 +421,18 @@ class S24ReceiptPdfService {
                     children: [
                       pw.Text(
                         'Escolha o tipo:',
-                        style: pw.TextStyle(font: serif.bold, fontSize: 13.0),
+                        style: pw.TextStyle(font: serif.bold, fontSize: 12.6),
                       ),
                       pw.SizedBox(height: 5),
                       pw.Padding(
-                        padding: const pw.EdgeInsets.only(left: 16),
+                        padding: const pw.EdgeInsets.only(left: 14),
                         child: pw.Column(
                           crossAxisAlignment: pw.CrossAxisAlignment.start,
                           children: [
                             pw.Row(
                               children: [
                                 pw.SizedBox(
-                                  width: 145,
+                                  width: 142,
                                   child: checkboxItem(S24ReceiptType.donativo),
                                 ),
                                 checkboxItem(S24ReceiptType.pagamento),
@@ -368,7 +442,7 @@ class S24ReceiptPdfService {
                             pw.Row(
                               children: [
                                 pw.SizedBox(
-                                  width: 145,
+                                  width: 142,
                                   child: checkboxItem(
                                     S24ReceiptType.depositoCofre,
                                   ),
@@ -382,34 +456,40 @@ class S24ReceiptPdfService {
                     ],
                   ),
                 ),
-                pw.SizedBox(width: 14),
+                pw.SizedBox(width: 12),
                 pw.Row(
                   crossAxisAlignment: pw.CrossAxisAlignment.end,
                   children: [
                     pw.Text(
                       'Data:',
-                      style: pw.TextStyle(font: serif.bold, fontSize: 13.0),
+                      style: pw.TextStyle(font: serif.bold, fontSize: 12.6),
                     ),
                     pw.SizedBox(width: 6),
-                    dottedLine(text: data.dateBr),
+                    dottedValueLine(
+                      text: data.dateBr,
+                      width: 90,
+                      alignment: pw.Alignment.bottomRight,
+                    ),
                   ],
                 ),
               ],
             ),
-            pw.SizedBox(height: 16),
+            pw.SizedBox(height: 14),
             pw.Padding(
-              padding: const pw.EdgeInsets.only(left: 18),
+              padding: const pw.EdgeInsets.only(left: 14),
               child: pw.Column(
                 children: [
                   amountRow(
                     'Donativos — Obra mundial',
                     data.worldWorkCents,
                     fixedLabel: true,
+                    showZero: showZeroFixed,
                   ),
                   amountRow(
                     'Donativos — Despesas da congregação local',
                     data.localCongregationCents,
                     fixedLabel: true,
+                    showZero: showZeroFixed,
                   ),
                   for (final extra in extras)
                     amountRow(extra.description, extra.amountCents),
@@ -417,18 +497,28 @@ class S24ReceiptPdfService {
                 ],
               ),
             ),
-            pw.Spacer(),
+            // Espaçamento vertical calibrado fiel ao S-24-T 05/21 (sem Spacer esticado)
+            pw.SizedBox(height: 22),
             pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
-                signatureLine('(Preenchido por)', data.filledBy),
-                pw.SizedBox(width: 24),
-                signatureLine('(Conferido por)', data.checkedBy),
+                signatureLine(
+                  '(Preenchido por)',
+                  data.filledBy,
+                  signatureImage: filledSigImg,
+                ),
+                pw.SizedBox(width: 28),
+                signatureLine(
+                  '(Conferido por)',
+                  data.checkedBy,
+                  signatureImage: checkedSigImg,
+                ),
               ],
             ),
             pw.SizedBox(height: 14),
             pw.Text(
-              'S-24-T   05/21',
-              style: pw.TextStyle(font: serif.base, fontSize: 10.5),
+              'S-24-T  05/21',
+              style: pw.TextStyle(font: serif.base, fontSize: 10.0),
             ),
           ],
         ),
