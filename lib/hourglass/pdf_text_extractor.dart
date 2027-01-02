@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 
 import 'congregation_accounts_models.dart';
+import 'statement_reconciliation_engine.dart';
 
 /// Resultado da extração estruturada de texto e valores monetários de um PDF
 /// (`S-26`, `S-30`, `TO-62`, Extrato de Betel, Carta ATV ou Extrato Bancário).
@@ -90,36 +91,43 @@ class ExtractedAccountPdfData {
       saldoOutraContaS26Cents != null;
 
   /// Mescla apenas os campos detectados sobre o lançamento mensal existente.
+  /// Extratos bancários / de Betel nunca sobrescrevem campos O/C/CE/J/D/G/GP do HUB.
   CongregationMonthlyLedger mergeInto(CongregationMonthlyLedger base) {
     final isS26 = detectedForm == 'S-26';
     final isS30 = detectedForm == 'S-30';
+    final isTo62 = detectedForm == 'TO-62';
     final isExtrato = detectedForm == 'Extrato';
     final isBetel = detectedForm == 'Betel';
-    final mergedMaxCash = maxCashDonationCents != null
+    final isHubDoc = isS26 || isS30 || isTo62;
+    final mergedMaxCash = isHubDoc && maxCashDonationCents != null
         ? math.max(base.maiorDonativoEspecieCents, maxCashDonationCents!)
         : null;
-    final onTimeFromTo62 = to62DateBr != null
+    final onTimeFromTo62 = isHubDoc && to62DateBr != null
         ? CongregationAccountsState.isTo62DateOnTime(base.monthKey, to62DateBr!)
         : null;
     return base.copyWith(
-      donativosObraMundialCents: donativosObraMundialCents,
-      resolucaoMensalCents: resolucaoMensalCents,
-      donativosCongregacaoCents: donativosCongregacaoCents,
-      donativosEletronicosCents: donativosEletronicosCents,
-      depositosEspecieCents: depositosEspecieCents,
-      fundosBetelCents: fundosBetelCents,
-      jurosRendimentosCents: jurosRendimentosCents,
-      despesasGeraisCents: despesasGeraisCents,
-      assembleiaEventosCents: assembleiaEventosCents,
-      grandesDespesasPrevistasCents: grandesDespesasPrevistasCents,
-      transferenciaBetelTo62Cents: transferenciaBetelTo62Cents,
-      remessaViaBetelCents: remessaViaBetelCents,
-      remessaViaBancoCents: remessaViaBancoCents,
-      to62ConfirmationRef: to62ConfirmationRef,
-      to62SubmittedDate: to62DateBr,
+      donativosObraMundialCents: isHubDoc ? donativosObraMundialCents : null,
+      resolucaoMensalCents: isHubDoc ? resolucaoMensalCents : null,
+      donativosCongregacaoCents: isHubDoc ? donativosCongregacaoCents : null,
+      donativosEletronicosCents: isHubDoc ? donativosEletronicosCents : null,
+      depositosEspecieCents: isHubDoc ? depositosEspecieCents : null,
+      fundosBetelCents: isHubDoc ? fundosBetelCents : null,
+      jurosRendimentosCents: isHubDoc ? jurosRendimentosCents : null,
+      despesasGeraisCents: isHubDoc ? despesasGeraisCents : null,
+      assembleiaEventosCents: isHubDoc ? assembleiaEventosCents : null,
+      grandesDespesasPrevistasCents: isHubDoc
+          ? grandesDespesasPrevistasCents
+          : null,
+      transferenciaBetelTo62Cents: isHubDoc
+          ? transferenciaBetelTo62Cents
+          : null,
+      remessaViaBetelCents: isHubDoc ? remessaViaBetelCents : null,
+      remessaViaBancoCents: isHubDoc ? remessaViaBancoCents : null,
+      to62ConfirmationRef: isHubDoc ? to62ConfirmationRef : null,
+      to62SubmittedDate: isHubDoc ? to62DateBr : null,
       to62EnviadoNoPrazo: onTimeFromTo62 == true ? true : null,
       maiorDonativoEspecieCents: mergedMaxCash,
-      diferencaDonativosS26Cents: diferencaDonativosS26Cents,
+      diferencaDonativosS26Cents: isS26 ? diferencaDonativosS26Cents : null,
       saldoExtratoBancarioCents: isExtrato ? saldoFinalCents : null,
       saldoExtratoBetelCents: isBetel ? saldoFinalCents : null,
       saldoS26Cents: isS26 ? saldoFinalCents : null,
@@ -629,10 +637,17 @@ class PdfTextExtractor {
 
       // Se estamos na página do quadro RESUMO (fora do Confronto), captura os totais oficiais.
       if (!isOther && !inMain) {
+        var seenResumoHeading = false;
         for (final row in rows) {
           final rawText = _joinRowSpans(row);
           final norm = _normalizePt(rawText).trim();
           if (norm.isEmpty) continue;
+          if (norm == 'resumo' || norm.startsWith('resumo ')) {
+            seenResumoHeading = true;
+            activeResumoCat = '';
+            continue;
+          }
+          if (!seenResumoHeading) continue;
           if (norm == 'entradas') {
             activeResumoCat = 'entradas';
           } else if (norm == 'conta') {
@@ -882,6 +897,16 @@ class PdfTextExtractor {
     );
   }
 
+  /// Extrai o texto de cada página separadamente (útil para proveniência `p. X` e detecção de corte).
+  static List<String> extractPagesText(Uint8List pdfBytes) {
+    final parsedPages = _parsePages(pdfBytes);
+    if (parsedPages.isNotEmpty) {
+      return parsedPages.map((p) => p.textLines.join('\n').trim()).toList();
+    }
+    final fallback = extractText(pdfBytes);
+    return fallback.isEmpty ? const [] : <String>[fallback];
+  }
+
   /// Extrai o texto legível (com linhas reconstruídas via `q/Q/cm`, `ToUnicode` CMap e `MacRomanEncoding`).
   static String extractText(Uint8List pdfBytes) {
     final parsedPages = _parsePages(pdfBytes);
@@ -945,6 +970,37 @@ class PdfTextExtractor {
       return _parseTo62(text, monthKey, allAmounts, hint);
     }
 
+    if (form == 'Extrato' || form == 'Betel') {
+      final parsedStmt = StatementReconciliationEngine.parseStatement(
+        text: text,
+        fileName: fileName,
+        isBetel: form == 'Betel',
+        targetMonthKey: monthKey,
+      );
+      final stmtMonth = parsedStmt.detectedMonthKeys.length == 1
+          ? parsedStmt.detectedMonthKeys.first
+          : (monthKey ??
+                (parsedStmt.detectedMonthKeys.isNotEmpty
+                    ? parsedStmt.detectedMonthKeys.last
+                    : null));
+      final ambigHint = parsedStmt.hasAmbiguousBalance
+          ? 'Saldo final ambíguo — confirme o candidato correto no diálogo de Confronto (evite "saldo atual" de cabeçalho).'
+          : null;
+      final hintParts = <String>[
+        if (hint != null && hint.isNotEmpty) hint,
+        ?ambigHint,
+      ];
+      return ExtractedAccountPdfData(
+        rawText: text,
+        detectedForm: form,
+        detectedMonthKey: stmtMonth,
+        extractionHint: hintParts.isEmpty ? null : hintParts.join(' '),
+        allAmountsCents: allAmounts,
+        parsedTransactionsCount: parsedStmt.transactions.length,
+        saldoFinalCents: parsedStmt.effectiveClosingBalanceCents,
+      );
+    }
+
     final obraMundialSum = _sumAmountsNear(text, const [
       'obra mundial',
       'worldwide work',
@@ -993,10 +1049,11 @@ class PdfTextExtractor {
         'valor transferido',
       ]),
       saldoFinalCents: _findAmountNear(text, const [
-        'saldo dispon[ií]vel',
         'saldo final',
-        'saldo atual',
+        'saldo de fechamento',
+        'saldo dispon[ií]vel',
         'ending balance',
+        'saldo atual',
         'saldo em conta',
       ]),
     );
@@ -1186,7 +1243,10 @@ class PdfTextExtractor {
         final v = _parseBrlToCents(checkMatch.group(2));
         if (v != null) {
           if (itemNum == 9) saldoConta ??= v;
-          if (itemNum == 8) saldoOutraConta ??= v;
+          final hasOtherMarker =
+              _normalizePt(text).contains('confronto de outra conta') ||
+              _normalizePt(text).contains('outra conta');
+          if (itemNum == 8 && hasOtherMarker) saldoOutraConta ??= v;
         }
         continue;
       }
@@ -1391,8 +1451,31 @@ class PdfTextExtractor {
         return '$year-$month';
       }
     }
+    final abbr = RegExp(
+      r'\b(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-zç.]*[\s/\-de]+(20\d{2})\b',
+    ).firstMatch(lower);
+    if (abbr != null) {
+      const map = {
+        'jan': '01',
+        'fev': '02',
+        'mar': '03',
+        'abr': '04',
+        'mai': '05',
+        'jun': '06',
+        'jul': '07',
+        'ago': '08',
+        'set': '09',
+        'out': '10',
+        'nov': '11',
+        'dez': '12',
+      };
+      final mm = map[abbr.group(1)!];
+      if (mm != null) return '${abbr.group(2)}-$mm';
+    }
     final iso = RegExp(r'(20\d{2})-(0[1-9]|1[0-2])').firstMatch(text);
     if (iso != null) return '${iso.group(1)}-${iso.group(2)}';
+    final mmYyyy = RegExp(r'\b(0[1-9]|1[0-2])/(20\d{2})\b').firstMatch(text);
+    if (mmYyyy != null) return '${mmYyyy.group(2)}-${mmYyyy.group(1)}';
     return null;
   }
 
