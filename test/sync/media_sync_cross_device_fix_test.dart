@@ -2,14 +2,175 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:ministerio_pessoal/database/app_database.dart';
+import 'package:ministerio_pessoal/database/repository.dart';
+import 'package:ministerio_pessoal/google/google_drive_appdata_service.dart';
 import 'package:ministerio_pessoal/hourglass/congregation_accounts_models.dart';
 import 'package:ministerio_pessoal/hourglass/congregation_accounts_repository.dart';
+import 'package:ministerio_pessoal/sync/crypto/e2ee_service.dart';
+import 'package:ministerio_pessoal/sync/crypto/encrypted_media_transfer.dart';
+import 'package:ministerio_pessoal/sync/crypto/recovery_crypto.dart';
+import 'package:ministerio_pessoal/sync/crypto/recovery_key_store.dart';
 import 'package:ministerio_pessoal/sync/gdrive_e2ee_media_bridge.dart';
 import 'package:ministerio_pessoal/sync/supabase_sync_service.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+class _MockDriveAppData {
+  int seq = 1;
+  int createHits = 0;
+  int patchHits = 0;
+  int listHits = 0;
+  final Map<String, Uint8List> blobs = {};
+  final Map<String, Map<String, dynamic>> meta = {};
+  final Set<String> deletedIds = {};
+
+  http.Client client() => MockClient((req) async {
+    if (req.method == 'POST' &&
+        req.url.path.contains('/upload/drive/v3/files')) {
+      createHits++;
+      final id = 'drv_${seq++}';
+      final payload = _extractMedia(req);
+      final jsonMeta = _extractJsonMeta(req);
+      blobs[id] = payload;
+      meta[id] = {
+        'id': id,
+        'name': jsonMeta['name'] ?? '$id.enc',
+        'size': '${payload.length}',
+        'modifiedTime': DateTime.now()
+            .toUtc()
+            .add(Duration(seconds: seq))
+            .toIso8601String(),
+        'appProperties': jsonMeta['appProperties'] ?? <String, dynamic>{},
+      };
+      return http.Response(
+        jsonEncode(meta[id]),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    }
+
+    if (req.method == 'PATCH' &&
+        req.url.path.contains('/upload/drive/v3/files/')) {
+      patchHits++;
+      final fileId = req.url.pathSegments.last;
+      if (deletedIds.contains(fileId) || !blobs.containsKey(fileId)) {
+        return http.Response(
+          jsonEncode({
+            'error': {'code': 404, 'message': 'File not found: $fileId'},
+          }),
+          404,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      final payload = _extractMedia(req);
+      blobs[fileId] = payload;
+      meta[fileId] = {
+        ...?meta[fileId],
+        'size': '${payload.length}',
+        'modifiedTime': DateTime.now().toUtc().toIso8601String(),
+      };
+      return http.Response(
+        jsonEncode(meta[fileId]),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    }
+
+    if (req.method == 'GET' && req.url.path.endsWith('/drive/v3/files')) {
+      listHits++;
+      final q = req.url.queryParameters['q'] ?? '';
+      final nameMatch = RegExp(r"name = '([^']+)'").firstMatch(q);
+      final wanted = nameMatch?.group(1);
+      final files = meta.values
+          .where((m) => !deletedIds.contains(m['id']))
+          .where((m) => wanted == null || m['name'] == wanted)
+          .toList();
+      return http.Response(
+        jsonEncode({'files': files}),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    }
+
+    if (req.method == 'GET' && req.url.path.contains('/drive/v3/files/')) {
+      final fileId = req.url.pathSegments.last;
+      if (deletedIds.contains(fileId) || !blobs.containsKey(fileId)) {
+        return http.Response(
+          jsonEncode({
+            'error': {'code': 404, 'message': 'Not found'},
+          }),
+          404,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      return http.Response.bytes(
+        blobs[fileId]!,
+        200,
+        headers: {'content-type': 'application/octet-stream'},
+      );
+    }
+
+    return http.Response('Unhandled ${req.method} ${req.url}', 400);
+  });
+
+  Uint8List _extractMedia(http.Request req) {
+    final ct = req.headers['content-type'] ?? '';
+    final bMatch = RegExp(r'boundary=([^\s;]+)').firstMatch(ct);
+    if (bMatch == null) return Uint8List.fromList(req.bodyBytes);
+    final boundary = '--${bMatch.group(1)!.replaceAll('"', '')}';
+    final text = latin1.decode(req.bodyBytes);
+    final parts = text.split(boundary);
+    for (var i = parts.length - 1; i >= 0; i--) {
+      final part = parts[i];
+      if (part.trim().isEmpty || part.trim() == '--') continue;
+      final sepIdx = part.indexOf('\r\n\r\n');
+      final sep = sepIdx != -1 ? sepIdx : part.indexOf('\n\n');
+      final sepLen = sepIdx != -1 ? 4 : 2;
+      if (sep == -1) continue;
+      final headers = part.substring(0, sep).toLowerCase();
+      if (headers.contains('application/json')) continue;
+      var payload = part.substring(sep + sepLen);
+      if (payload.endsWith('\r\n')) {
+        payload = payload.substring(0, payload.length - 2);
+      } else if (payload.endsWith('\n')) {
+        payload = payload.substring(0, payload.length - 1);
+      }
+      if (headers.contains('content-transfer-encoding: base64')) {
+        return Uint8List.fromList(base64Decode(payload.trim()));
+      }
+      return Uint8List.fromList(latin1.encode(payload));
+    }
+    return Uint8List.fromList(req.bodyBytes);
+  }
+
+  Map<String, dynamic> _extractJsonMeta(http.Request req) {
+    final ct = req.headers['content-type'] ?? '';
+    final bMatch = RegExp(r'boundary=([^\s;]+)').firstMatch(ct);
+    if (bMatch == null) return const {};
+    final boundary = '--${bMatch.group(1)!.replaceAll('"', '')}';
+    final text = latin1.decode(req.bodyBytes);
+    for (final part in text.split(boundary)) {
+      if (!part.toLowerCase().contains('application/json')) continue;
+      final sepIdx = part.indexOf('\r\n\r\n');
+      final sep = sepIdx != -1 ? sepIdx : part.indexOf('\n\n');
+      final sepLen = sepIdx != -1 ? 4 : 2;
+      if (sep == -1) continue;
+      final body = part.substring(sep + sepLen).trim();
+      try {
+        final decoded = jsonDecode(utf8.decode(latin1.encode(body)));
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+    return const {};
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -20,6 +181,7 @@ void main() {
     late Directory tempDir;
 
     setUp(() async {
+      FlutterSecureStorage.setMockInitialValues({});
       db = AppDatabase.forTesting(NativeDatabase.memory());
       repo = CongregationAccountsRepository(db: db);
       tempDir = await Directory.systemTemp.createTemp('fa_media_sync_test_');
@@ -37,7 +199,6 @@ void main() {
       final diskFile = File('${tempDir.path}/doc-1_S-26.pdf');
       await diskFile.writeAsBytes(diskBytes);
 
-      // Remove qualquer resíduo de cache em RAM.
       removeCachedWebDocumentBytes('doc-1');
 
       final now = DateTime.now().toUtc();
@@ -117,7 +278,7 @@ void main() {
       expect(utf8.decode(reloaded!), '%PDF-1.7 new-stamped');
     });
 
-    test('GdriveE2eeMediaBridge.remoteBlobFileName sanitizes segments and deleteReference removes stale KV pointer', () async {
+    test('GdriveE2eeMediaBridge accepts legacy camelCase keys, sanitizes blob names, and deletes stale refs', () async {
       expect(
         GdriveE2eeMediaBridge.remoteBlobFileName(
           'knowledge_vault',
@@ -126,38 +287,39 @@ void main() {
         'fa_knowledge_vault_abc_123_test.enc',
       );
 
-      await GdriveE2eeMediaBridge.saveReference(
+      await GdriveE2eeMediaBridge.saveReferenceFromRemotePayload(
         db,
-        GdriveMediaReference(
-          tableName: 'knowledge_documents',
-          entityId: 'doc-x',
-          bucket: 'knowledge_vault',
-          mediaId: 'doc-x',
-          fileId: 'drive-file-42',
-          ownerEmail: 'user@example.com',
-          sha256: 'deadbeef',
-          sizeBytes: 123,
-          updatedAt: DateTime.now().toUtc(),
-        ),
+        tableName: 'knowledge_documents',
+        entityId: 'doc-legacy-camel',
+        remoteRecord: {
+          'e2eeMediaStorage': 'gdrive_appdata',
+          'e2eeDriveFileId': 'drive-camel-99',
+          'e2eeMediaBucket': 'knowledge_vault',
+          'e2eeMediaId': 'doc-legacy-camel',
+          'e2eeDriveOwnerEmail': 'user@example.com',
+          'e2eeMediaSha256': 'abc123',
+          'e2eeMediaBytes': 456,
+        },
       );
-      expect(
-        await GdriveE2eeMediaBridge.loadReference(
-          db,
-          'knowledge_documents',
-          'doc-x',
-        ),
-        isNotNull,
+      final loaded = await GdriveE2eeMediaBridge.loadReference(
+        db,
+        'knowledge_documents',
+        'doc-legacy-camel',
       );
+      expect(loaded, isNotNull);
+      expect(loaded!.fileId, 'drive-camel-99');
+      expect(loaded.sizeBytes, 456);
+
       await GdriveE2eeMediaBridge.deleteReference(
         db,
         'knowledge_documents',
-        'doc-x',
+        'doc-legacy-camel',
       );
       expect(
         await GdriveE2eeMediaBridge.loadReference(
           db,
           'knowledge_documents',
-          'doc-x',
+          'doc-legacy-camel',
         ),
         isNull,
       );
@@ -190,6 +352,231 @@ void main() {
       );
       expect(loaded, isNotNull);
       expect(utf8.decode(loaded!), '%PDF-1.7 local-ok');
+    });
+
+    test('findLatestMediaReference + downloadEncryptedMediaOnDemand self-heals missing KV pointer and recovers from Drive 404', () async {
+      RecoveryKeyStore.resetForTesting();
+      const ownerId = '11111111-1111-1111-1111-111111111111';
+      final phrase = RecoveryCrypto.createPhrase();
+      final key = await RecoveryCrypto.keyFromPhrase(phrase);
+      final store = RecoveryKeyStore(storage: const FlutterSecureStorage());
+      await store.install(owner: ownerId, phrase: phrase, confirmation: phrase);
+
+      final driveServer = _MockDriveAppData();
+      final bridge = GdriveE2eeMediaBridge(
+        driveFactory: (_) => GoogleDriveAppDataService(
+          tokenProvider: ({bool interactive = false}) async => 'tok-test',
+          httpClient: driveServer.client(),
+        ),
+      );
+
+      // Device A uploads a file to Google Drive appDataFolder
+      final plaintext = Uint8List.fromList(
+        utf8.encode('%PDF-1.7 self-healed-from-drive'),
+      );
+      final firstRef = await bridge.uploadEncryptedMedia(
+        db: db,
+        key: key,
+        owner: ownerId,
+        tableName: 'knowledge_documents',
+        entityId: 'doc-heal',
+        bucket: 'knowledge_vault',
+        mediaId: 'doc-heal',
+        plaintextBytes: plaintext,
+        ownerEmailHint: 'owner@example.com',
+      );
+      expect(firstRef.fileId, isNotEmpty);
+
+      // Simulate deleted Drive file -> uploadEncryptedBlob recovers from 404 by creating a new blob
+      driveServer.deletedIds.add(firstRef.fileId);
+      final secondRef = await bridge.uploadEncryptedMedia(
+        db: db,
+        key: key,
+        owner: ownerId,
+        tableName: 'knowledge_documents',
+        entityId: 'doc-heal',
+        bucket: 'knowledge_vault',
+        mediaId: 'doc-heal',
+        plaintextBytes: plaintext,
+        ownerEmailHint: 'owner@example.com',
+      );
+      expect(secondRef.fileId, isNot(firstRef.fileId));
+      expect(driveServer.createHits, 2);
+
+      // Device B knows the doc metadata but lost its local KV reference (and only has stale fileId)
+      final now = DateTime.now().toUtc();
+      await db
+          .into(db.knowledgeDocuments)
+          .insert(
+            KnowledgeDocumentsCompanion.insert(
+              id: 'doc-heal',
+              title: 'S-26 (Confronto).pdf',
+              fileName: 'S-26 (Confronto).pdf',
+              fileType: 'pdf',
+              fileSize: plaintext.length,
+              filePath: 'gdrive://knowledge_vault/doc-heal',
+              category: const drift.Value('hourglass_cong_account'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      removeCachedWebDocumentBytes('doc-heal');
+
+      // Put back the STALE deleted fileId so download hits 404 and triggers self-healing rediscovery
+      await GdriveE2eeMediaBridge.saveReference(
+        db,
+        GdriveMediaReference(
+          tableName: 'knowledge_documents',
+          entityId: 'doc-heal',
+          bucket: 'knowledge_vault',
+          mediaId: 'doc-heal',
+          fileId: firstRef.fileId,
+          ownerEmail: 'owner@example.com',
+          sha256: '',
+          sizeBytes: plaintext.length,
+          updatedAt: now,
+        ),
+      );
+
+      final fakeSupa = SupabaseClient(
+        'https://example.supabase.co',
+        'anon-key',
+        httpClient: MockClient((_) async => http.Response('{}', 404)),
+      );
+      final e2ee = E2eeService(client: fakeSupa, db: db, keyStore: store);
+      final syncService = SupabaseSyncService(
+        db: db,
+        repository: AppRepository(db),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        clientOverride: fakeSupa,
+        documentsDirectoryProvider: () async => tempDir.path,
+        allowEncryptedSyncForTesting: true,
+        authenticatedOwnerOverrideForTesting: ownerId,
+        e2eeServiceOverride: e2ee,
+        gdriveMediaBridgeOverride: bridge,
+      );
+
+      final ok = await syncService.downloadEncryptedMediaOnDemand(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-heal',
+        ownerIdOverride: ownerId,
+      );
+      expect(ok, isTrue);
+      expect(driveServer.listHits, greaterThanOrEqualTo(1));
+
+      final recoveredBytes = await repo.loadDocumentBytes('doc-heal');
+      expect(recoveredBytes, isNotNull);
+      expect(utf8.decode(recoveredBytes!), '%PDF-1.7 self-healed-from-drive');
+
+      // Verify diagnostic messages when ownerId or E2EE key is missing
+      final syncNoOwner = SupabaseSyncService(
+        db: db,
+        repository: AppRepository(db),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        clientOverride: fakeSupa,
+        e2eeServiceOverride: e2ee,
+      );
+      final noOwnerOk = await syncNoOwner.downloadEncryptedMediaOnDemand(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-missing',
+      );
+      expect(noOwnerOk, isFalse);
+      expect(syncNoOwner.lastMediaTransferError, isNotEmpty);
+
+      final noKeyOk = await syncService.downloadEncryptedMediaOnDemand(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-missing',
+        ownerIdOverride: '22222222-2222-2222-2222-222222222222',
+      );
+      expect(noKeyOk, isFalse);
+      expect(syncService.lastMediaTransferError, isNotEmpty);
+
+      // Valid owner + key, missing local doc metadata -> hits remote refresh + sets clear diagnostic
+      final missingMetaOk = await syncService.downloadEncryptedMediaOnDemand(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-missing-meta',
+        ownerIdOverride: ownerId,
+      );
+      expect(missingMetaOk, isFalse);
+      expect(syncService.lastMediaTransferError, contains('doc-missing-meta'));
+
+      // Multiple Drive blobs with the same remoteName -> picks newest modifiedTime
+      final dupName = GdriveE2eeMediaBridge.remoteBlobFileName(
+        'knowledge_vault',
+        'doc-dup',
+      );
+      driveServer.blobs['drv_old'] = Uint8List.fromList([1, 2, 3]);
+      driveServer.meta['drv_old'] = {
+        'id': 'drv_old',
+        'name': dupName,
+        'size': '3',
+        'modifiedTime': '2026-01-01T00:00:00.000Z',
+        'appProperties': {'fa_bucket': 'knowledge_vault', 'fa_id': 'doc-dup'},
+      };
+      driveServer.blobs['drv_new'] = Uint8List.fromList([4, 5, 6]);
+      driveServer.meta['drv_new'] = {
+        'id': 'drv_new',
+        'name': dupName,
+        'size': '3',
+        'modifiedTime': '2026-12-31T00:00:00.000Z',
+        'appProperties': {'fa_bucket': 'knowledge_vault', 'fa_id': 'doc-dup'},
+      };
+      final pickedNewest = await bridge.findLatestMediaReference(
+        db: db,
+        tableName: 'knowledge_documents',
+        entityId: 'doc-dup',
+        bucket: 'knowledge_vault',
+        mediaId: 'doc-dup',
+        ownerEmailHint: 'owner@example.com',
+      );
+      expect(pickedNewest, isNotNull);
+      expect(pickedNewest!.fileId, 'drv_new');
+
+      // Verify ticuna gdrive:// pointer shortcut skips local disk lookup
+      final errors = <String>[];
+      final transfer = EncryptedMediaTransfer(
+        client: fakeSupa,
+        owner: ownerId,
+        key: key,
+      );
+      final ticunaRes = await syncService.uploadEncryptedMediaForTesting(
+        tableName: 'ticuna_words',
+        entityId: 'tw-1',
+        cleanPayload: {
+          'id': 'tw-1',
+          'audioPath': 'gdrive://ticuna_audio/ticuna_words_tw-1',
+          'e2ee_media_storage': 'gdrive_appdata',
+          'e2ee_drive_file_id': secondRef.fileId,
+        },
+        transfer: transfer,
+        errors: errors,
+      );
+      expect(ticunaRes.success, isTrue);
+      expect(errors, isEmpty);
+
+      // Verify redundant Drive re-upload is skipped when payload matches existingRef and is not newer
+      final bytesSha = crypto.sha256.convert(plaintext).toString();
+      expect(bytesSha, isNotEmpty);
+      final patchBefore = driveServer.patchHits;
+      final skipRes = await syncService.uploadEncryptedMediaForTesting(
+        tableName: 'knowledge_documents',
+        entityId: 'doc-heal',
+        cleanPayload: {
+          'id': 'doc-heal',
+          'filePath': 'gdrive://knowledge_vault/doc-heal',
+          'e2ee_media_storage': 'gdrive_appdata',
+          'e2ee_drive_file_id': secondRef.fileId,
+          'updatedAt': secondRef.updatedAt
+              .subtract(const Duration(seconds: 5))
+              .toIso8601String(),
+        },
+        transfer: transfer,
+        errors: errors,
+      );
+      expect(skipRes.success, isTrue);
+      expect(driveServer.patchHits, patchBefore);
     });
   });
 }

@@ -920,7 +920,11 @@ mixin _SupabaseSyncE2eeMedia on _SupabaseSyncServiceBase {
         final doc = await (db.select(
           db.knowledgeDocuments,
         )..where((t) => t.id.equals(entityId))).getSingleOrNull();
-        if (doc == null) return false;
+        if (doc == null) {
+          lastMediaTransferError =
+              'Metadado do documento ($entityId) ainda não sincronizado neste dispositivo.';
+          return false;
+        }
         final bytes = await _downloadMediaPayloadBytes(
           tableName: tableName,
           entityId: entityId,
