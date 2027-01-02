@@ -264,17 +264,19 @@ class S24ReceiptPdfService {
           ),
         ),
         alignment: alignment,
-        child: pw.FittedBox(
-          fit: pw.BoxFit.scaleDown,
-          alignment: alignment,
-          child: pw.Text(
-            text ?? '',
-            style: pw.TextStyle(
-              font: bold ? serif.bold : serif.base,
-              fontSize: 11.0,
-            ),
-          ),
-        ),
+        child: (text != null && text.isNotEmpty)
+            ? pw.FittedBox(
+                fit: pw.BoxFit.scaleDown,
+                alignment: alignment,
+                child: pw.Text(
+                  text,
+                  style: pw.TextStyle(
+                    font: bold ? serif.bold : serif.base,
+                    fontSize: 11.0,
+                  ),
+                ),
+              )
+            : pw.SizedBox.shrink(),
       );
     }
 
@@ -310,7 +312,7 @@ class S24ReceiptPdfService {
       bool showZero = false,
     }) {
       return pw.Padding(
-        padding: pw.EdgeInsets.only(bottom: isTotal ? 2.0 : 8.0),
+        padding: pw.EdgeInsets.only(bottom: isTotal ? 0.0 : 5.5),
         child: pw.Row(
           crossAxisAlignment: pw.CrossAxisAlignment.end,
           children: [
@@ -320,12 +322,12 @@ class S24ReceiptPdfService {
                       alignment: pw.Alignment.bottomRight,
                       child: pw.Text(
                         'TOTAL:',
-                        style: pw.TextStyle(font: serif.bold, fontSize: 12.6),
+                        style: pw.TextStyle(font: serif.bold, fontSize: 12.0),
                       ),
                     )
                   : solidDescLine(desc, fixedLabel: fixedLabel),
             ),
-            pw.SizedBox(width: 18),
+            pw.SizedBox(width: 16),
             dottedValueLine(
               text: isTotal
                   ? CongregationAccountsState.formatBrl(cents)
@@ -349,8 +351,8 @@ class S24ReceiptPdfService {
             // Espaço livre acima da linha pontilhada para assinatura manuscrita ou PNG cadastrada
             pw.Container(
               width: double.infinity,
-              height: 30,
-              padding: const pw.EdgeInsets.only(bottom: 2),
+              height: 26,
+              padding: const pw.EdgeInsets.only(bottom: 1.5),
               decoration: const pw.BoxDecoration(
                 border: pw.Border(
                   bottom: pw.BorderSide(
@@ -362,23 +364,23 @@ class S24ReceiptPdfService {
               ),
               alignment: pw.Alignment.bottomCenter,
               child: signatureImage != null
-                  ? pw.Image(signatureImage, height: 26, fit: pw.BoxFit.contain)
+                  ? pw.Image(signatureImage, height: 22, fit: pw.BoxFit.contain)
                   : pw.SizedBox.shrink(),
             ),
-            pw.SizedBox(height: 3),
+            pw.SizedBox(height: 2.5),
             pw.Text(
               caption,
-              style: pw.TextStyle(font: serif.base, fontSize: 9.0),
+              style: pw.TextStyle(font: serif.base, fontSize: 8.8),
             ),
             if (printedName.trim().isNotEmpty) ...[
-              pw.SizedBox(height: 1.5),
+              pw.SizedBox(height: 1.0),
               pw.Text(
                 printedName.trim(),
                 maxLines: 2,
                 textAlign: pw.TextAlign.center,
                 style: pw.TextStyle(
                   font: serif.base,
-                  fontSize: 7.8,
+                  fontSize: 7.4,
                   color: PdfColors.grey700,
                 ),
               ),
@@ -396,7 +398,7 @@ class S24ReceiptPdfService {
     pdf.addPage(
       pw.Page(
         pageFormat: s24PageFormat,
-        margin: const pw.EdgeInsets.fromLTRB(34, 20, 34, 16),
+        margin: const pw.EdgeInsets.fromLTRB(32, 16, 32, 12),
         build: (_) => pw.Column(
           crossAxisAlignment: pw.CrossAxisAlignment.stretch,
           children: [
@@ -405,12 +407,12 @@ class S24ReceiptPdfService {
                 'RECIBO',
                 style: pw.TextStyle(
                   font: serif.bold,
-                  fontSize: 19,
+                  fontSize: 18,
                   letterSpacing: 0.4,
                 ),
               ),
             ),
-            pw.SizedBox(height: 10),
+            pw.SizedBox(height: 6),
             pw.Row(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
@@ -421,9 +423,9 @@ class S24ReceiptPdfService {
                     children: [
                       pw.Text(
                         'Escolha o tipo:',
-                        style: pw.TextStyle(font: serif.bold, fontSize: 12.6),
+                        style: pw.TextStyle(font: serif.bold, fontSize: 12.0),
                       ),
-                      pw.SizedBox(height: 5),
+                      pw.SizedBox(height: 3.5),
                       pw.Padding(
                         padding: const pw.EdgeInsets.only(left: 14),
                         child: pw.Column(
@@ -438,7 +440,7 @@ class S24ReceiptPdfService {
                                 checkboxItem(S24ReceiptType.pagamento),
                               ],
                             ),
-                            pw.SizedBox(height: 4),
+                            pw.SizedBox(height: 3),
                             pw.Row(
                               children: [
                                 pw.SizedBox(
@@ -462,7 +464,7 @@ class S24ReceiptPdfService {
                   children: [
                     pw.Text(
                       'Data:',
-                      style: pw.TextStyle(font: serif.bold, fontSize: 12.6),
+                      style: pw.TextStyle(font: serif.bold, fontSize: 12.0),
                     ),
                     pw.SizedBox(width: 6),
                     dottedValueLine(
@@ -474,7 +476,7 @@ class S24ReceiptPdfService {
                 ),
               ],
             ),
-            pw.SizedBox(height: 14),
+            pw.SizedBox(height: 10),
             pw.Padding(
               padding: const pw.EdgeInsets.only(left: 14),
               child: pw.Column(
@@ -497,8 +499,8 @@ class S24ReceiptPdfService {
                 ],
               ),
             ),
-            // Espaçamento vertical calibrado fiel ao S-24-T 05/21 (sem Spacer esticado)
-            pw.SizedBox(height: 22),
+            // Espaçamento vertical calibrado fiel ao S-24-T 05/21 (cabe integralmente em 125mm)
+            pw.SizedBox(height: 14),
             pw.Row(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
@@ -515,10 +517,10 @@ class S24ReceiptPdfService {
                 ),
               ],
             ),
-            pw.SizedBox(height: 14),
+            pw.SizedBox(height: 8),
             pw.Text(
               'S-24-T  05/21',
-              style: pw.TextStyle(font: serif.base, fontSize: 10.0),
+              style: pw.TextStyle(font: serif.base, fontSize: 9.5),
             ),
           ],
         ),

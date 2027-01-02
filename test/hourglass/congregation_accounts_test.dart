@@ -105,6 +105,7 @@ void main() {
             amountCents: 5000,
           ),
         ],
+        confirmed: true,
       );
       expect(rec.item4Total1To3Cents, 149496);
       expect(rec.item6TotalPendingCents, 28200);

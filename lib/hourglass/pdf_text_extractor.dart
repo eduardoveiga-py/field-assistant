@@ -1474,7 +1474,8 @@ class PdfTextExtractor {
     }
     final iso = RegExp(r'(20\d{2})-(0[1-9]|1[0-2])').firstMatch(text);
     if (iso != null) return '${iso.group(1)}-${iso.group(2)}';
-    final mmYyyy = RegExp(r'\b(0[1-9]|1[0-2])/(20\d{2})\b').firstMatch(text);
+    final mmYyyy = RegExp(r'(?<!\d/)\b(0[1-9]|1[0-2])/(20\d{2})\b')
+        .firstMatch(text);
     if (mmYyyy != null) return '${mmYyyy.group(2)}-${mmYyyy.group(1)}';
     return null;
   }

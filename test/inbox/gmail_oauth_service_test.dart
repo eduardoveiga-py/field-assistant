@@ -161,6 +161,7 @@ void main() {
         final dummyToken = OAuthTokenBundle(
           accessToken: 'valid_bearer_token_gmail',
           expiresAt: DateTime.now().add(const Duration(hours: 1)),
+          scopes: GmailOAuthService.defaultScopes,
         );
         await tokenStore.saveTokenBundle(accountId, dummyToken);
 
@@ -211,6 +212,7 @@ void main() {
         final dummyToken = OAuthTokenBundle(
           accessToken: 'send_bearer_token',
           expiresAt: DateTime.now().add(const Duration(hours: 1)),
+          scopes: GmailOAuthService.defaultScopes,
         );
         await tokenStore.saveTokenBundle(accountId, dummyToken);
 
@@ -272,6 +274,7 @@ void main() {
           OAuthTokenBundle(
             accessToken: 'fetch_token',
             expiresAt: DateTime.now().add(const Duration(hours: 1)),
+            scopes: GmailOAuthService.defaultScopes,
           ),
         );
 
@@ -367,6 +370,7 @@ void main() {
           OAuthTokenBundle(
             accessToken: 'valid_token',
             expiresAt: DateTime.now().add(const Duration(hours: 1)),
+            scopes: GmailOAuthService.defaultScopes,
           ),
         );
 
@@ -411,6 +415,7 @@ void main() {
         OAuthTokenBundle(
           accessToken: 'valid_token',
           expiresAt: DateTime.now().add(const Duration(hours: 1)),
+          scopes: GmailOAuthService.defaultScopes,
         ),
       );
 
@@ -457,6 +462,7 @@ void main() {
         OAuthTokenBundle(
           accessToken: 'valid_pag_token',
           expiresAt: DateTime.now().add(const Duration(hours: 1)),
+          scopes: GmailOAuthService.defaultScopes,
         ),
       );
 
@@ -572,6 +578,7 @@ void main() {
       final validBundle = OAuthTokenBundle(
         accessToken: 'valid_token_xyz',
         expiresAt: DateTime.now().add(const Duration(hours: 1)),
+        scopes: GmailOAuthService.defaultScopes,
       );
       await tokenStore.saveTokenBundle(accountId, validBundle);
 
@@ -601,6 +608,7 @@ void main() {
       final bundle = OAuthTokenBundle(
         accessToken: 'token_gmail_inline',
         expiresAt: DateTime.now().add(const Duration(hours: 1)),
+        scopes: GmailOAuthService.defaultScopes,
       );
       await tokenStore.saveTokenBundle(accountId, bundle);
 
@@ -736,6 +744,7 @@ void main() {
         OAuthTokenBundle(
           accessToken: 'stale_tok',
           expiresAt: DateTime.now().add(const Duration(hours: 1)),
+          scopes: GmailOAuthService.defaultScopes,
         ),
       );
       final scopeClient = MockClient((_) async {

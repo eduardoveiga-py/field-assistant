@@ -129,6 +129,7 @@ void main() {
             accessToken: 'test_token',
             refreshToken: null,
             expiresAt: DateTime.now().add(const Duration(hours: 1)),
+            scopes: GmailOAuthService.defaultScopes,
           ),
         );
 
